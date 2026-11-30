@@ -65,14 +65,6 @@ class ConvertersTest {
     }
 
     @Test
-    fun genericEnumHelpers() {
-        assertEquals("STOCK", Converters.enumToString(AssetClass.STOCK))
-        assertEquals(AssetClass.STOCK, Converters.stringToEnum<AssetClass>("STOCK"))
-        assertNull(Converters.enumToString<AssetClass>(null))
-        assertNull(Converters.stringToEnum<AssetClass>(null))
-    }
-
-    @Test
     fun corruptedDecimalsAndUnknownEnumsReturnSafeFallbacksInsteadOfCrashing() {
         assertEquals(BigDecimal.ZERO, converters.toBigDecimal("N/A"))
         assertEquals(BigDecimal.ZERO, converters.toBigDecimal("--"))
@@ -83,6 +75,5 @@ class ConvertersTest {
         assertEquals(AssetStatus.ACTIVE, converters.toAssetStatus("SUSPENDED_LEGACY"))
         assertEquals(TransactionType.OTHER, converters.toTransactionType("SIP"))
         assertEquals(TransactionStatus.CONFIRMED, converters.toTransactionStatus("FUTURE_STATUS"))
-        assertNull(Converters.stringToEnum<AssetClass>("NON_EXISTENT"))
     }
 }

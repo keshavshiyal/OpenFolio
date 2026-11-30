@@ -59,15 +59,3 @@ enum class AllocationColor {
     Slot4,
     Slot5,
 }
-
-data class RecentActivity(
-    val title: String,
-    val subtitle: String,
-    val amount: BigDecimal,
-    val icon: ActivityIcon,
-)
-
-enum class ActivityIcon {
-    Buy,
-    Investment,
-}

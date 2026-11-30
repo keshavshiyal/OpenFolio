@@ -3,13 +3,10 @@ package com.openfolio.core.ui.components
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
 import java.math.BigDecimal
 import java.math.RoundingMode
-import java.text.NumberFormat
-import java.util.Locale
 
 enum class MoneyTextStyle {
     Display,
@@ -40,7 +37,6 @@ fun MoneyText(
 
 fun formatIndianRupees(
     amount: BigDecimal,
-    formatter: NumberFormat? = null,
 ): String {
     val rounded = amount.setScale(2, RoundingMode.HALF_UP)
     val absAmount = rounded.abs()
@@ -52,14 +48,6 @@ fun formatIndianRupees(
     val sign = if (amount.signum() < 0) "-" else ""
     return "₹ $sign$groupedInteger.$fractionPart"
 }
-
-private fun createIndianNumberFormatter(): NumberFormat =
-    NumberFormat.getNumberInstance(Locale("en", "IN")).apply {
-        isGroupingUsed = false
-        minimumFractionDigits = 0
-        maximumFractionDigits = 0
-        roundingMode = RoundingMode.HALF_UP
-    }
 
 private fun groupIndianDigits(digits: String): String {
     if (digits.length <= 3) return digits

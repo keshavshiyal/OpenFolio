@@ -1,5 +1,7 @@
 package com.openfolio.feature.assets
 
+import android.net.Uri
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.openfolio.core.data.local.entity.AssetClass
@@ -7,15 +9,22 @@ import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.domain.repository.AssetRepository
+import com.openfolio.core.domain.usecase.DocumentIngestionUseCase
+import com.openfolio.core.domain.usecase.ManualTransactionUseCase
+import com.openfolio.core.ui.components.ManualTransactionInput
+import com.openfolio.core.utils.runSuspendCatching
+import com.openfolio.feature.home.IngestionState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.math.BigDecimal
 import java.math.RoundingMode
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -85,12 +94,40 @@ fun AssetClass.toDisplayTitle(): String = when (this) {
 class AssetsViewModel @Inject constructor(
     private val assetRepository: AssetRepository,
     private val settingsRepository: SettingsRepository? = null,
+    private val documentIngestionUseCase: DocumentIngestionUseCase? = null,
+    private val manualTransactionUseCase: ManualTransactionUseCase? = null,
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
 
-    private val _searchQuery = MutableStateFlow("")
-    private val _selectedClass = MutableStateFlow<AssetClass?>(null)
-    private val _sortOption = MutableStateFlow(AssetSortOption.NAME_ASC)
+    private val _searchQuery = savedStateHandle.getStateFlow(KEY_SEARCH_QUERY, "")
+    private val _selectedClass = MutableStateFlow(
+        savedStateHandle.get<String?>(KEY_SELECTED_CLASS)?.let {
+            runCatching { AssetClass.valueOf(it) }.getOrNull()
+        },
+    )
+    private val _sortOption = MutableStateFlow(
+        savedStateHandle.get<String?>(KEY_SORT_OPTION)?.let {
+            runCatching { AssetSortOption.valueOf(it) }.getOrNull()
+        } ?: AssetSortOption.NAME_ASC,
+    )
     private val _localShowValues = MutableStateFlow(true)
+    private val _ingestionState = MutableStateFlow<IngestionState>(IngestionState.Idle)
+    val ingestionState: StateFlow<IngestionState> = _ingestionState.asStateFlow()
+    private val _isRecordingManual = MutableStateFlow(false)
+
+    private val _pendingAssetClass = MutableStateFlow(
+        savedStateHandle.get<String?>(KEY_PENDING_ASSET_CLASS)?.let {
+            runCatching { AssetClass.valueOf(it) }.getOrNull()
+        } ?: AssetClass.STOCK,
+    )
+    val pendingAssetClass: StateFlow<AssetClass> = _pendingAssetClass.asStateFlow()
+
+    val existingAssets: StateFlow<List<AssetEntity>> = assetRepository.getAllAssets()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList(),
+        )
 
     val uiState: StateFlow<AssetsUiState> = combine(
         assetRepository.getAllAssets(),
@@ -107,15 +144,77 @@ class AssetsViewModel @Inject constructor(
     )
 
     fun onSearchQueryChange(query: String) {
-        _searchQuery.value = query
+        savedStateHandle[KEY_SEARCH_QUERY] = query
     }
 
     fun onSelectAssetClass(assetClass: AssetClass?) {
         _selectedClass.value = assetClass
+        savedStateHandle[KEY_SELECTED_CLASS] = assetClass?.name
     }
 
     fun onSelectSortOption(sortOption: AssetSortOption) {
         _sortOption.value = sortOption
+        savedStateHandle[KEY_SORT_OPTION] = sortOption.name
+    }
+
+    fun setPendingAssetClass(assetClass: AssetClass) {
+        _pendingAssetClass.value = assetClass
+        savedStateHandle[KEY_PENDING_ASSET_CLASS] = assetClass.name
+    }
+
+    fun ingestFile(uri: Uri, assetClass: AssetClass = pendingAssetClass.value) {
+        val useCase = documentIngestionUseCase ?: return
+        while (true) {
+            val current = _ingestionState.value
+            if (current == IngestionState.Loading) return
+            if (_ingestionState.compareAndSet(current, IngestionState.Loading)) break
+        }
+        viewModelScope.launch {
+            try {
+                val result = useCase(uri, assetClass)
+                _ingestionState.value = result.fold(
+                    onSuccess = { document -> IngestionState.Success(document.fileName) },
+                    onFailure = { throwable ->
+                        IngestionState.Error(DocumentIngestionUseCase.mapFailureMessage(throwable))
+                    },
+                )
+            } catch (ce: CancellationException) {
+                _ingestionState.compareAndSet(IngestionState.Loading, IngestionState.Idle)
+                throw ce
+            }
+        }
+    }
+
+    suspend fun recordManualTransactionResult(input: ManualTransactionInput): Result<Unit> {
+        if (!_isRecordingManual.compareAndSet(false, true)) {
+            return Result.failure(IllegalStateException("Save already in progress."))
+        }
+        return try {
+            manualTransactionUseCase?.invoke(input) ?: runSuspendCatching {
+                assetRepository.recordManualTransaction(
+                    assetName = input.assetName,
+                    assetClass = input.assetClass,
+                    type = input.type,
+                    tradeDate = input.tradeDate,
+                    quantity = input.quantity,
+                    unitPrice = input.unitPrice,
+                    netAmount = input.netAmount,
+                    fees = input.fees,
+                    taxes = input.taxes,
+                    notes = input.notes,
+                    broker = input.broker,
+                    tickerOrIsin = input.tickerOrIsin,
+                    selectedAssetId = input.selectedAssetId,
+                )
+                Unit
+            }
+        } finally {
+            _isRecordingManual.value = false
+        }
+    }
+
+    fun clearIngestionState() {
+        _ingestionState.value = IngestionState.Idle
     }
 
     fun toggleValuesVisibility() {
@@ -224,5 +323,12 @@ class AssetsViewModel @Inject constructor(
             totalHoldingsCount = holdingsCount,
             isEmpty = allAssets.isEmpty(),
         )
+    }
+
+    private companion object {
+        const val KEY_SEARCH_QUERY = "assets_search_query"
+        const val KEY_SELECTED_CLASS = "assets_selected_class"
+        const val KEY_SORT_OPTION = "assets_sort_option"
+        const val KEY_PENDING_ASSET_CLASS = "assets_pending_asset_class"
     }
 }

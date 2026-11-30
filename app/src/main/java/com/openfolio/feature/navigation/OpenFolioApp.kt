@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -46,7 +47,6 @@ import com.openfolio.feature.inbox.InboxViewModel
 import com.openfolio.feature.screens.ActivityScreen
 import com.openfolio.feature.screens.AssetDetailScreen
 import com.openfolio.feature.screens.AssetsScreen
-import com.openfolio.feature.screens.EmptyScreen
 import com.openfolio.feature.screens.HomeScreen
 import com.openfolio.feature.screens.InboxScreen
 import com.openfolio.feature.screens.ReviewScreen
@@ -54,41 +54,14 @@ import com.openfolio.feature.screens.SettingsScreen
 import com.openfolio.feature.settings.SettingsViewModel
 import com.openfolio.feature.review.ReviewViewModel
 
-private const val REVIEW_ROUTE = "review/{documentId}"
-private const val ASSET_DETAIL_ROUTE = "asset_detail/{assetId}"
-
 @Composable
-fun OpenFolioApp(
-    homeViewModel: HomeViewModel,
-    assetsViewModel: AssetsViewModel,
-    assetDetailViewModel: AssetDetailViewModel,
-    activityViewModel: ActivityViewModel,
-    inboxViewModel: InboxViewModel,
-    reviewViewModel: ReviewViewModel,
-    settingsViewModel: SettingsViewModel,
-) {
+fun OpenFolioApp() {
     val navController = rememberNavController()
     val colors = LocalOpenFolioColors.current
-    val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
-    val ingestionState by homeViewModel.ingestionState.collectAsStateWithLifecycle()
-    val existingAssets by homeViewModel.existingAssets.collectAsStateWithLifecycle()
-    val inboxDocuments by inboxViewModel.documents.collectAsStateWithLifecycle()
-    val inboxActionMessage by inboxViewModel.actionMessage.collectAsStateWithLifecycle()
-    val reviewUiState by reviewViewModel.uiState.collectAsStateWithLifecycle()
-    val reviewDrafts by reviewViewModel.drafts.collectAsStateWithLifecycle()
-    val reviewDraftReviewItems by reviewViewModel.draftReviewItems.collectAsStateWithLifecycle()
-    val structuredHeaders by reviewViewModel.structuredHeaders.collectAsStateWithLifecycle()
-    val reviewActionState by reviewViewModel.actionState.collectAsStateWithLifecycle()
-    val reviewErrorMessage by reviewViewModel.errorMessage.collectAsStateWithLifecycle()
-    val reviewBatchBannerMessage by reviewViewModel.batchBannerMessage.collectAsStateWithLifecycle()
-    val isPasswordProtected by reviewViewModel.isPasswordProtected.collectAsStateWithLifecycle()
-    val passwordError by reviewViewModel.passwordError.collectAsStateWithLifecycle()
-    val unlockedPassword by reviewViewModel.unlockedPassword.collectAsStateWithLifecycle()
-    val extractedTables by reviewViewModel.extractedTables.collectAsStateWithLifecycle()
-    val showTableReview by reviewViewModel.showTableReview.collectAsStateWithLifecycle()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val showNavigationChrome = currentRoute != REVIEW_ROUTE &&
+    val showNavigationChrome = currentRoute != OpenFolioRoutes.REVIEW_ROUTE &&
+        currentRoute != OpenFolioRoutes.ASSET_DETAIL_ROUTE &&
         currentRoute?.startsWith("asset_detail") != true
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -201,7 +174,7 @@ fun OpenFolioApp(
                     NavHost(
                         navController = navController,
                         startDestination = AppDestination.Home.route,
-                        modifier = if (currentRoute == REVIEW_ROUTE) {
+                        modifier = if (currentRoute == OpenFolioRoutes.REVIEW_ROUTE) {
                             Modifier.fillMaxSize()
                         } else {
                             Modifier
@@ -209,156 +182,150 @@ fun OpenFolioApp(
                                 .fillMaxSize()
                         },
                     ) {
-            composable(AppDestination.Home.route) {
-                HomeScreen(
-                    uiState = homeUiState,
-                    ingestionState = ingestionState,
-                    onToggleValues = homeViewModel::toggleValuesVisibility,
-                    onSelectPeriod = homeViewModel::selectPeriod,
-                    onImport = { uri, assetClass -> homeViewModel.ingestFile(uri, assetClass) },
-                    onImportSuccess = {
-                        navController.navigate(AppDestination.Inbox.route) {
-                            popUpTo(navController.graph.findStartDestination().id) {
-                                saveState = false
-                            }
-                            launchSingleTop = true
-                            restoreState = false
+                        composable(AppDestination.Home.route) {
+                            val homeViewModel: HomeViewModel = hiltViewModel()
+                            HomeScreen(
+                                viewModel = homeViewModel,
+                                onImportSuccess = {
+                                    navController.navigate(AppDestination.Inbox.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = false
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = false
+                                    }
+                                },
+                                onSettings = { navController.navigate(AppDestination.Settings.route) },
+                            )
                         }
-                    },
-                    onIngestionHandled = homeViewModel::clearIngestionState,
-                    onSettings = { navController.navigate(AppDestination.Settings.route) },
-                    existingAssets = existingAssets,
-                    onSaveManualTransaction = homeViewModel::recordManualTransaction,
-                    onSaveManualTransactionResult = homeViewModel::recordManualTransactionResult,
-                )
-            }
-            composable(AppDestination.Assets.route) {
-                AssetsScreen(
-                    viewModel = assetsViewModel,
-                    onAssetClick = { assetId ->
-                        navController.navigate("asset_detail/$assetId")
-                    },
-                    onImportClick = {
-                        navController.navigate(AppDestination.Inbox.route) {
-                            popUpTo(navController.graph.findStartDestination().id) {
-                                saveState = false
-                            }
-                            launchSingleTop = true
-                            restoreState = false
+                        composable(AppDestination.Assets.route) {
+                            val assetsViewModel: AssetsViewModel = hiltViewModel()
+                            AssetsScreen(
+                                viewModel = assetsViewModel,
+                                onAssetClick = { assetId ->
+                                    navController.navigate(OpenFolioRoutes.assetDetail(assetId))
+                                },
+                                onImportClick = {
+                                    navController.navigate(AppDestination.Inbox.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = false
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = false
+                                    }
+                                },
+                            )
                         }
-                    },
-                    existingAssets = existingAssets,
-                    onSaveManualTransaction = homeViewModel::recordManualTransaction,
-                    onSaveManualTransactionResult = homeViewModel::recordManualTransactionResult,
-                )
-            }
-            composable(
-                route = ASSET_DETAIL_ROUTE,
-                arguments = listOf(navArgument("assetId") { type = NavType.StringType }),
-            ) { entry ->
-                val assetId = entry.arguments?.getString("assetId").orEmpty()
-                LaunchedEffect(assetId) {
-                    assetDetailViewModel.loadAsset(assetId)
-                }
-                AssetDetailScreen(
-                    viewModel = assetDetailViewModel,
-                    onBack = { navController.popBackStack() },
-                )
-            }
-            composable(AppDestination.Activity.route) {
-                ActivityScreen(
-                    viewModel = activityViewModel,
-                    onNavigateToInbox = {
-                        navController.navigate(AppDestination.Inbox.route) {
-                            popUpTo(navController.graph.findStartDestination().id) {
-                                saveState = false
+                        composable(
+                            route = OpenFolioRoutes.ASSET_DETAIL_ROUTE,
+                            arguments = listOf(navArgument("assetId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val assetDetailViewModel: AssetDetailViewModel = hiltViewModel()
+                            val assetId = entry.arguments?.getString("assetId").orEmpty()
+                            LaunchedEffect(assetId) {
+                                assetDetailViewModel.loadAsset(assetId)
                             }
-                            launchSingleTop = true
-                            restoreState = false
+                            AssetDetailScreen(
+                                viewModel = assetDetailViewModel,
+                                onBack = { navController.popBackStack() },
+                            )
                         }
-                    },
-                    onNavigateToAsset = { assetId ->
-                        navController.navigate("asset_detail/$assetId")
-                    },
-                )
-            }
-            composable(AppDestination.Inbox.route) {
-                InboxScreen(
-                    documents = inboxDocuments,
-                    onDocumentClick = { documentId ->
-                        navController.navigate("review/$documentId")
-                    },
-                    onProcessWithAiClick = { documentId ->
-                        navController.navigate("review/$documentId")
-                    },
-                    onRetryClick = inboxViewModel::retryOrResume,
-                    onRollbackImport = { doc -> inboxViewModel.rollbackImport(doc.id) },
-                    actionMessage = inboxActionMessage,
-                    onDismissActionMessage = inboxViewModel::clearActionMessage,
-                    onImport = homeViewModel::ingestFile,
-                    existingAssets = existingAssets,
-                    onSaveManualTransaction = homeViewModel::recordManualTransaction,
-                    onSaveManualTransactionResult = homeViewModel::recordManualTransactionResult,
-                )
-            }
-            composable(
-                route = REVIEW_ROUTE,
-                arguments = listOf(navArgument("documentId") { type = NavType.StringType }),
-            ) { entry ->
-                val documentId = entry.arguments?.getString("documentId").orEmpty()
-                LaunchedEffect(documentId) {
-                    reviewViewModel.loadDocument(documentId)
-                }
-                ReviewScreen(
-                    uiState = reviewUiState,
-                    drafts = reviewDrafts,
-                    structuredHeaders = structuredHeaders,
-                    actionState = reviewActionState,
-                    errorMessage = reviewErrorMessage,
-                    draftReviewItems = reviewDraftReviewItems,
-                    isPasswordProtected = isPasswordProtected,
-                    passwordError = passwordError,
-                    unlockedPassword = unlockedPassword,
-                    onUnlockPdf = reviewViewModel::unlockPdf,
-                    onBack = { navController.popBackStack() },
-                    onSkip = { navController.popBackStack() },
-                    onProcessWithAi = reviewViewModel::onProcessWithAi,
-                    onProcessNextAiBatch = reviewViewModel::onProcessNextAiBatch,
-                    onAutoProcessRemainingAi = reviewViewModel::onAutoProcessRemainingAi,
-                    onCancelAiProcessing = reviewViewModel::onCancelAiProcessing,
-                    batchBannerMessage = reviewBatchBannerMessage,
-                    onRetryLocalExtraction = reviewViewModel::retryLocalExtraction,
-                    onProcessMappedData = reviewViewModel::processMappedData,
-                    onReloadHeaders = reviewViewModel::loadHeadersForHeaderRow,
-                    onSaveDraft = { id, a, t, q, p, amt -> reviewViewModel.saveDraft(id, a, t, q, p, amt) },
-                    onSaveDraftWithClass = { id, a, t, q, p, amt, cls -> reviewViewModel.saveDraft(id, a, t, q, p, amt, cls) },
-                    onSaveDraftWithDetails = { id, a, t, q, p, amt, cls, brk ->
-                        reviewViewModel.saveDraft(id, a, t, q, p, amt, cls, brk)
-                    },
-                    onSaveConfirmed = { reviewViewModel.saveConfirmed() },
-                    onSaveComplete = { navController.popBackStack() },
-                    onNavigateToInbox = { navController.popBackStack() },
-                    onNavigateToSettings = { navController.navigate(AppDestination.Settings.route) },
-                    onDismissMissingApiKey = reviewViewModel::dismissMissingApiKeyDialog,
-                    onDismissError = reviewViewModel::clearErrorMessage,
-                    onToggleDraftSelection = reviewViewModel::toggleDraftSelection,
-                    onSkipAllDuplicates = reviewViewModel::skipAllDuplicates,
-                    onSelectAllDrafts = reviewViewModel::selectAllDrafts,
-                    onConfirmSkipDuplicatesAndSave = reviewViewModel::confirmSkipDuplicatesAndSave,
-                    onConfirmSaveAllAnyway = reviewViewModel::confirmSaveAllAnyway,
-                    onDismissDuplicatePrompt = reviewViewModel::dismissDuplicatePrompt,
-                    onUpdateAllAssetClass = reviewViewModel::updateAllDraftsAssetClass,
-                    extractedTables = extractedTables,
-                    showTableReview = showTableReview,
-                    onExtractTablesLocally = reviewViewModel::extractTablesLocally,
-                    onDismissTableReview = reviewViewModel::dismissTableReview,
-                    onApproveExtractedTable = reviewViewModel::approveExtractedTable,
-                )
-            }
-            composable(AppDestination.Settings.route) {
-                SettingsScreen(viewModel = settingsViewModel)
-            }
-        }
+                        composable(AppDestination.Activity.route) {
+                            val activityViewModel: ActivityViewModel = hiltViewModel()
+                            ActivityScreen(
+                                viewModel = activityViewModel,
+                                onNavigateToInbox = {
+                                    navController.navigate(AppDestination.Inbox.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = false
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = false
+                                    }
+                                },
+                                onNavigateToAsset = { assetId ->
+                                    navController.navigate(OpenFolioRoutes.assetDetail(assetId))
+                                },
+                            )
+                        }
+                        composable(AppDestination.Inbox.route) {
+                            val inboxViewModel: InboxViewModel = hiltViewModel()
+                            InboxScreen(
+                                viewModel = inboxViewModel,
+                                onDocumentClick = { documentId ->
+                                    navController.navigate(OpenFolioRoutes.review(documentId))
+                                },
+                                onProcessWithAiClick = { documentId ->
+                                    navController.navigate(OpenFolioRoutes.review(documentId))
+                                },
+                            )
+                        }
+                        composable(
+                            route = OpenFolioRoutes.REVIEW_ROUTE,
+                            arguments = listOf(navArgument("documentId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val reviewViewModel: ReviewViewModel = hiltViewModel()
+                            val documentId = entry.arguments?.getString("documentId").orEmpty()
+                            val reviewUiState by reviewViewModel.uiState.collectAsStateWithLifecycle()
+                            val reviewDrafts by reviewViewModel.drafts.collectAsStateWithLifecycle()
+                            val reviewDraftReviewItems by reviewViewModel.draftReviewItems.collectAsStateWithLifecycle()
+                            val structuredHeaders by reviewViewModel.structuredHeaders.collectAsStateWithLifecycle()
+                            val reviewActionState by reviewViewModel.actionState.collectAsStateWithLifecycle()
+                            val reviewErrorMessage by reviewViewModel.errorMessage.collectAsStateWithLifecycle()
+                            val reviewBatchBannerMessage by reviewViewModel.batchBannerMessage.collectAsStateWithLifecycle()
+                            val isPasswordProtected by reviewViewModel.isPasswordProtected.collectAsStateWithLifecycle()
+                            val passwordError by reviewViewModel.passwordError.collectAsStateWithLifecycle()
+                            val unlockedPassword by reviewViewModel.unlockedPassword.collectAsStateWithLifecycle()
+
+                            LaunchedEffect(documentId) {
+                                reviewViewModel.ensureDocumentLoaded(documentId)
+                            }
+                            ReviewScreen(
+                                uiState = reviewUiState,
+                                drafts = reviewDrafts,
+                                structuredHeaders = structuredHeaders,
+                                actionState = reviewActionState,
+                                errorMessage = reviewErrorMessage,
+                                draftReviewItems = reviewDraftReviewItems,
+                                isPasswordProtected = isPasswordProtected,
+                                passwordError = passwordError,
+                                unlockedPassword = unlockedPassword,
+                                onUnlockPdf = reviewViewModel::unlockPdf,
+                                onBack = { navController.popBackStack() },
+                                onSkip = { navController.popBackStack() },
+                                onProcessWithAi = reviewViewModel::onProcessWithAi,
+                                onProcessNextAiBatch = reviewViewModel::onProcessNextAiBatch,
+                                onAutoProcessRemainingAi = reviewViewModel::onAutoProcessRemainingAi,
+                                onCancelAiProcessing = reviewViewModel::onCancelAiProcessing,
+                                batchBannerMessage = reviewBatchBannerMessage,
+                                onRetryLocalExtraction = reviewViewModel::retryLocalExtraction,
+                                onProcessMappedData = reviewViewModel::processMappedData,
+                                onReloadHeaders = reviewViewModel::loadHeadersForHeaderRow,
+                                onSaveDraft = { id, a, t, q, p, amt -> reviewViewModel.saveDraft(id, a, t, q, p, amt) },
+                                onSaveDraftWithClass = { id, a, t, q, p, amt, cls -> reviewViewModel.saveDraft(id, a, t, q, p, amt, cls) },
+                                onSaveDraftWithDetails = { id, a, t, q, p, amt, cls, brk ->
+                                    reviewViewModel.saveDraft(id, a, t, q, p, amt, cls, brk)
+                                },
+                                onSaveConfirmed = { reviewViewModel.saveConfirmed() },
+                                onSaveComplete = { navController.popBackStack() },
+                                onNavigateToInbox = { navController.popBackStack() },
+                                onNavigateToSettings = { navController.navigate(AppDestination.Settings.route) },
+                                onDismissMissingApiKey = reviewViewModel::dismissMissingApiKeyDialog,
+                                onDismissError = reviewViewModel::clearErrorMessage,
+                                onToggleDraftSelection = reviewViewModel::toggleDraftSelection,
+                                onSkipAllDuplicates = reviewViewModel::skipAllDuplicates,
+                                onSelectAllDrafts = reviewViewModel::selectAllDrafts,
+                                onConfirmSkipDuplicatesAndSave = reviewViewModel::confirmSkipDuplicatesAndSave,
+                                onConfirmSaveAllAnyway = reviewViewModel::confirmSaveAllAnyway,
+                                onDismissDuplicatePrompt = reviewViewModel::dismissDuplicatePrompt,
+                                onUpdateAllAssetClass = reviewViewModel::updateAllDraftsAssetClass,
+                            )
+                        }
+                        composable(AppDestination.Settings.route) {
+                            val settingsViewModel: SettingsViewModel = hiltViewModel()
+                            SettingsScreen(viewModel = settingsViewModel)
+                        }
+                    }
                 }
             }
         }

@@ -32,8 +32,15 @@ class AppBackupManagerTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun databaseSchemaVersionIsResetToOne() {
-        assertEquals(1, OpenFolioDatabase.SCHEMA_VERSION)
+    fun databaseSchemaVersionIncludesCleanupMigration() {
+        assertEquals(2, OpenFolioDatabase.SCHEMA_VERSION)
+        assertEquals(1, OpenFolioDatabase.MIGRATIONS.size)
+
+        val db = mock<SupportSQLiteDatabase>()
+        OpenFolioDatabase.MIGRATION_1_2.migrate(db)
+        verify(db).execSQL("DROP TABLE IF EXISTS `app_metadata`")
+        verify(db).execSQL("DROP TABLE IF EXISTS `corporate_action`")
+        verify(db).execSQL("DROP TABLE IF EXISTS `valuation`")
     }
 
     @Test

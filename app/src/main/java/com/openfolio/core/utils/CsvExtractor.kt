@@ -3,7 +3,6 @@ package com.openfolio.core.utils
 import com.opencsv.CSVReader
 import com.opencsv.CSVReaderBuilder
 import com.openfolio.core.data.local.LocalFileCrypto
-import com.openfolio.core.tableextraction.CsvTableGenerator
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -30,7 +29,7 @@ class CsvExtractor @Inject constructor(
                     if (rawRow.firstOrNull()?.trimStart()?.startsWith("#") == true) {
                         continue
                     }
-                    val row = rawRow.map { it.replace(CsvTableGenerator.COMMA_TOKEN, ",") }
+                    val row = rawRow.map { it.replace(COMMA_TOKEN, ",") }
                     if (currentRowIndex == headerRowIndex) {
                         rawHeaders = row
                         break
@@ -47,7 +46,7 @@ class CsvExtractor @Inject constructor(
                     if (rawCells.firstOrNull()?.trimStart()?.startsWith("#") == true) {
                         continue
                     }
-                    val cells = rawCells.map { it.replace(CsvTableGenerator.COMMA_TOKEN, ",") }
+                    val cells = rawCells.map { it.replace(COMMA_TOKEN, ",") }
                     rows += headers.indices.map { index -> cells.getOrNull(index).orEmpty().trim() }
                 }
                 StructuredTable(headers, rows)
@@ -67,11 +66,15 @@ class CsvExtractor @Inject constructor(
                     if (rawRow.firstOrNull()?.trimStart()?.startsWith("#") == true) {
                         continue
                     }
-                    val row = rawRow.map { it.replace(CsvTableGenerator.COMMA_TOKEN, ",") }
+                    val row = rawRow.map { it.replace(COMMA_TOKEN, ",") }
                     rows += row
                 }
                 rows
             }
         }
+    }
+
+    companion object {
+        const val COMMA_TOKEN = "&COMMA;"
     }
 }

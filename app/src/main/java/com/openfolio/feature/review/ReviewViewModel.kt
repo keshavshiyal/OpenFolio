@@ -1,5 +1,6 @@
 package com.openfolio.feature.review
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.openfolio.core.data.local.entity.AssetClass
@@ -16,12 +17,9 @@ import com.openfolio.core.domain.repository.EmptyExtractedTextException
 import com.openfolio.core.domain.repository.MissingApiKeyException
 import com.openfolio.core.domain.repository.NoFinancialDataException
 import com.openfolio.core.domain.repository.SaveDraftTransactionsResult
-import com.openfolio.core.tableextraction.CsvTableGenerator
-import com.openfolio.core.tableextraction.ExtractedTable
-import com.openfolio.core.tableextraction.LocalTableExtractionPipeline
 import com.openfolio.core.utils.AssetNameNormalizer
+import com.openfolio.core.utils.runSuspendCatching
 import dagger.hilt.android.lifecycle.HiltViewModel
-import java.io.File
 import java.math.BigDecimal
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -35,8 +33,7 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class ReviewViewModel @Inject constructor(
     private val documentRepository: DocumentRepository,
-    private val localTableExtractionPipeline: LocalTableExtractionPipeline? = null,
-    private val csvTableGenerator: CsvTableGenerator? = null,
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
     private val _uiState = MutableStateFlow<ReviewUiState>(ReviewUiState.Loading)
     val uiState: StateFlow<ReviewUiState> = _uiState.asStateFlow()
@@ -47,19 +44,17 @@ class ReviewViewModel @Inject constructor(
     private val _draftReviewItems = MutableStateFlow<List<DraftReviewItem>>(emptyList())
     val draftReviewItems: StateFlow<List<DraftReviewItem>> = _draftReviewItems.asStateFlow()
 
-    private val _selectedDraftIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _selectedDraftIds = MutableStateFlow(
+        savedStateHandle.get<ArrayList<String>>(KEY_SELECTED_DRAFT_IDS)?.toSet() ?: emptySet(),
+    )
     val selectedDraftIds: StateFlow<Set<String>> = _selectedDraftIds.asStateFlow()
 
-    private val _hasExplicitUserSelection = MutableStateFlow(false)
+    private val _hasExplicitUserSelection = MutableStateFlow(
+        savedStateHandle.get<Boolean>(KEY_HAS_EXPLICIT_SELECTION) ?: false,
+    )
 
     private val _structuredHeaders = MutableStateFlow<List<String>>(emptyList())
     val structuredHeaders: StateFlow<List<String>> = _structuredHeaders.asStateFlow()
-
-    private val _extractedTables = MutableStateFlow<List<ExtractedTable>>(emptyList())
-    val extractedTables: StateFlow<List<ExtractedTable>> = _extractedTables.asStateFlow()
-
-    private val _showTableReview = MutableStateFlow(false)
-    val showTableReview: StateFlow<Boolean> = _showTableReview.asStateFlow()
 
     private val _isPasswordProtected = MutableStateFlow(false)
     val isPasswordProtected: StateFlow<Boolean> = _isPasswordProtected.asStateFlow()
@@ -79,30 +74,61 @@ class ReviewViewModel @Inject constructor(
     private val _batchBannerMessage = MutableStateFlow<String?>(null)
     val batchBannerMessage: StateFlow<String?> = _batchBannerMessage.asStateFlow()
 
+    private var loadJob: Job? = null
     private var draftsJob: Job? = null
     private var documentJob: Job? = null
     private var aiActionJob: Job? = null
+    private var currentDocumentId: String? = savedStateHandle.get<String>(KEY_DOCUMENT_ID)
+    private val _isStartingAiAction = MutableStateFlow(false)
 
-    fun loadDocument(documentId: String) {
+    init {
+        val restoredDocId = currentDocumentId
+        if (!restoredDocId.isNullOrBlank()) {
+            loadDocument(restoredDocId, forceReload = true)
+        }
+    }
+
+    fun ensureDocumentLoaded(documentId: String) {
+        loadDocument(documentId, forceReload = false)
+    }
+
+    fun loadDocument(documentId: String, forceReload: Boolean = true) {
+        val decodedId = documentId
+        if (!forceReload &&
+            currentDocumentId == decodedId &&
+            _uiState.value !is ReviewUiState.Error &&
+            (loadJob?.isActive == true || _uiState.value is ReviewUiState.Loaded)
+        ) {
+            return
+        }
+        val switchingDocument = currentDocumentId != null && currentDocumentId != decodedId
+        currentDocumentId = decodedId
+        savedStateHandle[KEY_DOCUMENT_ID] = decodedId
+
+        loadJob?.cancel()
         draftsJob?.cancel()
         documentJob?.cancel()
+        aiActionJob?.cancel()
+        _isStartingAiAction.value = false
         _uiState.value = ReviewUiState.Loading
         _drafts.value = emptyList()
         _draftReviewItems.value = emptyList()
-        _selectedDraftIds.value = emptySet()
-        _hasExplicitUserSelection.value = false
+        if (switchingDocument) {
+            _selectedDraftIds.value = emptySet()
+            _hasExplicitUserSelection.value = false
+            savedStateHandle[KEY_SELECTED_DRAFT_IDS] = arrayListOf<String>()
+            savedStateHandle[KEY_HAS_EXPLICIT_SELECTION] = false
+        }
         _structuredHeaders.value = emptyList()
-        _extractedTables.value = emptyList()
-        _showTableReview.value = false
         _isPasswordProtected.value = false
         _unlockedPassword.value = null
         _passwordError.value = null
         _actionState.value = ReviewActionState.Idle
         _errorMessage.value = null
         _batchBannerMessage.value = null
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             try {
-                val document = documentRepository.getDocumentById(documentId)
+                val document = documentRepository.getDocumentById(decodedId)
                 if (document == null) {
                     _uiState.value = ReviewUiState.NotFound
                     return@launch
@@ -113,7 +139,7 @@ class ReviewViewModel @Inject constructor(
                 }
                 documentJob = viewModelScope.launch {
                     var prevStatus = document.status
-                    documentRepository.observeDocumentById(documentId).collect { updated ->
+                    documentRepository.observeDocumentById(decodedId).collect { updated ->
                         if (updated != null) {
                             _uiState.value = ReviewUiState.Loaded(updated)
                             if (updated.extractedText == "[PASSWORD_PROTECTED]") {
@@ -135,10 +161,10 @@ class ReviewViewModel @Inject constructor(
                     }
                 }
                 draftsJob = viewModelScope.launch {
-                    documentRepository.getDraftTransactions(documentId).collect { items ->
+                    documentRepository.getDraftTransactions(decodedId).collect { items ->
                         _drafts.value = items
-                        val duplicateMap = runCatching {
-                            documentRepository.findDuplicateDrafts(documentId)
+                        val duplicateMap = runSuspendCatching {
+                            documentRepository.findDuplicateDrafts(decodedId)
                         }.getOrDefault(emptyMap())
 
                         val currentSelections = _selectedDraftIds.value
@@ -162,17 +188,17 @@ class ReviewViewModel @Inject constructor(
                         }
 
                         if (!hasSelectionHistory) {
-                            _selectedDraftIds.value = reviewItems.filter { it.isSelected }.map { it.draft.id }.toSet()
+                            val defaultSelected = reviewItems.filter { it.isSelected }.map { it.draft.id }.toSet()
+                            _selectedDraftIds.value = defaultSelected
+                            savedStateHandle[KEY_SELECTED_DRAFT_IDS] = ArrayList(defaultSelected)
                         }
                         _draftReviewItems.value = reviewItems
                     }
                 }
                 if (document.status == DocumentStatus.READY_FOR_MAPPING.name) {
-                    viewModelScope.launch {
-                        runAction(ReviewActionState.LoadingMapping) {
-                            _structuredHeaders.value =
-                                documentRepository.getStructuredFileHeaders(documentId, 1)
-                        }
+                    runAction(ReviewActionState.LoadingMapping) {
+                        _structuredHeaders.value =
+                            documentRepository.getStructuredFileHeaders(decodedId, 1)
                     }
                 }
             } catch (exception: CancellationException) {
@@ -261,16 +287,21 @@ class ReviewViewModel @Inject constructor(
             _actionState.value = ReviewActionState.Error(message)
             return
         }
+        if (!_isStartingAiAction.compareAndSet(false, true)) return
         viewModelScope.launch {
-            if (!documentRepository.hasGeminiApiKey()) {
-                _actionState.value = ReviewActionState.MissingApiKey
-                return@launch
-            }
-            _batchBannerMessage.value = null
-            if (autoAll) {
-                documentRepository.enqueueAiAutoProcess(document.id)
-            } else {
-                documentRepository.enqueueAiBatch(document.id)
+            try {
+                if (!documentRepository.hasGeminiApiKey()) {
+                    _actionState.value = ReviewActionState.MissingApiKey
+                    return@launch
+                }
+                _batchBannerMessage.value = null
+                if (autoAll) {
+                    documentRepository.enqueueAiAutoProcess(document.id)
+                } else {
+                    documentRepository.enqueueAiBatch(document.id)
+                }
+            } finally {
+                _isStartingAiAction.value = false
             }
         }
     }
@@ -291,8 +322,8 @@ class ReviewViewModel @Inject constructor(
             _actionState.value = ReviewActionState.Error(message)
             return
         }
+        if (!tryEnterActionState(ReviewActionState.ProcessingAi)) return
         aiActionJob = viewModelScope.launch {
-            _actionState.value = ReviewActionState.ProcessingAi
             _batchBannerMessage.value = null
             try {
                 val result = block()
@@ -347,21 +378,30 @@ class ReviewViewModel @Inject constructor(
             _passwordError.value = "Enter the PDF password."
             return
         }
+        if (!tryEnterActionState(ReviewActionState.ProcessingMapping)) return
         viewModelScope.launch {
-            _actionState.value = ReviewActionState.ProcessingMapping
             _passwordError.value = null
-            val result = documentRepository.unlockAndProcessPdf(document.id, password.trim())
-            if (result.isSuccess) {
-                _unlockedPassword.value = password.trim()
-                _isPasswordProtected.value = false
-                _actionState.value = ReviewActionState.Idle
-                if (documentRepository.hasBackgroundScheduler() && documentRepository.hasGeminiApiKey()) {
-                    documentRepository.enqueueAiBatch(document.id)
+            try {
+                val result = documentRepository.unlockAndProcessPdf(document.id, password.trim())
+                if (result.isSuccess) {
+                    _unlockedPassword.value = password.trim()
+                    _isPasswordProtected.value = false
+                    _actionState.value = ReviewActionState.Idle
+                    if (documentRepository.hasBackgroundScheduler() && documentRepository.hasGeminiApiKey()) {
+                        documentRepository.enqueueAiBatch(document.id)
+                    }
+                } else {
+                    _actionState.value = ReviewActionState.Idle
+                    _passwordError.value = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                        ?: "Incorrect password. Please verify and try again."
                 }
-            } else {
-                _actionState.value = ReviewActionState.Idle
-                _passwordError.value = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
-                    ?: "Incorrect password. Please verify and try again."
+            } catch (ce: CancellationException) {
+                _actionState.compareAndSet(ReviewActionState.ProcessingMapping, ReviewActionState.Idle)
+                throw ce
+            } finally {
+                if (_actionState.value == ReviewActionState.ProcessingMapping) {
+                    _actionState.value = ReviewActionState.Idle
+                }
             }
         }
     }
@@ -391,6 +431,7 @@ class ReviewViewModel @Inject constructor(
         val document = (uiState.value as? ReviewUiState.Loaded)?.document ?: return
         if (document.status != DocumentStatus.READY_FOR_MAPPING.name) return
         if (headerRowNumber < 1) return
+        if (!tryEnterActionState(ReviewActionState.LoadingMapping)) return
         viewModelScope.launch {
             runAction(ReviewActionState.LoadingMapping) {
                 try {
@@ -416,6 +457,7 @@ class ReviewViewModel @Inject constructor(
     ) {
         val document = (uiState.value as? ReviewUiState.Loaded)?.document ?: return
         if (document.status != DocumentStatus.READY_FOR_MAPPING.name) return
+        if (!tryEnterActionState(ReviewActionState.ProcessingMapping)) return
         viewModelScope.launch {
             runAction(ReviewActionState.ProcessingMapping) {
                 documentRepository.processStructuredDocument(
@@ -435,55 +477,6 @@ class ReviewViewModel @Inject constructor(
         }
     }
 
-    fun extractTablesLocally() {
-        val document = (uiState.value as? ReviewUiState.Loaded)?.document ?: return
-        viewModelScope.launch {
-            runAction(ReviewActionState.ProcessingMapping) {
-                try {
-                    val pipeline = localTableExtractionPipeline ?: return@runAction
-                    val file = File(document.localPath)
-                    val tables = pipeline.extractTablesFromDocument(file, document.fileName)
-                    if (tables.isEmpty()) {
-                        _errorMessage.value = "No structured tables detected in this document."
-                    } else {
-                        _extractedTables.value = tables
-                        _showTableReview.value = true
-                    }
-                } catch (e: Exception) {
-                    _errorMessage.value = e.message ?: "Failed to extract tables locally."
-                }
-            }
-        }
-    }
-
-    fun dismissTableReview() {
-        _showTableReview.value = false
-    }
-
-    fun approveExtractedTable(table: ExtractedTable, selectedRowIndices: Set<Int>) {
-        val document = (uiState.value as? ReviewUiState.Loaded)?.document ?: return
-        viewModelScope.launch {
-            runAction(ReviewActionState.ProcessingMapping) {
-                try {
-                    val generator = csvTableGenerator ?: return@runAction
-                    val filteredTable = if (table.rows.size > selectedRowIndices.size && selectedRowIndices.isNotEmpty()) {
-                        table.copy(
-                            rows = table.rows.filterIndexed { index, _ -> selectedRowIndices.contains(index) }
-                        )
-                    } else {
-                        table
-                    }
-                    val csvFile = generator.generateCsvFile(filteredTable)
-                    documentRepository.attachExtractedCsv(document.id, csvFile)
-                    _showTableReview.value = false
-                    _structuredHeaders.value = documentRepository.getStructuredFileHeaders(document.id, 1)
-                } catch (e: Exception) {
-                    _errorMessage.value = e.message ?: "Failed to approve extracted table."
-                }
-            }
-        }
-    }
-
     fun saveDraft(
         draftId: String?,
         assetName: String,
@@ -496,6 +489,7 @@ class ReviewViewModel @Inject constructor(
     ) {
         val loadedDoc = (uiState.value as? ReviewUiState.Loaded)?.document ?: return
         val documentId = loadedDoc.id
+        if (!tryEnterActionState(ReviewActionState.Saving)) return
         viewModelScope.launch {
             runAction(ReviewActionState.Saving) {
                 require(assetName.isNotBlank()) { "Asset name is required." }
@@ -607,6 +601,7 @@ class ReviewViewModel @Inject constructor(
 
     fun toggleDraftSelection(draftId: String) {
         _hasExplicitUserSelection.value = true
+        savedStateHandle[KEY_HAS_EXPLICIT_SELECTION] = true
         val current = _selectedDraftIds.value.toMutableSet()
         if (current.contains(draftId)) {
             current.remove(draftId)
@@ -614,6 +609,7 @@ class ReviewViewModel @Inject constructor(
             current.add(draftId)
         }
         _selectedDraftIds.value = current
+        savedStateHandle[KEY_SELECTED_DRAFT_IDS] = ArrayList(current)
         _draftReviewItems.value = _draftReviewItems.value.map {
             if (it.draft.id == draftId) it.copy(isSelected = draftId in current) else it
         }
@@ -621,27 +617,39 @@ class ReviewViewModel @Inject constructor(
 
     fun selectAllDrafts() {
         _hasExplicitUserSelection.value = true
+        savedStateHandle[KEY_HAS_EXPLICIT_SELECTION] = true
         val allIds = _draftReviewItems.value.map { it.draft.id }.toSet()
         _selectedDraftIds.value = allIds
+        savedStateHandle[KEY_SELECTED_DRAFT_IDS] = ArrayList(allIds)
         _draftReviewItems.value = _draftReviewItems.value.map { it.copy(isSelected = true) }
     }
 
     fun deselectAllDrafts() {
         _hasExplicitUserSelection.value = true
+        savedStateHandle[KEY_HAS_EXPLICIT_SELECTION] = true
         _selectedDraftIds.value = emptySet()
+        savedStateHandle[KEY_SELECTED_DRAFT_IDS] = arrayListOf<String>()
         _draftReviewItems.value = _draftReviewItems.value.map { it.copy(isSelected = false) }
     }
 
     fun skipAllDuplicates() {
         _hasExplicitUserSelection.value = true
+        savedStateHandle[KEY_HAS_EXPLICIT_SELECTION] = true
         val nonDuplicates = _draftReviewItems.value.filter { !it.isDuplicate }.map { it.draft.id }.toSet()
         _selectedDraftIds.value = nonDuplicates
+        savedStateHandle[KEY_SELECTED_DRAFT_IDS] = ArrayList(nonDuplicates)
         _draftReviewItems.value = _draftReviewItems.value.map {
             it.copy(isSelected = !it.isDuplicate)
         }
     }
 
     fun saveConfirmed(overrideDuplicates: Boolean = false) {
+        if (_actionState.value == ReviewActionState.Saving ||
+            _actionState.value == ReviewActionState.ProcessingAi ||
+            _actionState.value == ReviewActionState.ProcessingMapping
+        ) {
+            return
+        }
         val document = (uiState.value as? ReviewUiState.Loaded)?.document ?: return
         val documentId = document.id
         if (_drafts.value.isEmpty()) return
@@ -669,6 +677,7 @@ class ReviewViewModel @Inject constructor(
             return
         }
 
+        if (!tryEnterActionState(ReviewActionState.Saving)) return
         viewModelScope.launch {
             runAction(ReviewActionState.Saving) {
                 val selectedIds = selectedItems.map { it.draft.id }.toSet()
@@ -752,7 +761,29 @@ class ReviewViewModel @Inject constructor(
         return diff > tolerance
     }
 
+    private fun tryEnterActionState(target: ReviewActionState): Boolean {
+        while (true) {
+            val current = _actionState.value
+            if (current == ReviewActionState.Saving ||
+                current == ReviewActionState.ProcessingAi ||
+                current == ReviewActionState.ProcessingMapping ||
+                current == ReviewActionState.LoadingMapping
+            ) {
+                return false
+            }
+            if (_actionState.compareAndSet(current, target)) return true
+        }
+    }
+
+    override fun onCleared() {
+        _unlockedPassword.value = null
+        super.onCleared()
+    }
+
     private companion object {
+        const val KEY_DOCUMENT_ID = "documentId"
+        const val KEY_SELECTED_DRAFT_IDS = "review_selected_draft_ids"
+        const val KEY_HAS_EXPLICIT_SELECTION = "review_has_explicit_selection"
         val SUPPORTED_TRANSACTION_TYPES = setOf("BUY", "SELL", "DIVIDEND", "INTEREST", "FEE", "TAX")
     }
 }

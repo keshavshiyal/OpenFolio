@@ -53,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -106,11 +107,10 @@ fun SettingsScreen(
     val uriHandler = LocalUriHandler.current
     val scrollState = rememberScrollState()
 
-    var pendingBackupMode by remember { mutableStateOf<BackupExportMode?>(null) }
-    var pendingBackupPassword by remember { mutableStateOf("") }
-    var pendingIncludeApiKey by remember { mutableStateOf(false) }
-    var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingCsvType by remember { mutableStateOf<CsvReportType?>(null) }
+    val pendingBackupSaveUri by viewModel.pendingBackupSaveUri.collectAsStateWithLifecycle()
+    val pendingBackupShare by viewModel.pendingBackupShare.collectAsStateWithLifecycle()
+    val pendingRestoreUri by viewModel.pendingRestoreUri.collectAsStateWithLifecycle()
+    val pendingCsvReportType by viewModel.pendingCsvReportType.collectAsStateWithLifecycle()
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -131,16 +131,8 @@ fun SettingsScreen(
     val backupCreateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
-        val password = pendingBackupPassword
-        val includeKey = pendingIncludeApiKey
-        pendingBackupPassword = ""
-        pendingIncludeApiKey = false
-        if (uri != null && password.isNotEmpty()) {
-            viewModel.exportEncryptedBackupToUri(
-                uri = uri,
-                password = password,
-                includeApiKey = includeKey,
-            )
+        if (uri != null) {
+            viewModel.setPendingBackupSaveUri(uri)
         }
     }
 
@@ -148,15 +140,15 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            pendingRestoreUri = uri
+            viewModel.setPendingRestoreUri(uri)
         }
     }
 
     val csvCreateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv"),
     ) { uri ->
-        val reportType = pendingCsvType
-        pendingCsvType = null
+        val reportType = viewModel.pendingCsvReportType.value ?: pendingCsvReportType
+        viewModel.setPendingCsvReportType(null)
         if (uri != null && reportType != null) {
             viewModel.exportCsvReportToUri(reportType, uri)
         }
@@ -723,7 +715,9 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Button(
-                            onClick = { pendingBackupMode = BackupExportMode.SAVE_FILE },
+                            onClick = {
+                                backupCreateLauncher.launch(viewModel.getDefaultBackupFileName())
+                            },
                             enabled = !uiState.isExportingBackup && !uiState.isImportingBackup,
                             modifier = Modifier
                                 .weight(1f)
@@ -758,7 +752,7 @@ fun SettingsScreen(
                         }
 
                         OutlinedButton(
-                            onClick = { pendingBackupMode = BackupExportMode.SHARE },
+                            onClick = { viewModel.setPendingBackupShare(true) },
                             enabled = !uiState.isExportingBackup && !uiState.isImportingBackup,
                             modifier = Modifier
                                 .weight(1f)
@@ -908,7 +902,7 @@ fun SettingsScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = {
-                                        pendingCsvType = reportType
+                                        viewModel.setPendingCsvReportType(reportType)
                                         csvCreateLauncher.launch(viewModel.getDefaultCsvFileName(reportType))
                                     },
                                     enabled = !anyBusy,
@@ -1050,31 +1044,40 @@ fun SettingsScreen(
         }
     }
 
-    pendingBackupMode?.let { exportMode ->
+    pendingBackupSaveUri?.let { saveUri ->
         BackupExportPasswordDialog(
-            mode = exportMode,
-            onDismiss = { pendingBackupMode = null },
+            mode = BackupExportMode.SAVE_FILE,
+            onDismiss = { viewModel.cancelPendingBackupSave() },
             onConfirm = { password, includeApiKey ->
-                pendingBackupMode = null
-                if (exportMode == BackupExportMode.SAVE_FILE) {
-                    pendingBackupPassword = password
-                    pendingIncludeApiKey = includeApiKey
-                    backupCreateLauncher.launch(viewModel.getDefaultBackupFileName())
-                } else {
-                    viewModel.exportAndShareEncryptedBackup(
-                        password = password,
-                        includeApiKey = includeApiKey,
-                    )
-                }
+                viewModel.setPendingBackupSaveUri(null)
+                viewModel.exportEncryptedBackupToUri(
+                    uri = saveUri,
+                    password = password,
+                    includeApiKey = includeApiKey,
+                )
+            },
+        )
+    }
+
+    if (pendingBackupShare && pendingBackupSaveUri == null) {
+        BackupExportPasswordDialog(
+            mode = BackupExportMode.SHARE,
+            onDismiss = { viewModel.setPendingBackupShare(false) },
+            onConfirm = { password, includeApiKey ->
+                viewModel.setPendingBackupShare(false)
+                viewModel.exportAndShareEncryptedBackup(
+                    password = password,
+                    includeApiKey = includeApiKey,
+                )
             },
         )
     }
 
     pendingRestoreUri?.let { targetUri ->
         BackupRestorePasswordDialog(
-            onDismiss = { pendingRestoreUri = null },
+            onDismiss = { viewModel.setPendingRestoreUri(null) },
             onConfirm = { password ->
-                pendingRestoreUri = null
+                viewModel.setPendingRestoreUri(null)
                 viewModel.importEncryptedBackupFromUri(targetUri, password)
             },
         )
@@ -1090,9 +1093,9 @@ private fun BackupExportPasswordDialog(
     val colors = LocalOpenFolioColors.current
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
-    var includeApiKey by remember { mutableStateOf(false) }
-    var validationError by remember { mutableStateOf<String?>(null) }
+    var showPassword by rememberSaveable { mutableStateOf(false) }
+    var includeApiKey by rememberSaveable { mutableStateOf(false) }
+    var validationError by rememberSaveable { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1199,7 +1202,7 @@ private fun BackupExportPasswordDialog(
                     contentColor = colors.onAccent,
                 ),
             ) {
-                Text(if (mode == BackupExportMode.SAVE_FILE) "Choose Location" else "Encrypt & Share")
+                Text(if (mode == BackupExportMode.SAVE_FILE) "Encrypt & Save" else "Encrypt & Share")
             }
         },
         dismissButton = {
@@ -1217,7 +1220,7 @@ private fun BackupRestorePasswordDialog(
 ) {
     val colors = LocalOpenFolioColors.current
     var password by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
+    var showPassword by rememberSaveable { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

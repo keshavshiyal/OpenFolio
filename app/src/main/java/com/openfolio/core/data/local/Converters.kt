@@ -72,13 +72,4 @@ class Converters {
     fun toExtractionStatus(value: String?): ExtractionStatus? = value?.let { raw ->
         runCatching { ExtractionStatus.valueOf(raw.trim().uppercase()) }.getOrDefault(ExtractionStatus.PENDING_OCR)
     }
-
-    companion object {
-        inline fun <reified T : Enum<T>> enumToString(value: T?): String? = value?.name
-
-        inline fun <reified T : Enum<T>> stringToEnum(value: String?): T? =
-            value?.let { raw ->
-                runCatching { enumValueOf<T>(raw.trim().uppercase()) }.getOrNull()
-            }
-    }
 }

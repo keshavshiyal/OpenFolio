@@ -8,16 +8,29 @@ import androidx.room.Query
 import androidx.room.Update
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.TransactionEntity
+import com.openfolio.core.data.local.entity.TransactionType
+import java.math.BigDecimal
 import kotlinx.coroutines.flow.Flow
 
 data class AssetClassAllocationRow(
     val assetClass: AssetClass,
-    val totalAmount: Double,
+    val totalAmount: BigDecimal,
 )
 
 data class DailyNetWorthDelta(
     val tradeDate: Long,
-    val delta: Double,
+    val delta: BigDecimal,
+)
+
+data class AllocationEntryRow(
+    val assetClass: AssetClass,
+    val grossAmount: BigDecimal,
+)
+
+data class DailyDeltaEntryRow(
+    val tradeDate: Long,
+    val type: TransactionType,
+    val grossAmount: BigDecimal,
 )
 
 @Dao
@@ -76,11 +89,11 @@ interface TransactionDao {
     @Query("SELECT * FROM txn WHERE accountId = :accountId ORDER BY tradeDate DESC, createdAt DESC")
     fun getByAccountId(accountId: String): Flow<List<TransactionEntity>>
 
-    @Query("SELECT SUM(CAST(grossAmount AS REAL)) FROM txn WHERE type IN ('BUY', 'TRANSFER_IN', 'INTEREST', 'DIVIDEND')")
-    fun getTotalAssetsFlow(): Flow<Double?>
+    @Query("SELECT grossAmount FROM txn WHERE type IN ('BUY', 'TRANSFER_IN', 'INTEREST', 'DIVIDEND')")
+    fun getTotalAssetAmountsFlow(): Flow<List<BigDecimal>>
 
-    @Query("SELECT SUM(CAST(grossAmount AS REAL)) FROM txn WHERE type IN ('FEE', 'TAX')")
-    fun getTotalLiabilitiesFlow(): Flow<Double?>
+    @Query("SELECT grossAmount FROM txn WHERE type IN ('FEE', 'TAX', 'CHARGE')")
+    fun getTotalLiabilityAmountsFlow(): Flow<List<BigDecimal>>
 
     @Query("SELECT COUNT(*) FROM txn")
     fun getTotalTransactionCount(): Flow<Int>
@@ -89,27 +102,14 @@ interface TransactionDao {
     fun getRecentTransactions(limit: Int = 5): Flow<List<TransactionEntity>>
 
     @Query("""
-        SELECT COALESCE(a.assetClass, 'STOCK') AS assetClass, 
-               SUM(CAST(t.grossAmount AS REAL)) AS totalAmount 
-        FROM txn t 
-        LEFT JOIN asset a ON t.assetId = a.id 
-        WHERE t.type IN ('BUY', 'DIVIDEND', 'INTEREST') 
-        GROUP BY COALESCE(a.assetClass, 'STOCK')
-        HAVING SUM(CAST(t.grossAmount AS REAL)) > 0
-        ORDER BY totalAmount DESC
+        SELECT COALESCE(a.assetClass, 'STOCK') AS assetClass,
+               t.grossAmount AS grossAmount
+        FROM txn t
+        LEFT JOIN asset a ON t.assetId = a.id
+        WHERE t.type IN ('BUY', 'DIVIDEND', 'INTEREST')
     """)
-    fun getAssetClassAllocations(): Flow<List<AssetClassAllocationRow>>
+    fun getAllocationEntriesFlow(): Flow<List<AllocationEntryRow>>
 
-    @Query("""
-        SELECT tradeDate,
-               SUM(CASE 
-                   WHEN type IN ('BUY', 'TRANSFER_IN', 'INTEREST', 'DIVIDEND', 'BONUS') THEN CAST(grossAmount AS REAL)
-                   WHEN type IN ('SELL', 'TRANSFER_OUT', 'FEE', 'TAX', 'CHARGE') THEN -CAST(grossAmount AS REAL)
-                   ELSE 0 
-               END) AS delta
-        FROM txn
-        GROUP BY tradeDate
-        ORDER BY tradeDate ASC
-    """)
-    fun getDailyNetWorthDeltas(): Flow<List<DailyNetWorthDelta>>
+    @Query("SELECT tradeDate, type, grossAmount FROM txn ORDER BY tradeDate ASC")
+    fun getDailyDeltaEntriesFlow(): Flow<List<DailyDeltaEntryRow>>
 }

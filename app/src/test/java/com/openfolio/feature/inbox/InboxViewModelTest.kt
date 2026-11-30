@@ -2,6 +2,8 @@ package com.openfolio.feature.inbox
 
 import android.content.Context
 import android.net.Uri
+import androidx.lifecycle.SavedStateHandle
+import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.DocumentEntity
 import com.openfolio.core.data.local.entity.DraftTransactionEntity
 import com.openfolio.core.data.local.entity.ColumnMappingEntity
@@ -9,6 +11,7 @@ import com.openfolio.core.domain.repository.DocumentRepository
 import com.openfolio.core.domain.repository.DuplicateMatchInfo
 import com.openfolio.core.domain.repository.RollbackImportResult
 import com.openfolio.core.domain.repository.SaveDraftTransactionsResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -18,6 +21,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 
@@ -59,6 +63,7 @@ class InboxViewModelTest {
 
     private class FakeDocumentRepository(
         private val items: List<DocumentEntity>,
+        private val throwOnRollback: Throwable? = null,
     ) : DocumentRepository {
         override fun getAllDocuments(): Flow<List<DocumentEntity>> = flowOf(items)
 
@@ -101,8 +106,6 @@ class InboxViewModelTest {
 
         override suspend fun processDocumentWithAi(documentId: String) = Unit
 
-        override suspend fun processDocumentWithMockAi(documentId: String) = Unit
-
         override suspend fun getStructuredFileHeaders(
             documentId: String,
             headerRowNumber: Int,
@@ -116,14 +119,36 @@ class InboxViewModelTest {
         override suspend fun ingestFile(uri: Uri, context: Context): DocumentEntity =
             error("Not used in this test")
 
-        override suspend fun attachExtractedCsv(documentId: String, csvFile: java.io.File) = Unit
-
         override suspend fun unlockAndProcessPdf(
             documentId: String,
             password: String,
         ): Result<Unit> = Result.success(Unit)
 
-        override suspend fun rollbackDocumentImport(documentId: String): RollbackImportResult =
-            RollbackImportResult(deletedTransactionCount = 4, recalculatedAssetCount = 2)
+        override suspend fun rollbackDocumentImport(documentId: String): RollbackImportResult {
+            throwOnRollback?.let { throw it }
+            return RollbackImportResult(deletedTransactionCount = 4, recalculatedAssetCount = 2)
+        }
+    }
+
+    @Test
+    fun restoresPendingAssetClassFromSavedStateHandle() {
+        val handle = SavedStateHandle()
+        val firstVm = InboxViewModel(FakeDocumentRepository(listOf(pendingDocument)), savedStateHandle = handle)
+        firstVm.setPendingAssetClass(AssetClass.GOLD)
+
+        val recreatedVm = InboxViewModel(FakeDocumentRepository(listOf(pendingDocument)), savedStateHandle = handle)
+        assertEquals(AssetClass.GOLD, recreatedVm.pendingAssetClass.value)
+    }
+
+    @Test
+    fun rollbackImportPropagatesCancellationWithoutSettingErrorMessage() {
+        val cancellingVm = InboxViewModel(
+            FakeDocumentRepository(
+                items = listOf(pendingDocument),
+                throwOnRollback = CancellationException("cancelled"),
+            ),
+        )
+        cancellingVm.rollbackImport(pendingDocument.id)
+        assertNull(cancellingVm.actionMessage.value)
     }
 }

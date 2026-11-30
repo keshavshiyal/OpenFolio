@@ -108,8 +108,6 @@ interface DocumentRepository {
         documentId: String,
     ): RollbackImportResult = RollbackImportResult(0, 0)
 
-    suspend fun processDocumentWithMockAi(documentId: String)
-
     suspend fun runLocalExtraction(
         documentId: String,
         password: String? = null,
@@ -143,11 +141,6 @@ interface DocumentRepository {
         documentId: String,
         headerRowNumber: Int = 1,
     ): List<String>
-
-    suspend fun attachExtractedCsv(
-        documentId: String,
-        csvFile: java.io.File,
-    )
 
     suspend fun processStructuredDocument(
         documentId: String,

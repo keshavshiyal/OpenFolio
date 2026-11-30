@@ -57,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,32 +108,35 @@ fun ManualEntryBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val coroutineScope = rememberCoroutineScope()
 
-    var assetName by remember { mutableStateOf("") }
-    var selectedExistingAsset by remember { mutableStateOf<AssetEntity?>(null) }
-    var assetDropdownExpanded by remember { mutableStateOf(false) }
+    var assetName by rememberSaveable { mutableStateOf("") }
+    var selectedExistingAssetId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedExistingAsset = selectedExistingAssetId?.let { targetId ->
+        existingAssets.firstOrNull { it.id == targetId }
+    }
+    var assetDropdownExpanded by rememberSaveable { mutableStateOf(false) }
 
-    var tickerOrIsinText by remember { mutableStateOf("") }
-    var brokerText by remember { mutableStateOf("") }
-    var selectedClass by remember { mutableStateOf(AssetClass.STOCK) }
-    var classDropdownExpanded by remember { mutableStateOf(false) }
+    var tickerOrIsinText by rememberSaveable { mutableStateOf("") }
+    var brokerText by rememberSaveable { mutableStateOf("") }
+    var selectedClass by rememberSaveable { mutableStateOf(AssetClass.STOCK) }
+    var classDropdownExpanded by rememberSaveable { mutableStateOf(false) }
 
-    var selectedType by remember { mutableStateOf(TransactionType.BUY) }
-    var typeDropdownExpanded by remember { mutableStateOf(false) }
+    var selectedType by rememberSaveable { mutableStateOf(TransactionType.BUY) }
+    var typeDropdownExpanded by rememberSaveable { mutableStateOf(false) }
 
     val today = remember { LocalDate.now() }
-    var tradeDateText by remember { mutableStateOf(today.format(DateTimeFormatter.ISO_LOCAL_DATE)) }
-    var showDatePicker by remember { mutableStateOf(false) }
+    var tradeDateText by rememberSaveable { mutableStateOf(today.format(DateTimeFormatter.ISO_LOCAL_DATE)) }
+    var showDatePicker by rememberSaveable { mutableStateOf(false) }
 
-    var quantityText by remember { mutableStateOf("1") }
-    var unitPriceText by remember { mutableStateOf("") }
-    var netAmountText by remember { mutableStateOf("") }
-    var isNetManuallyEdited by remember { mutableStateOf(false) }
-    var feesText by remember { mutableStateOf("0") }
-    var taxesText by remember { mutableStateOf("0") }
-    var notesText by remember { mutableStateOf("") }
+    var quantityText by rememberSaveable { mutableStateOf("1") }
+    var unitPriceText by rememberSaveable { mutableStateOf("") }
+    var netAmountText by rememberSaveable { mutableStateOf("") }
+    var isNetManuallyEdited by rememberSaveable { mutableStateOf(false) }
+    var feesText by rememberSaveable { mutableStateOf("0") }
+    var taxesText by rememberSaveable { mutableStateOf("0") }
+    var notesText by rememberSaveable { mutableStateOf("") }
 
     var isSaving by remember { mutableStateOf(false) }
-    var submitError by remember { mutableStateOf<String?>(null) }
+    var submitError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val cleanName = assetName.trim().replace(Regex("\\s+"), " ")
     val parsedDate = remember(tradeDateText) { DateParser.parseToLocalDate(tradeDateText) }
@@ -240,7 +244,7 @@ fun ManualEntryBottomSheet(
         oversellError == null
 
     fun selectAsset(asset: AssetEntity) {
-        selectedExistingAsset = asset
+        selectedExistingAssetId = asset.id
         assetName = asset.displayName
         selectedClass = asset.assetClass
         val ids = extractPreferredIdentifier(asset.identifiersJson)
@@ -374,7 +378,7 @@ fun ManualEntryBottomSheet(
                             if (selectedExistingAsset != null &&
                                 !typed.trim().equals(selectedExistingAsset?.displayName, ignoreCase = true)
                             ) {
-                                selectedExistingAsset = null
+                                selectedExistingAssetId = null
                             }
                             assetDropdownExpanded = existingAssets.isNotEmpty()
                         },
@@ -394,7 +398,7 @@ fun ManualEntryBottomSheet(
                                     IconButton(
                                         onClick = {
                                             assetName = ""
-                                            selectedExistingAsset = null
+                                            selectedExistingAssetId = null
                                             tickerOrIsinText = ""
                                             assetDropdownExpanded = existingAssets.isNotEmpty()
                                         },
@@ -467,7 +471,7 @@ fun ManualEntryBottomSheet(
                                         )
                                     },
                                     onClick = {
-                                        selectedExistingAsset = null
+                                        selectedExistingAssetId = null
                                         assetDropdownExpanded = false
                                     },
                                 )
@@ -954,48 +958,6 @@ fun ManualEntryBottomSheet(
             DatePicker(state = datePickerState)
         }
     }
-}
-
-@Composable
-fun ManualTransactionDialog(
-    existingAssets: List<AssetEntity> = emptyList(),
-    onDismiss: () -> Unit,
-    onSave: (
-        assetName: String,
-        assetClass: AssetClass,
-        type: TransactionType,
-        tradeDate: LocalDate,
-        quantity: BigDecimal,
-        unitPrice: BigDecimal,
-        netAmount: BigDecimal,
-        fees: BigDecimal,
-        taxes: BigDecimal,
-        notes: String?,
-        broker: String?,
-        tickerOrIsin: String?,
-    ) -> Unit,
-) {
-    ManualEntryBottomSheet(
-        existingAssets = existingAssets,
-        onDismiss = onDismiss,
-        onSave = { input ->
-            onSave(
-                input.assetName,
-                input.assetClass,
-                input.type,
-                input.tradeDate,
-                input.quantity,
-                input.unitPrice,
-                input.netAmount,
-                input.fees,
-                input.taxes,
-                input.notes,
-                input.broker,
-                input.tickerOrIsin,
-            )
-            Result.success(Unit)
-        },
-    )
 }
 
 private fun extractPreferredIdentifier(identifiersJson: String): String? {

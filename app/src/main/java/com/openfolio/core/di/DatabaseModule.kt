@@ -2,19 +2,16 @@ package com.openfolio.core.di
 
 import android.content.Context
 import androidx.room.Room
-import com.openfolio.core.data.local.AppMetadataDao
 import com.openfolio.core.data.local.DatabasePassphraseProvider
 import com.openfolio.core.data.local.LocalFileCrypto
 import com.openfolio.core.data.local.OpenFolioDatabase
 import com.openfolio.core.data.local.dao.AccountDao
 import com.openfolio.core.data.local.dao.AssetDao
 import com.openfolio.core.data.local.dao.ColumnMappingDao
-import com.openfolio.core.data.local.dao.CorporateActionDao
 import com.openfolio.core.data.local.dao.DocumentDao
 import com.openfolio.core.data.local.dao.DraftTransactionDao
 import com.openfolio.core.data.local.dao.LotDao
 import com.openfolio.core.data.local.dao.TransactionDao
-import com.openfolio.core.data.local.dao.ValuationDao
 import com.openfolio.core.data.local.export.AppBackupManager
 import com.openfolio.core.data.local.export.AppBackupManagerImpl
 import com.openfolio.core.data.local.export.CsvReportExporter
@@ -54,10 +51,6 @@ object DatabaseModule {
     }
 
     @Provides
-    fun provideAppMetadataDao(database: OpenFolioDatabase): AppMetadataDao =
-        database.appMetadataDao()
-
-    @Provides
     fun provideDocumentDao(database: OpenFolioDatabase): DocumentDao =
         database.documentDao()
 
@@ -84,14 +77,6 @@ object DatabaseModule {
     @Provides
     fun provideLotDao(database: OpenFolioDatabase): LotDao =
         database.lotDao()
-
-    @Provides
-    fun provideValuationDao(database: OpenFolioDatabase): ValuationDao =
-        database.valuationDao()
-
-    @Provides
-    fun provideCorporateActionDao(database: OpenFolioDatabase): CorporateActionDao =
-        database.corporateActionDao()
 
     @Provides
     @Singleton

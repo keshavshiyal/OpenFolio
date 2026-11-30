@@ -44,12 +44,7 @@ import com.openfolio.core.domain.repository.MissingApiKeyException
 import com.openfolio.core.domain.repository.NoFinancialDataException
 import com.openfolio.core.domain.repository.RollbackImportResult
 import com.openfolio.core.domain.repository.SaveDraftTransactionsResult
-import com.openfolio.core.tableextraction.LocalTableExtractionPipeline
 import com.openfolio.core.utils.AssetNameNormalizer
-import com.openfolio.core.utils.BrokerParseState
-import com.openfolio.core.utils.BrokerStatementParser
-import com.openfolio.core.utils.CasParseState
-import com.openfolio.core.utils.CasStatementParser
 import com.openfolio.core.utils.DateParser
 import com.openfolio.core.utils.DocumentTextExtractor
 import com.openfolio.core.utils.FinancialNumberParser
@@ -81,8 +76,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.MissingFieldException
 
 class DocumentRepositoryImpl @Inject constructor(
     private val documentDao: DocumentDao,
@@ -95,9 +88,6 @@ class DocumentRepositoryImpl @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val aiProvider: AiProvider,
     @ApplicationScope private val applicationScope: CoroutineScope,
-    private val casStatementParser: CasStatementParser = CasStatementParser(),
-    private val brokerStatementParser: BrokerStatementParser = BrokerStatementParser(),
-    private val localTableExtractionPipeline: LocalTableExtractionPipeline? = null,
     private val extractedTextStore: ExtractedTextStore? = null,
     private val streamingPdfProcessor: StreamingPdfProcessor? = null,
     private val pdfPasswordStore: PdfPasswordStore? = null,
@@ -750,7 +740,6 @@ class DocumentRepositoryImpl @Inject constructor(
         onProgress: (suspend (stage: String, current: Int, total: Int) -> Unit)?,
     ): AiBatchProcessResult = runAiBatches(documentId, AiRunMode.AUTO_UNTIL_REVIEW_OR_END, onProgress)
 
-    @OptIn(ExperimentalSerializationApi::class)
     private suspend fun runAiBatches(
         documentId: String,
         mode: AiRunMode,
@@ -785,9 +774,9 @@ class DocumentRepositoryImpl @Inject constructor(
         if (apiKey.isBlank()) {
             throw MissingApiKeyException()
         }
-        val configuredModelName = runCatching { settingsRepository.getGeminiModelName() }
-            .getOrNull()
-            ?.takeIf(String::isNotBlank)
+        val configuredModelName = com.openfolio.core.utils.runSuspendCatching {
+            settingsRepository.getGeminiModelName()
+        }.getOrNull()?.takeIf(String::isNotBlank)
 
         val isResuming = document.status in setOf(
             DocumentStatus.AI_PAUSED.name,
@@ -849,18 +838,9 @@ class DocumentRepositoryImpl @Inject constructor(
                     }
                 }
                 res.getOrThrow()
-            } catch (e: MissingFieldException) {
-                val msg = "AI model is unavailable. Please update the app or check your API key."
-                documentDao.updateStatusAndError(documentId, DocumentStatus.FAILED.name, msg)
-                throw AiExtractionException(msg, e)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (e.cause is MissingFieldException) {
-                    val msg = "AI model is unavailable. Please update the app or check your API key."
-                    documentDao.updateStatusAndError(documentId, DocumentStatus.FAILED.name, msg)
-                    throw AiExtractionException(msg, e)
-                }
                 val msg = e.localizedMessage ?: "Unknown AI error"
                 documentDao.updateStatusAndError(documentId, DocumentStatus.FAILED.name, msg)
                 throw AiExtractionException(msg, e)
@@ -1232,30 +1212,42 @@ class DocumentRepositoryImpl @Inject constructor(
 
             var accumulatedNewDrafts = 0
             var lastFlaggedCount = 0
-            for (chunk in chunks) {
-                val aiResult = invokeAiChunk(
-                    chunkText = chunk,
-                    priorContext = activeCarryOver,
-                    pagesInChunk = emptyList(),
-                    depth = 0,
-                )
-                val normalized = normalizeAndFilterBatchDrafts(
-                    rawDrafts = aiResult.drafts,
-                    priorContext = activeCarryOver,
-                    defaultSourcePage = null,
-                    batchStartPage = null,
-                    batchEndPage = null,
-                )
-                val newDrafts = normalized.newDrafts
-                activeCarryOver = mergeCarryOverContext(activeCarryOver, aiResult.carryOverContext)
-                if (newDrafts.isNotEmpty()) {
-                    newDrafts.chunked(INSERT_BATCH_SIZE).forEach { batch ->
-                        draftTransactionDao.insertAll(batch)
+            try {
+                for (chunk in chunks) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    val aiResult = invokeAiChunk(
+                        chunkText = chunk,
+                        priorContext = activeCarryOver,
+                        pagesInChunk = emptyList(),
+                        depth = 0,
+                    )
+                    val normalized = normalizeAndFilterBatchDrafts(
+                        rawDrafts = aiResult.drafts,
+                        priorContext = activeCarryOver,
+                        defaultSourcePage = null,
+                        batchStartPage = null,
+                        batchEndPage = null,
+                    )
+                    val newDrafts = normalized.newDrafts
+                    activeCarryOver = mergeCarryOverContext(activeCarryOver, aiResult.carryOverContext)
+                    if (newDrafts.isNotEmpty()) {
+                        newDrafts.chunked(INSERT_BATCH_SIZE).forEach { batch ->
+                            draftTransactionDao.insertAll(batch)
+                        }
+                        accumulatedNewDrafts += newDrafts.size
+                        totalExistingDraftCount += newDrafts.size
+                        lastFlaggedCount += newDrafts.count(::isDraftFlaggedForReview)
                     }
-                    accumulatedNewDrafts += newDrafts.size
-                    totalExistingDraftCount += newDrafts.size
-                    lastFlaggedCount += newDrafts.count(::isDraftFlaggedForReview)
                 }
+            } catch (ce: CancellationException) {
+                withContext(NonCancellable) {
+                    documentDao.updateStatusAndError(
+                        id = documentId,
+                        status = DocumentStatus.OCR_COMPLETE.name,
+                        error = null,
+                    )
+                }
+                throw ce
             }
 
             if (totalExistingDraftCount == 0) {
@@ -1278,30 +1270,6 @@ class DocumentRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun processDocumentWithMockAi(documentId: String) =
-        withContext(Dispatchers.IO) {
-            val document = requireNotNull(documentDao.getDocumentById(documentId)) {
-                "Document not found: $documentId"
-            }
-            require(
-                document.status == DocumentStatus.OCR_COMPLETE.name ||
-                    document.status == DocumentStatus.AI_COMPLETE.name,
-            ) {
-                "Document text is not ready for AI processing."
-            }
-            val textSample = extractedTextStore?.readSample(documentId, 64_000)
-                ?.takeIf(String::isNotBlank)
-                ?: document.extractedText.orEmpty()
-            require(textSample.isNotBlank()) {
-                "No extracted text is available to process."
-            }
-            documentDao.updateStatus(documentId, DocumentStatus.AI_COMPLETE.name)
-            val textChunks = splitIntoSemanticChunks(textSample, AI_CHUNK_SIZE)
-            require(textChunks.isNotEmpty()) { "No extracted text is available to process." }
-            textChunks.forEach { kotlinx.coroutines.yield() }
-            insertDraftTransactionsIfEmpty(documentId, mockAiDraftTransactions(document))
-        }
-
     override suspend fun getStructuredFileHeaders(
         documentId: String,
         headerRowNumber: Int,
@@ -1315,34 +1283,6 @@ class DocumentRepositoryImpl @Inject constructor(
             }
             structuredFileParser.read(File(document.localPath), headerRowNumber).headers
         }
-
-    override suspend fun attachExtractedCsv(
-        documentId: String,
-        csvFile: File,
-    ) = withContext(Dispatchers.IO) {
-        val doc = requireNotNull(documentDao.getDocumentById(documentId)) {
-            "Document not found: $documentId"
-        }
-        val crypto = fileCrypto
-        if (crypto != null && csvFile.exists() && !crypto.isEncrypted(csvFile)) {
-            val encryptedTmp = File(csvFile.parentFile ?: File("."), "${csvFile.name}.enc.tmp")
-            csvFile.inputStream().use { input ->
-                crypto.encryptingOutputStream(FileOutputStream(encryptedTmp)).use { out ->
-                    input.copyTo(out)
-                    out.flush()
-                }
-            }
-            if (!encryptedTmp.renameTo(csvFile)) {
-                encryptedTmp.copyTo(csvFile, overwrite = true)
-                encryptedTmp.delete()
-            }
-        }
-        val updated = doc.copy(
-            localPath = csvFile.absolutePath,
-            status = DocumentStatus.READY_FOR_MAPPING.name,
-        )
-        documentDao.update(updated)
-    }
 
     override suspend fun processStructuredDocument(
         documentId: String,
@@ -1501,9 +1441,11 @@ class DocumentRepositoryImpl @Inject constructor(
                 if (tempFile.exists()) {
                     tempFile.delete()
                 }
-                insertedDocument?.let {
-                    extractedTextStore?.delete(it.id)
-                    documentDao.deleteById(it.id)
+                if (insertedDocument != null) {
+                    kotlinx.coroutines.withContext(NonCancellable) {
+                        extractedTextStore?.delete(insertedDocument.id)
+                        documentDao.deleteById(insertedDocument.id)
+                    }
                 }
                 if (destination.exists() && !destination.delete()) {
                     exception.addSuppressed(
@@ -1584,7 +1526,7 @@ class DocumentRepositoryImpl @Inject constructor(
             importScheduler.enqueueAiExtract(document.id, document.fileSize)
         } else {
             applicationScope.launch {
-                runCatching { processDocumentWithAi(documentId) }
+                com.openfolio.core.utils.runSuspendCatching { processDocumentWithAi(documentId) }
             }
         }
     }
@@ -1596,7 +1538,7 @@ class DocumentRepositoryImpl @Inject constructor(
             importScheduler.enqueueAiBatch(document.id, document.fileSize)
         } else {
             applicationScope.launch {
-                runCatching { processNextAiBatch(documentId) }
+                com.openfolio.core.utils.runSuspendCatching { processNextAiBatch(documentId) }
             }
         }
     }
@@ -1608,7 +1550,7 @@ class DocumentRepositoryImpl @Inject constructor(
             importScheduler.enqueueAiAutoProcess(document.id, document.fileSize)
         } else {
             applicationScope.launch {
-                runCatching { autoProcessRemainingAiBatches(documentId) }
+                com.openfolio.core.utils.runSuspendCatching { autoProcessRemainingAiBatches(documentId) }
             }
         }
     }
@@ -1691,17 +1633,19 @@ class DocumentRepositoryImpl @Inject constructor(
 
     private suspend fun migrateOversizedLegacyTextIfNeeded() {
         val store = extractedTextStore ?: return
-        val legacyIds = runCatching { documentDao.getOversizedLegacyDocumentIds(LEGACY_PREVIEW_MAX_CHARS) }
-            .getOrDefault(emptyList())
+        val legacyIds = com.openfolio.core.utils.runSuspendCatching {
+            documentDao.getOversizedLegacyDocumentIds(LEGACY_PREVIEW_MAX_CHARS)
+        }.getOrDefault(emptyList())
         for (docId in legacyIds) {
-            runCatching {
+            com.openfolio.core.utils.runSuspendCatching {
                 val totalLen = documentDao.getLegacyTextLength(docId)
-                if (totalLen <= LEGACY_PREVIEW_MAX_CHARS) return@runCatching
+                if (totalLen <= LEGACY_PREVIEW_MAX_CHARS) return@runSuspendCatching
                 val preview = documentDao.getLegacyTextSlice(docId, 1, LEGACY_PREVIEW_MAX_CHARS).orEmpty()
                 store.openWriter(docId).use { writer ->
                     var offset = 1
                     var pageIdx = 1
                     while (offset <= totalLen) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         val slice = documentDao.getLegacyTextSlice(docId, offset, LEGACY_SLICE_SIZE).orEmpty()
                         if (slice.isEmpty()) break
                         store.writePage(writer, pageIdx++, slice)
@@ -2350,68 +2294,6 @@ class DocumentRepositoryImpl @Inject constructor(
         val fileSize: Long?,
     )
 
-    internal fun splitIntoSemanticChunks(
-        text: String,
-        maxChunkSize: Int = AI_CHUNK_SIZE,
-        overlapSize: Int = AI_CHUNK_OVERLAP,
-    ): List<String> {
-        if (text.length <= maxChunkSize) return listOf(text)
-
-        val chunks = mutableListOf<String>()
-        var startIndex = 0
-
-        while (startIndex < text.length) {
-            val remaining = text.length - startIndex
-            if (remaining <= maxChunkSize) {
-                val lastChunk = text.substring(startIndex).trim()
-                if (lastChunk.isNotBlank()) chunks.add(lastChunk)
-                break
-            }
-
-            val targetEnd = startIndex + maxChunkSize
-            val minSplitPoint = startIndex + (maxChunkSize / 3)
-
-            val pageDelimiter = "--- PAGE "
-            val pageIndex = text.lastIndexOf(pageDelimiter, targetEnd)
-            val chosenSplit = when {
-                pageIndex > minSplitPoint -> pageIndex
-                else -> {
-                    val doubleNewline = text.lastIndexOf("\n\n", targetEnd)
-                    if (doubleNewline > minSplitPoint) {
-                        doubleNewline + 2
-                    } else {
-                        val singleNewline = text.lastIndexOf('\n', targetEnd)
-                        if (singleNewline > minSplitPoint) singleNewline + 1 else targetEnd
-                    }
-                }
-            }
-
-            val chunk = text.substring(startIndex, chosenSplit).trim()
-            if (chunk.isNotBlank()) {
-                chunks.add(chunk)
-            }
-
-            val nextStart = chosenSplit - overlapSize
-            if (nextStart <= startIndex) {
-                startIndex = chosenSplit
-            } else {
-                val overlapPage = text.indexOf(pageDelimiter, nextStart)
-                if (overlapPage in nextStart until chosenSplit) {
-                    startIndex = overlapPage
-                } else {
-                    val lineStart = text.indexOf('\n', nextStart)
-                    if (lineStart in nextStart until chosenSplit) {
-                        startIndex = lineStart + 1
-                    } else {
-                        startIndex = nextStart
-                    }
-                }
-            }
-        }
-
-        return chunks.ifEmpty { listOf(text) }
-    }
-
     companion object {
         const val PASSWORD_PROTECTED_MARKER = "[PASSWORD_PROTECTED]"
         const val DOCUMENTS_DIRECTORY = "documents"
@@ -2419,7 +2301,6 @@ class DocumentRepositoryImpl @Inject constructor(
         const val DEFAULT_ACCOUNT_ID = "default_account"
         const val AI_CHUNK_SIZE = 7_000
         const val AI_CHUNK_MAX_LINES = 40
-        const val AI_CHUNK_OVERLAP = 1_000
         const val INGEST_BUFFER_SIZE = 64 * 1024
         const val DRAFT_INSERT_BATCH_SIZE = 200
         const val INSERT_BATCH_SIZE = 200
@@ -2527,59 +2408,3 @@ internal fun createTransactionFingerprint(
 
 private fun ByteArray.toLowerHex(): String =
     joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
-
-private fun mockAiDraftTransactions(document: DocumentEntity): List<DraftTransactionEntity> {
-    val defaultClass = document.assetClass
-    return listOf(
-        DraftTransactionEntity(
-            documentId = document.id,
-            assetName = "Reliance Industries",
-            transactionType = "BUY",
-            quantity = "10",
-            price = "2850.00",
-            netAmount = "28500.00",
-            confidence = 98,
-            assetClass = defaultClass,
-        ),
-        DraftTransactionEntity(
-            documentId = document.id,
-            assetName = "HDFC Bank",
-            transactionType = "BUY",
-            quantity = "5",
-            price = "1680.00",
-            netAmount = "8400.00",
-            confidence = 98,
-            assetClass = defaultClass,
-        ),
-        DraftTransactionEntity(
-            documentId = document.id,
-            assetName = "Tata Consultancy Services",
-            transactionType = "SELL",
-            quantity = "2",
-            price = "4125.00",
-            netAmount = "8250.00",
-            confidence = 98,
-            assetClass = defaultClass,
-        ),
-        DraftTransactionEntity(
-            documentId = document.id,
-            assetName = "ICICI Prudential Bluechip Fund",
-            transactionType = "BUY",
-            quantity = "12.5",
-            price = "78.40",
-            netAmount = "980.00",
-            confidence = 85,
-            assetClass = if (defaultClass != "STOCK") defaultClass else "MUTUAL_FUND",
-        ),
-        DraftTransactionEntity(
-            documentId = document.id,
-            assetName = "Nippon India Small Cap Fund",
-            transactionType = "BUY",
-            quantity = "8",
-            price = "156.25",
-            netAmount = "1250.00",
-            confidence = 65,
-            assetClass = if (defaultClass != "STOCK") defaultClass else "MUTUAL_FUND",
-        ),
-    )
-}

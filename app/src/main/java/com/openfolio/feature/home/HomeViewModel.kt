@@ -2,6 +2,7 @@ package com.openfolio.feature.home
 
 import android.content.Context
 import android.net.Uri
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.openfolio.core.data.local.entity.AssetClass
@@ -13,8 +14,11 @@ import com.openfolio.core.domain.model.DashboardData
 import com.openfolio.core.domain.repository.AssetRepository
 import com.openfolio.core.domain.repository.DocumentRepository
 import com.openfolio.core.domain.repository.DuplicateDocumentException
+import com.openfolio.core.domain.usecase.DocumentIngestionUseCase
 import com.openfolio.core.domain.usecase.GetDashboardDataUseCase
+import com.openfolio.core.domain.usecase.ManualTransactionUseCase
 import com.openfolio.core.ui.components.ManualTransactionInput
+import com.openfolio.core.utils.runSuspendCatching
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.math.BigDecimal
@@ -27,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -38,10 +43,24 @@ class HomeViewModel @Inject constructor(
     private val getDashboardDataUseCase: GetDashboardDataUseCase,
     private val settingsRepository: SettingsRepository? = null,
     private val assetRepository: AssetRepository? = null,
+    private val documentIngestionUseCase: DocumentIngestionUseCase? = null,
+    private val manualTransactionUseCase: ManualTransactionUseCase? = null,
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
     private val _localShowValues = MutableStateFlow(true)
-    private val _selectedPeriod = MutableStateFlow("1M")
+    private val _selectedPeriod: StateFlow<String> = savedStateHandle.getStateFlow(
+        KEY_SELECTED_PERIOD,
+        "1M",
+    )
 
+    private val _pendingAssetClass = MutableStateFlow(
+        savedStateHandle.get<String?>(KEY_PENDING_ASSET_CLASS)?.let {
+            runCatching { AssetClass.valueOf(it) }.getOrNull()
+        } ?: AssetClass.STOCK,
+    )
+    val pendingAssetClass: StateFlow<AssetClass> = _pendingAssetClass.asStateFlow()
+
+    private val _isRecordingManual = MutableStateFlow(false)
     private val _ingestionState = MutableStateFlow<IngestionState>(IngestionState.Idle)
     val ingestionState: StateFlow<IngestionState> = _ingestionState.asStateFlow()
 
@@ -56,14 +75,11 @@ class HomeViewModel @Inject constructor(
                 initialValue = emptyList(),
             )
 
-    private var currentDashboardData: DashboardData? = null
-
     val uiState: StateFlow<HomeUiState> = combine(
         getDashboardDataUseCase(),
         settingsRepository?.showValuesFlow ?: _localShowValues,
         _selectedPeriod,
     ) { data, showValues, period ->
-        currentDashboardData = data
         mapToUiState(data, showValues, period)
     }.stateIn(
         scope = viewModelScope,
@@ -91,7 +107,12 @@ class HomeViewModel @Inject constructor(
 
     fun selectPeriod(period: String) {
         require(period in PERIODS) { "Unsupported chart period: $period" }
-        _selectedPeriod.value = period
+        savedStateHandle[KEY_SELECTED_PERIOD] = period
+    }
+
+    fun setPendingAssetClass(assetClass: AssetClass) {
+        _pendingAssetClass.value = assetClass
+        savedStateHandle[KEY_PENDING_ASSET_CLASS] = assetClass.name
     }
 
     private fun mapToUiState(
@@ -135,48 +156,62 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun ingestFile(uri: Uri, assetClass: AssetClass = AssetClass.STOCK) {
+    private fun tryStartIngestion(): Boolean {
+        while (true) {
+            val current = _ingestionState.value
+            if (current == IngestionState.Loading) return false
+            if (_ingestionState.compareAndSet(current, IngestionState.Loading)) return true
+        }
+    }
+
+    fun ingestFile(uri: Uri, assetClass: AssetClass = pendingAssetClass.value) {
+        if (!tryStartIngestion()) return
         viewModelScope.launch {
-            _ingestionState.value = IngestionState.Loading
             try {
-                val document = documentRepository.ingestFile(uri, context, assetClass)
-                _ingestionState.value = IngestionState.Success(document.fileName)
-            } catch (exception: CancellationException) {
-                _ingestionState.value = IngestionState.Idle
-                throw exception
-            } catch (exception: DuplicateDocumentException) {
-                _ingestionState.value = IngestionState.Error("File already imported")
-            } catch (throwable: Throwable) {
-                _ingestionState.value = IngestionState.Error(
-                    throwable.message ?: "Failed to read file",
+                val result = documentIngestionUseCase?.invoke(uri, assetClass)
+                    ?: runSuspendCatching { documentRepository.ingestFile(uri, context, assetClass) }
+                _ingestionState.value = result.fold(
+                    onSuccess = { document -> IngestionState.Success(document.fileName) },
+                    onFailure = { throwable ->
+                        IngestionState.Error(DocumentIngestionUseCase.mapFailureMessage(throwable))
+                    },
                 )
+            } catch (exception: CancellationException) {
+                _ingestionState.compareAndSet(IngestionState.Loading, IngestionState.Idle)
+                throw exception
             }
         }
     }
 
     suspend fun recordManualTransactionResult(input: ManualTransactionInput): Result<Unit> {
-        val repo = assetRepository
-            ?: return Result.failure(IllegalStateException("Asset repository is unavailable."))
+        if (!_isRecordingManual.compareAndSet(false, true)) {
+            return Result.failure(IllegalStateException("Save already in progress."))
+        }
         return try {
-            repo.recordManualTransaction(
-                assetName = input.assetName,
-                assetClass = input.assetClass,
-                type = input.type,
-                tradeDate = input.tradeDate,
-                quantity = input.quantity,
-                unitPrice = input.unitPrice,
-                netAmount = input.netAmount,
-                fees = input.fees,
-                taxes = input.taxes,
-                notes = input.notes,
-                broker = input.broker,
-                tickerOrIsin = input.tickerOrIsin,
-                selectedAssetId = input.selectedAssetId,
-            )
-            Result.success(Unit)
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            Result.failure(t)
+            manualTransactionUseCase?.invoke(input) ?: run {
+                val repo = assetRepository
+                    ?: return Result.failure(IllegalStateException("Asset repository is unavailable."))
+                runSuspendCatching {
+                    repo.recordManualTransaction(
+                        assetName = input.assetName,
+                        assetClass = input.assetClass,
+                        type = input.type,
+                        tradeDate = input.tradeDate,
+                        quantity = input.quantity,
+                        unitPrice = input.unitPrice,
+                        netAmount = input.netAmount,
+                        fees = input.fees,
+                        taxes = input.taxes,
+                        notes = input.notes,
+                        broker = input.broker,
+                        tickerOrIsin = input.tickerOrIsin,
+                        selectedAssetId = input.selectedAssetId,
+                    )
+                    Unit
+                }
+            }
+        } finally {
+            _isRecordingManual.value = false
         }
     }
 
@@ -195,29 +230,34 @@ class HomeViewModel @Inject constructor(
         tickerOrIsin: String? = null,
         selectedAssetId: String? = null,
     ) {
+        if (!tryStartIngestion()) return
         viewModelScope.launch {
-            _ingestionState.value = IngestionState.Loading
-            val result = recordManualTransactionResult(
-                ManualTransactionInput(
-                    assetName = assetName,
-                    assetClass = assetClass,
-                    type = type,
-                    tradeDate = tradeDate,
-                    quantity = quantity,
-                    unitPrice = unitPrice,
-                    netAmount = netAmount,
-                    fees = fees,
-                    taxes = taxes,
-                    notes = notes,
-                    broker = broker,
-                    tickerOrIsin = tickerOrIsin,
-                    selectedAssetId = selectedAssetId,
-                ),
-            )
-            _ingestionState.value = result.fold(
-                onSuccess = { IngestionState.Success("Manual: $assetName") },
-                onFailure = { IngestionState.Error(it.message ?: "Failed to save manual transaction") },
-            )
+            try {
+                val result = recordManualTransactionResult(
+                    ManualTransactionInput(
+                        assetName = assetName,
+                        assetClass = assetClass,
+                        type = type,
+                        tradeDate = tradeDate,
+                        quantity = quantity,
+                        unitPrice = unitPrice,
+                        netAmount = netAmount,
+                        fees = fees,
+                        taxes = taxes,
+                        notes = notes,
+                        broker = broker,
+                        tickerOrIsin = tickerOrIsin,
+                        selectedAssetId = selectedAssetId,
+                    ),
+                )
+                _ingestionState.value = result.fold(
+                    onSuccess = { IngestionState.Success("Manual: $assetName") },
+                    onFailure = { IngestionState.Error(it.message ?: "Failed to save manual transaction") },
+                )
+            } catch (ce: CancellationException) {
+                _ingestionState.compareAndSet(IngestionState.Loading, IngestionState.Idle)
+                throw ce
+            }
         }
     }
 
@@ -226,6 +266,8 @@ class HomeViewModel @Inject constructor(
     }
 
     private companion object {
+        const val KEY_SELECTED_PERIOD = "home_selected_period"
+        const val KEY_PENDING_ASSET_CLASS = "home_pending_asset_class"
         val PERIODS = setOf("1M", "6M", "1Y", "ALL")
     }
 }

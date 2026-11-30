@@ -69,10 +69,28 @@ class WorkManagerDocumentImportScheduler @Inject constructor(
     }
 
     override suspend fun isImportWorkActive(documentId: String): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val workInfos = WorkManager.getInstance(context)
+        com.openfolio.core.utils.runSuspendCatching {
+            val future = WorkManager.getInstance(context)
                 .getWorkInfosForUniqueWork(uniqueWorkName(documentId))
-                .get()
+            val workInfos = kotlinx.coroutines.suspendCancellableCoroutine<List<androidx.work.WorkInfo>> { continuation ->
+                future.addListener(
+                    {
+                        try {
+                            continuation.resumeWith(Result.success(future.get()))
+                        } catch (t: Throwable) {
+                            if (t is java.util.concurrent.CancellationException || t is kotlinx.coroutines.CancellationException) {
+                                continuation.cancel(t)
+                            } else {
+                                continuation.resumeWith(Result.failure(t))
+                            }
+                        }
+                    },
+                    java.util.concurrent.Executor { runnable -> runnable.run() },
+                )
+                continuation.invokeOnCancellation {
+                    future.cancel(false)
+                }
+            }
             workInfos.any { !it.state.isFinished }
         }.getOrDefault(false)
     }
@@ -92,7 +110,7 @@ class WorkManagerDocumentImportScheduler @Inject constructor(
 
         WorkManager.getInstance(context).enqueueUniqueWork(
             uniqueWorkName(documentId),
-            ExistingWorkPolicy.KEEP,
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
             request,
         )
     }

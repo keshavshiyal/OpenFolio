@@ -64,7 +64,7 @@ class DocumentImportWorker @AssistedInject constructor(
                     )
                     if (extractionResult.isSuccess) {
                         if (documentRepository.hasGeminiApiKey()) {
-                            runCatching {
+                            com.openfolio.core.utils.runSuspendCatching {
                                 documentRepository.processNextAiBatch(
                                     documentId = documentId,
                                     onProgress = onProgress,
@@ -116,6 +116,8 @@ class DocumentImportWorker @AssistedInject constructor(
     ) {
         try {
             setForeground(createForegroundInfo(stage, current, total, documentId))
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: IllegalStateException) {
             // Graceful fallback when OS restricts background foreground-service promotion
         } catch (_: SecurityException) {

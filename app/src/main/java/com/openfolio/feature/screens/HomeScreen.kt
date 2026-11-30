@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.openfolio.R
 import com.openfolio.core.data.local.entity.AssetClass
@@ -104,6 +105,7 @@ fun HomeScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val ingestionState by viewModel.ingestionState.collectAsStateWithLifecycle()
     val existingAssets by viewModel.existingAssets.collectAsStateWithLifecycle()
+    val pendingAssetClass by viewModel.pendingAssetClass.collectAsStateWithLifecycle()
 
     HomeScreen(
         uiState = uiState,
@@ -116,35 +118,10 @@ fun HomeScreen(
         onSettings = onSettings,
         onAddManually = onAddManually,
         existingAssets = existingAssets,
+        pendingAssetClass = pendingAssetClass,
+        onPendingAssetClassChange = viewModel::setPendingAssetClass,
         onSaveManualTransaction = viewModel::recordManualTransaction,
         onSaveManualTransactionResult = viewModel::recordManualTransactionResult,
-    )
-}
-
-@Composable
-fun HomeScreen(
-    uiState: HomeUiState,
-    ingestionState: IngestionState,
-    onToggleValues: () -> Unit,
-    onSelectPeriod: (String) -> Unit,
-    onImport: (Uri) -> Unit,
-    onImportSuccess: () -> Unit,
-    onIngestionHandled: () -> Unit,
-    onSettings: () -> Unit,
-    onAddManually: () -> Unit = {},
-    onSaveManualTransaction: ((String, AssetClass, TransactionType, LocalDate, BigDecimal, BigDecimal, BigDecimal, BigDecimal, BigDecimal, String?, String?, String?) -> Unit)? = null,
-) {
-    HomeScreen(
-        uiState = uiState,
-        ingestionState = ingestionState,
-        onToggleValues = onToggleValues,
-        onSelectPeriod = onSelectPeriod,
-        onImport = { uri, _ -> onImport(uri) },
-        onImportSuccess = onImportSuccess,
-        onIngestionHandled = onIngestionHandled,
-        onSettings = onSettings,
-        onAddManually = onAddManually,
-        onSaveManualTransaction = onSaveManualTransaction,
     )
 }
 
@@ -161,20 +138,27 @@ fun HomeScreen(
     onSettings: () -> Unit,
     onAddManually: () -> Unit = {},
     existingAssets: List<AssetEntity> = emptyList(),
+    pendingAssetClass: AssetClass = AssetClass.STOCK,
+    onPendingAssetClassChange: ((AssetClass) -> Unit)? = null,
     onSaveManualTransaction: ((String, AssetClass, TransactionType, LocalDate, BigDecimal, BigDecimal, BigDecimal, BigDecimal, BigDecimal, String?, String?, String?) -> Unit)? = null,
     onSaveManualTransactionResult: (suspend (ManualTransactionInput) -> Result<Unit>)? = null,
 ) {
     val colors = LocalOpenFolioColors.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
-    var showImportOptionsSheet by remember { mutableStateOf(false) }
-    var showAssetTypeSheet by remember { mutableStateOf(false) }
-    var showManualTransactionDialog by remember { mutableStateOf(false) }
-    var pendingAssetClass by remember { mutableStateOf(AssetClass.STOCK) }
+    var showImportOptionsSheet by rememberSaveable { mutableStateOf(false) }
+    var showAssetTypeSheet by rememberSaveable { mutableStateOf(false) }
+    var showManualTransactionDialog by rememberSaveable { mutableStateOf(false) }
+    var localPendingAssetClass by rememberSaveable { mutableStateOf(pendingAssetClass) }
+    val resolvedPendingAssetClass = if (onPendingAssetClassChange != null) {
+        pendingAssetClass
+    } else {
+        localPendingAssetClass
+    }
 
     val documentPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
-        onResult = { uri -> uri?.let { onImport(it, pendingAssetClass) } },
+        onResult = { uri -> uri?.let { onImport(it, resolvedPendingAssetClass) } },
     )
 
     LaunchedEffect(ingestionState) {
@@ -354,7 +338,7 @@ fun HomeScreen(
                             }
                         }
                     }
-                    if (uiState.data.recentTransactions.isNotEmpty()) {
+                    if (uiState.data.recentActivityItems.isNotEmpty()) {
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
@@ -362,9 +346,10 @@ fun HomeScreen(
                                     style = MaterialTheme.typography.titleLarge,
                                     color = colors.content,
                                 )
-                                uiState.data.recentTransactions.take(5).forEach { transaction ->
+                                uiState.data.recentActivityItems.take(5).forEach { activityItem ->
                                     RecentActivityRow(
-                                        transaction = transaction,
+                                        transaction = activityItem.transaction,
+                                        assetDisplayName = activityItem.assetDisplayName,
                                         showValues = uiState.showValues,
                                     )
                                 }
@@ -394,7 +379,11 @@ fun HomeScreen(
         AssetTypeSelectionBottomSheet(
             onDismissRequest = { showAssetTypeSheet = false },
             onSelectAssetType = { selectedClass ->
-                pendingAssetClass = selectedClass
+                if (onPendingAssetClassChange != null) {
+                    onPendingAssetClassChange(selectedClass)
+                } else {
+                    localPendingAssetClass = selectedClass
+                }
                 showAssetTypeSheet = false
                 documentPicker.launch(DOCUMENT_MIME_TYPES)
             },
@@ -882,6 +871,7 @@ private fun allocationColor(color: AllocationColor): Color {
 @Composable
 private fun RecentActivityRow(
     transaction: TransactionEntity,
+    assetDisplayName: String,
     showValues: Boolean,
 ) {
     val colors = LocalOpenFolioColors.current
@@ -904,7 +894,7 @@ private fun RecentActivityRow(
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "${transaction.type.name} ${transaction.assetId}",
+                text = "${transaction.type.name} $assetDisplayName",
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.content,
                 maxLines = 1,

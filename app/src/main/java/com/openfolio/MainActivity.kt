@@ -4,7 +4,6 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.viewModels
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,14 +39,7 @@ import com.openfolio.core.data.local.DatabasePassphraseProvider
 import com.openfolio.core.data.local.DatabasePassphraseProvider.DatabaseKeyState
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.core.ui.theme.OpenFolioTheme
-import com.openfolio.feature.activity.ActivityViewModel
-import com.openfolio.feature.assets.AssetDetailViewModel
-import com.openfolio.feature.assets.AssetsViewModel
-import com.openfolio.feature.home.HomeViewModel
-import com.openfolio.feature.inbox.InboxViewModel
 import com.openfolio.feature.navigation.OpenFolioApp
-import com.openfolio.feature.review.ReviewViewModel
-import com.openfolio.feature.settings.SettingsViewModel
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
@@ -55,14 +47,6 @@ import javax.inject.Inject
 class MainActivity : ComponentActivity() {
     @Inject
     lateinit var databasePassphraseProvider: DatabasePassphraseProvider
-
-    private val homeViewModel: HomeViewModel by viewModels()
-    private val assetsViewModel: AssetsViewModel by viewModels()
-    private val assetDetailViewModel: AssetDetailViewModel by viewModels()
-    private val activityViewModel: ActivityViewModel by viewModels()
-    private val inboxViewModel: InboxViewModel by viewModels()
-    private val reviewViewModel: ReviewViewModel by viewModels()
-    private val settingsViewModel: SettingsViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,15 +60,7 @@ class MainActivity : ComponentActivity() {
 
                     when (val state = keyState) {
                         is DatabaseKeyState.Ready -> {
-                            OpenFolioApp(
-                                homeViewModel = homeViewModel,
-                                assetsViewModel = assetsViewModel,
-                                assetDetailViewModel = assetDetailViewModel,
-                                activityViewModel = activityViewModel,
-                                inboxViewModel = inboxViewModel,
-                                reviewViewModel = reviewViewModel,
-                                settingsViewModel = settingsViewModel,
-                            )
+                            OpenFolioApp()
                         }
                         is DatabaseKeyState.Corrupted -> {
                             DatabaseRecoveryScreen(

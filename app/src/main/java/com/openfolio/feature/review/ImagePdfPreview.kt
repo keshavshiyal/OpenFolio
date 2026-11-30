@@ -38,6 +38,8 @@ import java.io.File
 import java.io.FileInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 fun calculateInSampleSize(
@@ -154,10 +156,15 @@ private fun renderPdfFirstPageFromReadableFile(
                                 bitmapHeight,
                                 Bitmap.Config.ARGB_8888,
                             )
-                            val canvas = Canvas(bitmap)
-                            canvas.drawColor(Color.WHITE)
-                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            return PdfResourceHolder(bitmap, null, null)
+                            try {
+                                val canvas = Canvas(bitmap)
+                                canvas.drawColor(Color.WHITE)
+                                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                return PdfResourceHolder(bitmap, null, null)
+                            } catch (t: Throwable) {
+                                if (!bitmap.isRecycled) bitmap.recycle()
+                                throw t
+                            }
                         } finally {
                             page.close()
                         }
@@ -212,24 +219,31 @@ fun PdfPreview(
     LaunchedEffect(filePath, password) {
         isLoading = true
         errorMessage = null
-        var rendered: PdfResourceHolder? = null
+        var pendingHolder: PdfResourceHolder? = null
         try {
-            rendered = withContext(Dispatchers.IO) {
-                renderPdfFirstPage(
+            withContext(Dispatchers.IO) {
+                coroutineContext.ensureActive()
+                val result = renderPdfFirstPage(
                     filePath = filePath,
                     password = password,
                     fileCrypto = fileCrypto,
                     scratchDir = scratchDir,
                 )
+                if (!coroutineContext.isActive) {
+                    result.close()
+                    throw CancellationException()
+                }
+                pendingHolder = result
             }
+            val completed = pendingHolder
+            pendingHolder = null
             resourceHolder?.close()
-            resourceHolder = rendered
-            rendered = null
+            resourceHolder = completed
         } catch (ce: CancellationException) {
-            rendered?.close()
+            pendingHolder?.close()
             throw ce
         } catch (_: Exception) {
-            rendered?.close()
+            pendingHolder?.close()
             errorMessage = "Preview unavailable"
         } finally {
             isLoading = false
@@ -291,23 +305,30 @@ fun ImagePreview(
     LaunchedEffect(filePath) {
         isLoading = true
         errorMessage = null
-        var decoded: Bitmap? = null
+        var pendingBitmap: Bitmap? = null
         try {
-            decoded = withContext(Dispatchers.IO) {
-                decodeSampledBitmapFromFile(filePath, fileCrypto = fileCrypto)
+            withContext(Dispatchers.IO) {
+                coroutineContext.ensureActive()
+                val result = decodeSampledBitmapFromFile(filePath, fileCrypto = fileCrypto)
+                if (!coroutineContext.isActive) {
+                    result?.let { if (!it.isRecycled) it.recycle() }
+                    throw CancellationException()
+                }
+                pendingBitmap = result
             }
-            if (decoded != null) {
+            val completed = pendingBitmap
+            pendingBitmap = null
+            if (completed != null) {
                 bitmap?.let { if (!it.isRecycled) it.recycle() }
-                bitmap = decoded
-                decoded = null
+                bitmap = completed
             } else {
                 errorMessage = "Preview unavailable"
             }
         } catch (ce: CancellationException) {
-            decoded?.let { if (!it.isRecycled) it.recycle() }
+            pendingBitmap?.let { if (!it.isRecycled) it.recycle() }
             throw ce
         } catch (_: Exception) {
-            decoded?.let { if (!it.isRecycled) it.recycle() }
+            pendingBitmap?.let { if (!it.isRecycled) it.recycle() }
             errorMessage = "Preview unavailable"
         } finally {
             isLoading = false

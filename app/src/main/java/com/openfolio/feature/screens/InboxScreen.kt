@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.DocumentEntity
@@ -64,6 +66,8 @@ import com.openfolio.core.ui.components.ManualEntryBottomSheet
 import com.openfolio.core.ui.components.ManualTransactionInput
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.assets.toDisplayTitle
+import com.openfolio.feature.home.IngestionState
+import com.openfolio.feature.inbox.InboxViewModel
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.util.Locale
@@ -81,6 +85,36 @@ private val DOCUMENT_MIME_TYPES = arrayOf(
 
 @Composable
 fun InboxScreen(
+    viewModel: InboxViewModel,
+    onDocumentClick: (String) -> Unit,
+    onProcessWithAiClick: ((String) -> Unit)? = null,
+) {
+    val documents by viewModel.documents.collectAsStateWithLifecycle()
+    val actionMessage by viewModel.actionMessage.collectAsStateWithLifecycle()
+    val ingestionState by viewModel.ingestionState.collectAsStateWithLifecycle()
+    val pendingAssetClass by viewModel.pendingAssetClass.collectAsStateWithLifecycle()
+    val existingAssets by viewModel.existingAssets.collectAsStateWithLifecycle()
+
+    InboxScreen(
+        documents = documents,
+        onDocumentClick = onDocumentClick,
+        onProcessWithAiClick = onProcessWithAiClick,
+        onRetryClick = viewModel::retryOrResume,
+        onRollbackImport = { doc -> viewModel.rollbackImport(doc.id) },
+        actionMessage = actionMessage,
+        onDismissActionMessage = viewModel::clearActionMessage,
+        onImport = { uri, assetClass -> viewModel.ingestFile(uri, assetClass) },
+        ingestionState = ingestionState,
+        onIngestionHandled = viewModel::clearIngestionState,
+        pendingAssetClass = pendingAssetClass,
+        onPendingAssetClassChange = viewModel::setPendingAssetClass,
+        existingAssets = existingAssets,
+        onSaveManualTransactionResult = viewModel::recordManualTransactionResult,
+    )
+}
+
+@Composable
+fun InboxScreen(
     documents: List<DocumentEntity>,
     onDocumentClick: (String) -> Unit,
     onProcessWithAiClick: ((String) -> Unit)? = null,
@@ -92,14 +126,26 @@ fun InboxScreen(
     existingAssets: List<AssetEntity> = emptyList(),
     onSaveManualTransaction: ((String, AssetClass, TransactionType, LocalDate, BigDecimal, BigDecimal, BigDecimal, BigDecimal, BigDecimal, String?, String?, String?) -> Unit)? = null,
     onSaveManualTransactionResult: (suspend (ManualTransactionInput) -> Result<Unit>)? = null,
+    ingestionState: IngestionState = IngestionState.Idle,
+    onIngestionHandled: () -> Unit = {},
+    pendingAssetClass: AssetClass = AssetClass.STOCK,
+    onPendingAssetClassChange: ((AssetClass) -> Unit)? = null,
 ) {
     val colors = LocalOpenFolioColors.current
     val awaitingReview = documents.count { it.status != DocumentStatus.COMPLETED.name }
-    var showImportOptionsSheet by remember { mutableStateOf(false) }
-    var showAssetTypeSheet by remember { mutableStateOf(false) }
-    var showManualTransactionDialog by remember { mutableStateOf(false) }
-    var pendingAssetClass by remember { mutableStateOf(AssetClass.STOCK) }
-    var documentToRollback by remember { mutableStateOf<DocumentEntity?>(null) }
+    var showImportOptionsSheet by rememberSaveable { mutableStateOf(false) }
+    var showAssetTypeSheet by rememberSaveable { mutableStateOf(false) }
+    var showManualTransactionDialog by rememberSaveable { mutableStateOf(false) }
+    var localPendingAssetClass by rememberSaveable { mutableStateOf(pendingAssetClass) }
+    val resolvedPendingAssetClass = if (onPendingAssetClassChange != null) {
+        pendingAssetClass
+    } else {
+        localPendingAssetClass
+    }
+    var documentToRollbackId by rememberSaveable { mutableStateOf<String?>(null) }
+    val documentToRollback = documentToRollbackId?.let { targetId ->
+        documents.firstOrNull { it.id == targetId }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
@@ -110,10 +156,24 @@ fun InboxScreen(
         }
     }
 
+    LaunchedEffect(ingestionState) {
+        when (val state = ingestionState) {
+            is IngestionState.Error -> {
+                snackbarHostState.showSnackbar(state.message)
+                onIngestionHandled()
+            }
+            is IngestionState.Success -> {
+                snackbarHostState.showSnackbar("Imported ${state.fileName}")
+                onIngestionHandled()
+            }
+            IngestionState.Idle, IngestionState.Loading -> Unit
+        }
+    }
+
     val documentPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri ->
-            uri?.let { onImport?.invoke(it, pendingAssetClass) }
+            uri?.let { onImport?.invoke(it, resolvedPendingAssetClass) }
         },
     )
 
@@ -187,7 +247,7 @@ fun InboxScreen(
                             }
                         },
                         onUndoImport = if (onRollbackImport != null && document.status == DocumentStatus.COMPLETED.name) {
-                            { documentToRollback = document }
+                            { documentToRollbackId = document.id }
                         } else {
                             null
                         },
@@ -215,7 +275,11 @@ fun InboxScreen(
         AssetTypeSelectionBottomSheet(
             onDismissRequest = { showAssetTypeSheet = false },
             onSelectAssetType = { selectedClass ->
-                pendingAssetClass = selectedClass
+                if (onPendingAssetClassChange != null) {
+                    onPendingAssetClassChange(selectedClass)
+                } else {
+                    localPendingAssetClass = selectedClass
+                }
                 showAssetTypeSheet = false
                 documentPicker.launch(DOCUMENT_MIME_TYPES)
             },
@@ -262,7 +326,7 @@ fun InboxScreen(
 
     documentToRollback?.let { targetDoc ->
         AlertDialog(
-            onDismissRequest = { documentToRollback = null },
+            onDismissRequest = { documentToRollbackId = null },
             containerColor = colors.surface,
             title = {
                 Text(
@@ -282,7 +346,7 @@ fun InboxScreen(
                 Button(
                     onClick = {
                         onRollbackImport?.invoke(targetDoc)
-                        documentToRollback = null
+                        documentToRollbackId = null
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.lossGlyph,
@@ -293,7 +357,7 @@ fun InboxScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { documentToRollback = null }) {
+                TextButton(onClick = { documentToRollbackId = null }) {
                     Text("Cancel", color = colors.muted)
                 }
             },

@@ -64,6 +64,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,7 +81,6 @@ import com.openfolio.core.data.local.entity.DocumentStatus
 import com.openfolio.core.data.repository.DocumentRepositoryImpl
 import com.openfolio.feature.assets.toDisplayTitle
 import com.openfolio.core.data.local.entity.DraftTransactionEntity
-import com.openfolio.core.tableextraction.ExtractedTable
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.review.DocumentPreview
 import com.openfolio.feature.review.DraftReviewItem
@@ -129,21 +129,17 @@ fun ReviewScreen(
     onConfirmSaveAllAnyway: () -> Unit = {},
     onDismissDuplicatePrompt: () -> Unit = {},
     onUpdateAllAssetClass: (AssetClass) -> Unit = {},
-    extractedTables: List<ExtractedTable> = emptyList(),
-    showTableReview: Boolean = false,
-    onExtractTablesLocally: () -> Unit = {},
-    onDismissTableReview: () -> Unit = {},
-    onApproveExtractedTable: (ExtractedTable, Set<Int>) -> Unit = { _, _ -> },
 ) {
     val colors = LocalOpenFolioColors.current
     val document = (uiState as? ReviewUiState.Loaded)?.document
     val snackbarHostState = remember { SnackbarHostState() }
-    var showManualForm by remember { mutableStateOf(false) }
-    var editingDraft by remember { mutableStateOf<DraftTransactionEntity?>(null) }
-    var headerRowText by remember { mutableStateOf("1") }
+    var showManualForm by rememberSaveable { mutableStateOf(false) }
+    var editingDraftId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editingDraft = editingDraftId?.let { targetId -> drafts.firstOrNull { it.id == targetId } }
+    var headerRowText by rememberSaveable { mutableStateOf("1") }
     val headerRowNumber = headerRowText.toIntOrNull() ?: 1
     var passwordInput by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
+    var passwordVisible by rememberSaveable { mutableStateOf(false) }
 
     val isAiRunning = actionState == ReviewActionState.ProcessingAi ||
         document?.status == DocumentStatus.PROCESSING.name
@@ -477,7 +473,7 @@ fun ReviewScreen(
                             }
                         }
 
-                        var batchClassExpanded by remember { mutableStateOf(false) }
+                        var batchClassExpanded by rememberSaveable { mutableStateOf(false) }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -512,7 +508,7 @@ fun ReviewScreen(
 
                         Button(
                             onClick = {
-                                editingDraft = null
+                                editingDraftId = null
                                 showManualForm = true
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -753,7 +749,7 @@ fun ReviewScreen(
                             }
                         }
 
-                        var batchClassExpanded by remember { mutableStateOf(false) }
+                        var batchClassExpanded by rememberSaveable { mutableStateOf(false) }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -788,7 +784,7 @@ fun ReviewScreen(
 
                         Button(
                             onClick = {
-                                editingDraft = null
+                                editingDraftId = null
                                 showManualForm = true
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -806,7 +802,7 @@ fun ReviewScreen(
                                     documentImportDate = document?.importDate,
                                     onToggleSelection = { onToggleDraftSelection(item.draft.id) },
                                     onEdit = {
-                                        editingDraft = item.draft
+                                        editingDraftId = item.draft.id
                                         showManualForm = true
                                     },
                                 )
@@ -895,30 +891,34 @@ private fun ColumnMappingForm(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalOpenFolioColors.current
-    var brokerName by remember { mutableStateOf("") }
+    var brokerName by rememberSaveable { mutableStateOf("") }
 
-    var assetManuallyModified by remember { mutableStateOf(false) }
-    var typeManuallyModified by remember { mutableStateOf(false) }
-    var quantityManuallyModified by remember { mutableStateOf(false) }
-    var priceManuallyModified by remember { mutableStateOf(false) }
-    var amountManuallyModified by remember { mutableStateOf(false) }
-    var dateManuallyModified by remember { mutableStateOf(false) }
+    var assetManuallyModified by rememberSaveable { mutableStateOf(false) }
+    var typeManuallyModified by rememberSaveable { mutableStateOf(false) }
+    var quantityManuallyModified by rememberSaveable { mutableStateOf(false) }
+    var priceManuallyModified by rememberSaveable { mutableStateOf(false) }
+    var amountManuallyModified by rememberSaveable { mutableStateOf(false) }
+    var dateManuallyModified by rememberSaveable { mutableStateOf(false) }
 
-    var assetColumn by remember { mutableStateOf("") }
-    var typeColumn by remember { mutableStateOf("") }
-    var quantityColumn by remember { mutableStateOf("") }
-    var priceColumn by remember { mutableStateOf("") }
-    var amountColumn by remember { mutableStateOf("") }
-    var dateColumn by remember { mutableStateOf("") }
+    var assetColumn by rememberSaveable { mutableStateOf("") }
+    var typeColumn by rememberSaveable { mutableStateOf("") }
+    var quantityColumn by rememberSaveable { mutableStateOf("") }
+    var priceColumn by rememberSaveable { mutableStateOf("") }
+    var amountColumn by rememberSaveable { mutableStateOf("") }
+    var dateColumn by rememberSaveable { mutableStateOf("") }
+    var lastSeenHeaderRow by rememberSaveable { mutableStateOf(headerRowText) }
 
-    // When header row changes, reset manual flags so new headers auto-map
+    // Only reset manual flags when the header row number actually changes
     LaunchedEffect(headerRowText) {
-        assetManuallyModified = false
-        typeManuallyModified = false
-        quantityManuallyModified = false
-        priceManuallyModified = false
-        amountManuallyModified = false
-        dateManuallyModified = false
+        if (lastSeenHeaderRow != headerRowText) {
+            lastSeenHeaderRow = headerRowText
+            assetManuallyModified = false
+            typeManuallyModified = false
+            quantityManuallyModified = false
+            priceManuallyModified = false
+            amountManuallyModified = false
+            dateManuallyModified = false
+        }
     }
 
     LaunchedEffect(headers, headerRowText) {
@@ -1120,7 +1120,7 @@ private fun MappingColumnDropdown(
     allowUnmapped: Boolean = true,
     onSelect: (String) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable(label) { mutableStateOf(false) }
     ExposedDropdownMenuBox(
         expanded = expanded,
         onExpandedChange = { expanded = it },
@@ -1365,20 +1365,6 @@ private fun DraftTransactionRow(
 }
 
 @Composable
-private fun DraftTransactionRow(
-    draft: DraftTransactionEntity,
-    documentImportDate: Long? = null,
-    onEdit: () -> Unit,
-) {
-    DraftTransactionRow(
-        item = DraftReviewItem(draft = draft, isDuplicate = false, isSelected = true),
-        documentImportDate = documentImportDate,
-        onToggleSelection = {},
-        onEdit = onEdit,
-    )
-}
-
-@Composable
 private fun ConfidenceBadge(confidence: Int) {
     val colors = LocalOpenFolioColors.current
     val badgeColor = when {
@@ -1407,13 +1393,13 @@ private fun ManualDraftForm(
     onSave: (String?, String, String, String, String, String, String, String?) -> Unit,
 ) {
     val colors = LocalOpenFolioColors.current
-    var asset by remember(draft?.id) { mutableStateOf(draft?.assetName.orEmpty()) }
-    var type by remember(draft?.id) { mutableStateOf(draft?.transactionType ?: "BUY") }
-    var assetClass by remember(draft?.id) { mutableStateOf(draft?.assetClass ?: "STOCK") }
-    var broker by remember(draft?.id) { mutableStateOf(draft?.broker.orEmpty()) }
-    var quantity by remember(draft?.id) { mutableStateOf(draft?.quantity.orEmpty()) }
-    var price by remember(draft?.id) { mutableStateOf(draft?.price.orEmpty()) }
-    var amount by remember(draft?.id) { mutableStateOf(draft?.netAmount.orEmpty()) }
+    var asset by rememberSaveable(draft?.id) { mutableStateOf(draft?.assetName.orEmpty()) }
+    var type by rememberSaveable(draft?.id) { mutableStateOf(draft?.transactionType ?: "BUY") }
+    var assetClass by rememberSaveable(draft?.id) { mutableStateOf(draft?.assetClass ?: "STOCK") }
+    var broker by rememberSaveable(draft?.id) { mutableStateOf(draft?.broker.orEmpty()) }
+    var quantity by rememberSaveable(draft?.id) { mutableStateOf(draft?.quantity.orEmpty()) }
+    var price by rememberSaveable(draft?.id) { mutableStateOf(draft?.price.orEmpty()) }
+    var amount by rememberSaveable(draft?.id) { mutableStateOf(draft?.netAmount.orEmpty()) }
 
     val (dateDisplay, isMissingDate) = when {
         draft?.tradeDate != null -> formatEpochMillisToDate(draft.tradeDate) to false
@@ -1448,7 +1434,7 @@ private fun ManualDraftForm(
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
-        var classDropdownExpanded by remember { mutableStateOf(false) }
+        var classDropdownExpanded by rememberSaveable(draft?.id) { mutableStateOf(false) }
         ExposedDropdownMenuBox(
             expanded = classDropdownExpanded,
             onExpandedChange = { classDropdownExpanded = it },

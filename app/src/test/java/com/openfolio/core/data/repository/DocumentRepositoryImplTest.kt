@@ -206,38 +206,6 @@ class DocumentRepositoryImplTest {
     }
 
     @Test
-    fun splitIntoSemanticChunksProducesOverlappingChunksForLargeStatements() {
-        val repository = DocumentRepositoryImpl(
-            documentDao = mock(),
-            columnMappingDao = mock(),
-            draftTransactionDao = mock(),
-            transactionDao = mock(),
-            database = mock(),
-            documentTextExtractor = mock(),
-            structuredFileParser = mock(),
-            settingsRepository = mock(),
-            aiProvider = mock(),
-            applicationScope = mock(),
-        )
-
-        val page1 = "--- PAGE 1 ---\nTransaction 1: Bought 10 units at 500\n"
-        val page2 = "--- PAGE 2 ---\nTransaction 2: Bought 20 units at 600\n"
-        val page3 = "--- PAGE 3 ---\nTransaction 3: Sold 5 units at 700\n"
-        val fullText = page1 + page2 + page3
-
-        val chunks = repository.splitIntoSemanticChunks(
-            text = fullText,
-            maxChunkSize = 55,
-            overlapSize = 15,
-        )
-
-        assertTrue("Should split into multiple chunks", chunks.size > 1)
-        assertTrue("Chunk 1 should contain page 1 info", chunks.any { it.contains("Transaction 1") })
-        assertTrue("Chunk should contain page 2 info", chunks.any { it.contains("Transaction 2") })
-        assertTrue("Chunk should contain page 3 info", chunks.any { it.contains("Transaction 3") })
-    }
-
-    @Test
     fun ingestFileThrowsWhenHashAlreadyExists() {
         val dao = mock<DocumentDao>()
         val context = mock<Context>()
@@ -518,49 +486,6 @@ class DocumentRepositoryImplTest {
                 runBlocking { repository.processDocumentWithAi("doc-fail") }
             }
             assertTrue(exception.message!!.contains("Network error"))
-        }
-    }
-
-    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
-    @Test
-    fun processDocumentWithAiThrowsClearMessageOnMissingFieldException() {
-        runBlocking {
-            val dao = mock<DocumentDao>()
-            val settings = mock<SettingsRepository>()
-            val aiProvider = mock<AiProvider>()
-            whenever(settings.getGeminiApiKey()).thenReturn("key-123")
-            whenever(dao.getDocumentById("doc-missing-field")).thenReturn(
-                DocumentEntity(
-                    id = "doc-missing-field",
-                    fileName = "statement.pdf",
-                    localPath = "/tmp/statement.pdf",
-                    fileHash = "hash1",
-                    fileSize = 100L,
-                    importDate = 1000L,
-                    status = DocumentStatus.OCR_COMPLETE.name,
-                    extractedText = "Some statement content",
-                ),
-            )
-            whenever(aiProvider.extractTransactions("Some statement content", "key-123", "doc-missing-field"))
-                .thenReturn(Result.failure(kotlinx.serialization.MissingFieldException(listOf("candidates"), "GenerateContentResponse")))
-
-            val repository = DocumentRepositoryImpl(
-                documentDao = dao,
-                columnMappingDao = mock<ColumnMappingDao>(),
-                draftTransactionDao = mock<DraftTransactionDao>(),
-                transactionDao = mock<TransactionDao>(),
-                database = mock<OpenFolioDatabase>(),
-                documentTextExtractor = mock<DocumentTextExtractor>(),
-                structuredFileParser = mock<StructuredFileParser>(),
-                settingsRepository = settings,
-                aiProvider = aiProvider,
-                applicationScope = mock<CoroutineScope>(),
-            )
-
-            val exception = assertThrows(AiExtractionException::class.java) {
-                runBlocking { repository.processDocumentWithAi("doc-missing-field") }
-            }
-            assertEquals("AI model is unavailable. Please update the app or check your API key.", exception.message)
         }
     }
 
@@ -1082,45 +1007,55 @@ class DocumentRepositoryImplTest {
     }
 
     @Test
-    fun attachExtractedCsvEncryptsPlaintextFileWhenLocalFileCryptoIsConfigured() = runBlocking {
+    fun ingestFileEncryptsFileAtRestWhenLocalFileCryptoIsConfigured() = runBlocking {
         val crypto = com.openfolio.core.data.local.LocalFileCrypto(
             keyProvider = { javax.crypto.spec.SecretKeySpec(ByteArray(32) { 0x51 }, "AES") },
         )
-        val csvFile = kotlin.io.path.createTempFile("extracted", ".csv").toFile().apply {
-            writeText("Symbol,Qty,Price\nRELIANCE,5,2500\n")
+        val tempFilesDir = kotlin.io.path.createTempDirectory("openfolio-ingest-crypto").toFile().apply {
             deleteOnExit()
         }
-        val documentDao = mock<DocumentDao>()
-        whenever(documentDao.getDocumentById("doc-csv")).thenReturn(
-            DocumentEntity(
-                id = "doc-csv",
-                fileName = "stmt.pdf",
-                localPath = "/tmp/stmt.pdf",
-                fileHash = "hash-csv",
-                fileSize = 100L,
-                importDate = 1700000000000L,
-                status = DocumentStatus.OCR_COMPLETE.name,
-            ),
-        )
+        val payload = "Symbol,Qty,Price\nRELIANCE,5,2500\n".toByteArray()
+        val dao = mock<DocumentDao>()
+        val mappingDao = mock<ColumnMappingDao>()
+        whenever(mappingDao.getAll()).thenReturn(emptyList())
+        val context = mock<Context>()
+        val resolver = mock<ContentResolver>()
+        val cursor = mock<Cursor>()
+        val uri = mock<Uri>()
+        whenever(context.filesDir).thenReturn(tempFilesDir)
+        whenever(context.contentResolver).thenReturn(resolver)
+        whenever(
+            resolver.query(eq(uri), anyOrNull(), isNull(), isNull(), isNull()),
+        ).thenReturn(cursor)
+        whenever(cursor.moveToFirst()).thenReturn(true)
+        whenever(cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)).thenReturn(0)
+        whenever(cursor.getColumnIndex(OpenableColumns.SIZE)).thenReturn(1)
+        whenever(cursor.getString(0)).thenReturn("trades.csv")
+        whenever(cursor.getLong(1)).thenReturn(payload.size.toLong())
+        whenever(resolver.openInputStream(uri)).thenAnswer { ByteArrayInputStream(payload) }
+        whenever(dao.getDocumentByHash(anyOrNull())).thenReturn(null)
 
         val repository = DocumentRepositoryImpl(
-            documentDao = documentDao,
-            columnMappingDao = mock<ColumnMappingDao>(),
+            documentDao = dao,
+            columnMappingDao = mappingDao,
             draftTransactionDao = mock<DraftTransactionDao>(),
             transactionDao = mock<TransactionDao>(),
             database = mock<OpenFolioDatabase>(),
             documentTextExtractor = mock<DocumentTextExtractor>(),
-            structuredFileParser = mock<StructuredFileParser>(),
+            structuredFileParser = StructuredFileParser(),
             settingsRepository = mock<SettingsRepository>(),
             aiProvider = mock<AiProvider>(),
             applicationScope = mock<CoroutineScope>(),
             fileCrypto = crypto,
         )
 
-        repository.attachExtractedCsv("doc-csv", csvFile)
-
-        assertTrue(crypto.isEncrypted(csvFile))
-        assertTrue(crypto.openPlaintextInputStream(csvFile).bufferedReader().readText().contains("RELIANCE,5,2500"))
+        val savedDoc = repository.ingestFile(uri, context)
+        val storedFile = java.io.File(savedDoc.localPath)
+        assertTrue(storedFile.exists())
+        assertTrue(crypto.isEncrypted(storedFile))
+        assertTrue(
+            crypto.openPlaintextInputStream(storedFile).bufferedReader().readText().contains("RELIANCE,5,2500"),
+        )
     }
 
     private fun createTestRepository() = DocumentRepositoryImpl(

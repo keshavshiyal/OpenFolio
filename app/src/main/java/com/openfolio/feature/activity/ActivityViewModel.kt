@@ -1,5 +1,6 @@
 package com.openfolio.feature.activity
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.openfolio.core.data.local.dao.AssetDao
@@ -16,6 +17,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,18 +33,30 @@ class ActivityViewModel @Inject constructor(
     private val assetDao: AssetDao,
     private val assetRepository: AssetRepository,
     private val settingsRepository: SettingsRepository? = null,
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
 
-    private val _searchQuery = MutableStateFlow("")
-    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+    val searchQuery: StateFlow<String> = savedStateHandle.getStateFlow(KEY_SEARCH_QUERY, "")
 
-    private val _selectedTypeFilter = MutableStateFlow<TransactionType?>(null)
+    private val _selectedTypeFilter = MutableStateFlow(
+        savedStateHandle.get<String?>(KEY_TYPE_FILTER)?.let {
+            runCatching { TransactionType.valueOf(it) }.getOrNull()
+        },
+    )
     val selectedTypeFilter: StateFlow<TransactionType?> = _selectedTypeFilter.asStateFlow()
 
-    private val _selectedAssetClassFilter = MutableStateFlow<AssetClass?>(null)
+    private val _selectedAssetClassFilter = MutableStateFlow(
+        savedStateHandle.get<String?>(KEY_ASSET_CLASS_FILTER)?.let {
+            runCatching { AssetClass.valueOf(it) }.getOrNull()
+        },
+    )
     val selectedAssetClassFilter: StateFlow<AssetClass?> = _selectedAssetClassFilter.asStateFlow()
 
-    private val _selectedDateRange = MutableStateFlow(ActivityDateRange.ALL)
+    private val _selectedDateRange = MutableStateFlow(
+        savedStateHandle.get<String?>(KEY_DATE_RANGE)?.let {
+            runCatching { ActivityDateRange.valueOf(it) }.getOrNull()
+        } ?: ActivityDateRange.ALL,
+    )
     val selectedDateRange: StateFlow<ActivityDateRange> = _selectedDateRange.asStateFlow()
 
     private val _localShowValues = MutableStateFlow(true)
@@ -67,7 +81,7 @@ class ActivityViewModel @Inject constructor(
         assetDao.getAll(),
         settingsRepository?.showValuesFlow ?: _localShowValues,
         combine(
-            _searchQuery,
+            searchQuery,
             _selectedTypeFilter,
             _selectedAssetClassFilter,
             _selectedDateRange,
@@ -85,12 +99,14 @@ class ActivityViewModel @Inject constructor(
     ) { rawTxns, allAssets, showValues, filters, dialogs ->
         val assetsById = allAssets.associateBy { it.id }
 
-        // Compute realized gains for all sell transactions across assets using FIFO
+        // Compute realized gains and unmatched cost basis flags across assets using FIFO
         val txnsByAsset = rawTxns.groupBy { it.assetId }
         val allGainsMap = mutableMapOf<String, BigDecimal>()
+        val unmatchedTxnIds = mutableSetOf<String>()
         for ((_, assetTxns) in txnsByAsset) {
-            val assetGains = FifoCostBasisCalculator.calculateTransactionGains(assetTxns)
-            allGainsMap.putAll(assetGains)
+            val gainResult = FifoCostBasisCalculator.calculateTransactionGainsDetailed(assetTxns)
+            allGainsMap.putAll(gainResult.gainsByTransactionId)
+            unmatchedTxnIds.addAll(gainResult.unmatchedSellTransactionIds)
         }
 
         // Map raw transactions to rich UI items
@@ -108,6 +124,7 @@ class ActivityViewModel @Inject constructor(
                 assetClass = assetClass,
                 currency = tx.currency,
                 realizedPnL = realizedPnL,
+                hasUnknownCostBasis = tx.id in unmatchedTxnIds,
             )
         }
 
@@ -158,6 +175,7 @@ class ActivityViewModel @Inject constructor(
             totalBuyVolume = totalBuyVolume,
             totalSellVolume = totalSellVolume,
             totalRealizedGain = totalRealizedGain,
+            hasUnknownCostBasisWarning = allItems.any { it.hasUnknownCostBasis },
             selectedTransactionForDetails = dialogs.details,
             transactionToDelete = dialogs.toDelete,
             isDeleting = dialogs.deleting,
@@ -170,26 +188,32 @@ class ActivityViewModel @Inject constructor(
     )
 
     fun onSearchQueryChange(query: String) {
-        _searchQuery.value = query
+        savedStateHandle[KEY_SEARCH_QUERY] = query
     }
 
     fun onSelectTypeFilter(type: TransactionType?) {
         _selectedTypeFilter.value = type
+        savedStateHandle[KEY_TYPE_FILTER] = type?.name
     }
 
     fun onSelectAssetClassFilter(assetClass: AssetClass?) {
         _selectedAssetClassFilter.value = assetClass
+        savedStateHandle[KEY_ASSET_CLASS_FILTER] = assetClass?.name
     }
 
     fun onSelectDateRange(range: ActivityDateRange) {
         _selectedDateRange.value = range
+        savedStateHandle[KEY_DATE_RANGE] = range.name
     }
 
     fun clearFilters() {
-        _searchQuery.value = ""
+        savedStateHandle[KEY_SEARCH_QUERY] = ""
         _selectedTypeFilter.value = null
+        savedStateHandle[KEY_TYPE_FILTER] = null
         _selectedAssetClassFilter.value = null
+        savedStateHandle[KEY_ASSET_CLASS_FILTER] = null
         _selectedDateRange.value = ActivityDateRange.ALL
+        savedStateHandle[KEY_DATE_RANGE] = ActivityDateRange.ALL.name
     }
 
     fun toggleShowValues() {
@@ -220,11 +244,13 @@ class ActivityViewModel @Inject constructor(
 
     fun onConfirmDeleteTransaction() {
         val toDelete = _transactionToDelete.value ?: return
+        if (!_isDeleting.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _isDeleting.value = true
             try {
                 assetRepository.deleteTransaction(toDelete.id)
                 _userMessage.value = "Transaction deleted and asset recalculated."
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _userMessage.value = e.message ?: "Failed to delete transaction."
             } finally {
@@ -302,4 +328,11 @@ class ActivityViewModel @Inject constructor(
         val deleting: Boolean,
         val message: String?,
     )
+
+    private companion object {
+        const val KEY_SEARCH_QUERY = "activity_search_query"
+        const val KEY_TYPE_FILTER = "activity_type_filter"
+        const val KEY_ASSET_CLASS_FILTER = "activity_asset_class_filter"
+        const val KEY_DATE_RANGE = "activity_date_range"
+    }
 }

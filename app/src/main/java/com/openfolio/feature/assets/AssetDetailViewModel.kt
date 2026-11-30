@@ -1,5 +1,6 @@
 package com.openfolio.feature.assets
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.openfolio.core.data.local.entity.AssetClass
@@ -14,6 +15,7 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -44,9 +46,12 @@ data class AssetDetailUiState(
 class AssetDetailViewModel @Inject constructor(
     private val assetRepository: AssetRepository,
     private val settingsRepository: SettingsRepository? = null,
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
 
-    private val _assetId = MutableStateFlow("")
+    private val _assetId = MutableStateFlow(
+        savedStateHandle.get<String>(KEY_ASSET_ID).orEmpty(),
+    )
     private val _localShowValues = MutableStateFlow(true)
     private val _editingTransaction = MutableStateFlow<TransactionEntity?>(null)
     private val _deletingTransaction = MutableStateFlow<TransactionEntity?>(null)
@@ -109,6 +114,7 @@ class AssetDetailViewModel @Inject constructor(
 
     fun loadAsset(assetId: String) {
         _assetId.value = assetId
+        savedStateHandle[KEY_ASSET_ID] = assetId
     }
 
     fun toggleValuesVisibility() {
@@ -130,11 +136,13 @@ class AssetDetailViewModel @Inject constructor(
     }
 
     fun saveEditedTransaction(updatedTransaction: TransactionEntity) {
+        if (!_isSaving.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _isSaving.value = true
             try {
                 assetRepository.updateTransaction(updatedTransaction)
                 _editingTransaction.value = null
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _errorMessage.value = e.message ?: "Failed to update transaction"
             } finally {
@@ -153,11 +161,13 @@ class AssetDetailViewModel @Inject constructor(
 
     fun confirmDeleteTransaction() {
         val toDelete = _deletingTransaction.value ?: return
+        if (!_isSaving.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _isSaving.value = true
             try {
                 assetRepository.deleteTransaction(toDelete.id)
                 _deletingTransaction.value = null
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _errorMessage.value = e.message ?: "Failed to delete transaction"
             } finally {
@@ -169,11 +179,13 @@ class AssetDetailViewModel @Inject constructor(
     fun deleteAsset() {
         val assetId = _assetId.value
         if (assetId.isBlank()) return
+        if (!_isSaving.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _isSaving.value = true
             try {
                 assetRepository.deleteAsset(assetId)
                 _isDeleted.value = true
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _errorMessage.value = e.message ?: "Failed to delete asset"
             } finally {
@@ -199,9 +211,26 @@ class AssetDetailViewModel @Inject constructor(
             _errorMessage.value = "Cannot sell more than available quantity (${currentAsset.totalQuantity})."
             return
         }
+        if (!_isSaving.compareAndSet(false, true)) return
+
+        val sellFingerprint = buildString {
+            append("SELL_")
+            append(currentAsset.id)
+            append("_")
+            append(tradeDate)
+            append("_")
+            append(quantity.stripTrailingZeros().toPlainString())
+            append("_")
+            append(unitPrice.stripTrailingZeros().toPlainString())
+            append("_")
+            append(netAmount.stripTrailingZeros().toPlainString())
+            append("_")
+            append(fees.stripTrailingZeros().toPlainString())
+            append("_")
+            append(taxes.stripTrailingZeros().toPlainString())
+        }
 
         viewModelScope.launch {
-            _isSaving.value = true
             try {
                 val sellTransaction = TransactionEntity(
                     accountId = "default_account",
@@ -215,11 +244,13 @@ class AssetDetailViewModel @Inject constructor(
                     taxes = taxes,
                     netAmount = netAmount,
                     currency = currentAsset.currency,
-                    fingerprint = "SELL_${currentAsset.id}_${tradeDate}_${System.currentTimeMillis()}",
+                    fingerprint = sellFingerprint,
                     status = TransactionStatus.CONFIRMED,
                     confidence = 1.0,
                 )
                 assetRepository.saveTransaction(sellTransaction)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _errorMessage.value = e.message ?: "Failed to record sell transaction"
             } finally {
@@ -230,10 +261,12 @@ class AssetDetailViewModel @Inject constructor(
 
     fun updateAssetClass(newClass: AssetClass) {
         val currentAsset = uiState.value.asset ?: return
+        if (!_isSaving.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _isSaving.value = true
             try {
                 assetRepository.updateAsset(currentAsset.copy(assetClass = newClass))
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _errorMessage.value = e.message ?: "Failed to update asset class"
             } finally {
@@ -254,8 +287,8 @@ class AssetDetailViewModel @Inject constructor(
             return
         }
         val currentAsset = uiState.value.asset ?: return
+        if (!_isSaving.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _isSaving.value = true
             try {
                 val cleanTicker = ticker?.trim()?.uppercase()?.takeIf(String::isNotBlank)
                 val cleanIsin = isin?.trim()?.uppercase()?.takeIf(String::isNotBlank)
@@ -279,6 +312,8 @@ class AssetDetailViewModel @Inject constructor(
                     updatedAt = System.currentTimeMillis(),
                 )
                 assetRepository.updateAsset(updatedAsset)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _errorMessage.value = e.message ?: "Failed to update asset details"
             } finally {
@@ -294,10 +329,12 @@ class AssetDetailViewModel @Inject constructor(
             return
         }
         val currentAsset = uiState.value.asset ?: return
+        if (!_isSaving.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _isSaving.value = true
             try {
                 assetRepository.updateAssetDisplayName(currentAsset.id, trimmed)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _errorMessage.value = e.message ?: "Failed to update asset name"
             } finally {
@@ -308,8 +345,8 @@ class AssetDetailViewModel @Inject constructor(
 
     fun updateAssetMetadata(identifiersJson: String, detailsJson: String) {
         val currentAsset = uiState.value.asset ?: return
+        if (!_isSaving.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _isSaving.value = true
             try {
                 assetRepository.updateAsset(
                     currentAsset.copy(
@@ -317,6 +354,8 @@ class AssetDetailViewModel @Inject constructor(
                         detailsJson = detailsJson,
                     ),
                 )
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _errorMessage.value = e.message ?: "Failed to update asset metadata"
             } finally {
@@ -327,5 +366,9 @@ class AssetDetailViewModel @Inject constructor(
 
     fun clearErrorMessage() {
         _errorMessage.value = null
+    }
+
+    private companion object {
+        const val KEY_ASSET_ID = "assetId"
     }
 }

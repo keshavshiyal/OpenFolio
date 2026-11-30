@@ -2,7 +2,9 @@ package com.openfolio.feature.settings
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.openfolio.core.data.local.export.AppBackupManager
@@ -18,14 +20,19 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
 import java.time.ZoneOffset
@@ -67,6 +74,7 @@ class SettingsViewModel @Inject constructor(
     private val legalDossierGenerator: LegalDossierGenerator? = null,
     private val appBackupManager: AppBackupManager? = null,
     private val csvReportExporter: CsvReportExporter? = null,
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -74,6 +82,32 @@ class SettingsViewModel @Inject constructor(
 
     private val _events = MutableSharedFlow<SettingsEvent>()
     val events: SharedFlow<SettingsEvent> = _events.asSharedFlow()
+
+    private val _pendingBackupSaveUri = MutableStateFlow(
+        savedStateHandle.get<String?>(KEY_PENDING_BACKUP_SAVE_URI)?.let {
+            runCatching { Uri.parse(it) }.getOrNull()
+        },
+    )
+    val pendingBackupSaveUri: StateFlow<Uri?> = _pendingBackupSaveUri.asStateFlow()
+
+    val pendingBackupShare: StateFlow<Boolean> = savedStateHandle.getStateFlow(
+        KEY_PENDING_BACKUP_SHARE,
+        false,
+    )
+
+    private val _pendingRestoreUri = MutableStateFlow(
+        savedStateHandle.get<String?>(KEY_PENDING_RESTORE_URI)?.let {
+            runCatching { Uri.parse(it) }.getOrNull()
+        },
+    )
+    val pendingRestoreUri: StateFlow<Uri?> = _pendingRestoreUri.asStateFlow()
+
+    private val _pendingCsvReportType = MutableStateFlow(
+        savedStateHandle.get<String?>(KEY_PENDING_CSV_REPORT_TYPE)?.let {
+            runCatching { CsvReportType.valueOf(it) }.getOrNull()
+        },
+    )
+    val pendingCsvReportType: StateFlow<CsvReportType?> = _pendingCsvReportType.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -96,15 +130,64 @@ class SettingsViewModel @Inject constructor(
         loadDatabaseSummary()
     }
 
+    private inline fun tryStartStateTransition(
+        isBusy: (SettingsUiState) -> Boolean,
+        markBusy: (SettingsUiState) -> SettingsUiState,
+    ): Boolean {
+        while (true) {
+            val current = _uiState.value
+            if (isBusy(current)) return false
+            if (_uiState.compareAndSet(current, markBusy(current))) return true
+        }
+    }
+
+    fun setPendingBackupSaveUri(uri: Uri?) {
+        _pendingBackupSaveUri.value = uri
+        savedStateHandle[KEY_PENDING_BACKUP_SAVE_URI] = uri?.toString()
+    }
+
+    fun setPendingBackupShare(share: Boolean) {
+        savedStateHandle[KEY_PENDING_BACKUP_SHARE] = share
+    }
+
+    fun setPendingRestoreUri(uri: Uri?) {
+        _pendingRestoreUri.value = uri
+        savedStateHandle[KEY_PENDING_RESTORE_URI] = uri?.toString()
+    }
+
+    fun setPendingCsvReportType(reportType: CsvReportType?) {
+        _pendingCsvReportType.value = reportType
+        savedStateHandle[KEY_PENDING_CSV_REPORT_TYPE] = reportType?.name
+    }
+
+    fun cancelPendingBackupSave() {
+        val uriString = savedStateHandle.get<String?>(KEY_PENDING_BACKUP_SAVE_URI)
+        _pendingBackupSaveUri.value = null
+        savedStateHandle[KEY_PENDING_BACKUP_SAVE_URI] = null
+        if (!uriString.isNullOrBlank()) {
+            viewModelScope.launch(ioDispatcher) {
+                withContext(NonCancellable) {
+                    runCatching {
+                        DocumentsContract.deleteDocument(context.contentResolver, Uri.parse(uriString))
+                    }
+                }
+            }
+        }
+    }
+
     fun loadDatabaseSummary() {
         viewModelScope.launch(ioDispatcher) {
             try {
                 val metadata = databaseExporter.getExportMetadata()
-                _uiState.value = _uiState.value.copy(
-                    databaseVersion = metadata.databaseVersion,
-                    tableCount = metadata.tableCount,
-                    totalRowCount = metadata.totalRowCount,
-                )
+                _uiState.update {
+                    it.copy(
+                        databaseVersion = metadata.databaseVersion,
+                        tableCount = metadata.tableCount,
+                        totalRowCount = metadata.totalRowCount,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Throwable) {
                 // Ignore metadata preview failures silently
             }
@@ -112,30 +195,33 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun onApiKeyChange(newKey: String) {
-        _uiState.value = _uiState.value.copy(apiKey = newKey)
+        _uiState.update { it.copy(apiKey = newKey) }
     }
 
     fun onModelNameChange(newModelName: String) {
-        _uiState.value = _uiState.value.copy(modelName = newModelName)
+        _uiState.update { it.copy(modelName = newModelName) }
     }
 
     fun toggleKeyVisibility() {
-        _uiState.value = _uiState.value.copy(isKeyVisible = !_uiState.value.isKeyVisible)
+        _uiState.update { it.copy(isKeyVisible = !it.isKeyVisible) }
     }
 
     fun saveApiKey() {
+        val snapshot = _uiState.value
+        if (!tryStartStateTransition({ it.isSaving }, { it.copy(isSaving = true) })) return
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isSaving = true)
             try {
-                settingsRepository.setGeminiApiKey(_uiState.value.apiKey)
-                val resolvedModel = _uiState.value.modelName.trim()
+                settingsRepository.setGeminiApiKey(snapshot.apiKey)
+                val resolvedModel = snapshot.modelName.trim()
                     .ifBlank { SettingsRepository.DEFAULT_GEMINI_MODEL_NAME }
                 settingsRepository.setGeminiModelName(resolvedModel)
                 _events.emit(SettingsEvent.ShowSnackbar("API key saved securely."))
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 _events.emit(SettingsEvent.ShowSnackbar(t.message ?: "Failed to save key."))
             } finally {
-                _uiState.value = _uiState.value.copy(isSaving = false)
+                _uiState.update { it.copy(isSaving = false) }
             }
         }
     }
@@ -158,25 +244,29 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun exportDatabaseToUri(uri: Uri) {
+        if (!tryStartStateTransition({ it.isExporting }, { it.copy(isExporting = true) })) return
         viewModelScope.launch(ioDispatcher) {
-            _uiState.value = _uiState.value.copy(isExporting = true)
             try {
                 val outputStream = context.contentResolver.openOutputStream(uri)
                     ?: throw IllegalStateException("Could not open destination file for writing.")
                 val result = outputStream.use { stream ->
                     databaseExporter.exportToJson(stream)
                 }
-                _uiState.value = _uiState.value.copy(
-                    databaseVersion = result.databaseVersion,
-                    tableCount = result.tableCount,
-                    totalRowCount = result.totalRowCount,
-                    lastExportedFileName = result.defaultFileName,
-                )
+                _uiState.update {
+                    it.copy(
+                        databaseVersion = result.databaseVersion,
+                        tableCount = result.tableCount,
+                        totalRowCount = result.totalRowCount,
+                        lastExportedFileName = result.defaultFileName,
+                    )
+                }
                 _events.emit(
                     SettingsEvent.ShowSnackbar(
                         "Exported ${result.tableCount} tables (${result.totalRowCount} records) successfully."
                     )
                 )
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 _events.emit(
                     SettingsEvent.ShowSnackbar(
@@ -184,14 +274,14 @@ class SettingsViewModel @Inject constructor(
                     )
                 )
             } finally {
-                _uiState.value = _uiState.value.copy(isExporting = false)
+                _uiState.update { it.copy(isExporting = false) }
             }
         }
     }
 
     fun exportAndShareDatabase() {
+        if (!tryStartStateTransition({ it.isExporting }, { it.copy(isExporting = true) })) return
         viewModelScope.launch(ioDispatcher) {
-            _uiState.value = _uiState.value.copy(isExporting = true)
             try {
                 val exportDir = prepareExportDir()
                 val metadata = databaseExporter.getExportMetadata()
@@ -203,12 +293,14 @@ class SettingsViewModel @Inject constructor(
                 val result = targetFile.outputStream().use { stream ->
                     databaseExporter.exportToJson(stream)
                 }
-                _uiState.value = _uiState.value.copy(
-                    databaseVersion = result.databaseVersion,
-                    tableCount = result.tableCount,
-                    totalRowCount = result.totalRowCount,
-                    lastExportedFileName = result.defaultFileName,
-                )
+                _uiState.update {
+                    it.copy(
+                        databaseVersion = result.databaseVersion,
+                        tableCount = result.tableCount,
+                        totalRowCount = result.totalRowCount,
+                        lastExportedFileName = result.defaultFileName,
+                    )
+                }
                 val shareUri = FileProvider.getUriForFile(
                     context,
                     "${context.packageName}.fileprovider",
@@ -220,6 +312,8 @@ class SettingsViewModel @Inject constructor(
                         "Export ready: ${result.tableCount} tables (${result.totalRowCount} records)."
                     )
                 )
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 _events.emit(
                     SettingsEvent.ShowSnackbar(
@@ -227,7 +321,7 @@ class SettingsViewModel @Inject constructor(
                     )
                 )
             } finally {
-                _uiState.value = _uiState.value.copy(isExporting = false)
+                _uiState.update { it.copy(isExporting = false) }
             }
         }
     }
@@ -241,8 +335,8 @@ class SettingsViewModel @Inject constructor(
 
     fun exportDossierToUri(uri: Uri) {
         val generator = legalDossierGenerator ?: return
+        if (!tryStartStateTransition({ it.isExportingDossier }, { it.copy(isExportingDossier = true) })) return
         viewModelScope.launch(ioDispatcher) {
-            _uiState.value = _uiState.value.copy(isExportingDossier = true)
             try {
                 val outputStream = context.contentResolver.openOutputStream(uri)
                     ?: throw IllegalStateException("Could not open destination file for writing.")
@@ -250,6 +344,8 @@ class SettingsViewModel @Inject constructor(
                     generator.writeDossierToStream(stream)
                 }
                 _events.emit(SettingsEvent.ShowSnackbar("Succession & Legal Dossier exported successfully."))
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 _events.emit(
                     SettingsEvent.ShowSnackbar(
@@ -257,15 +353,15 @@ class SettingsViewModel @Inject constructor(
                     )
                 )
             } finally {
-                _uiState.value = _uiState.value.copy(isExportingDossier = false)
+                _uiState.update { it.copy(isExportingDossier = false) }
             }
         }
     }
 
     fun exportAndShareDossier() {
         val generator = legalDossierGenerator ?: return
+        if (!tryStartStateTransition({ it.isExportingDossier }, { it.copy(isExportingDossier = true) })) return
         viewModelScope.launch(ioDispatcher) {
-            _uiState.value = _uiState.value.copy(isExportingDossier = true)
             try {
                 val exportDir = prepareExportDir()
                 val fileName = getDefaultDossierFileName()
@@ -280,6 +376,8 @@ class SettingsViewModel @Inject constructor(
                 )
                 _events.emit(SettingsEvent.ShareExportFile(shareUri, fileName, "text/markdown"))
                 _events.emit(SettingsEvent.ShowSnackbar("Succession Dossier ready to share."))
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 _events.emit(
                     SettingsEvent.ShowSnackbar(
@@ -287,7 +385,7 @@ class SettingsViewModel @Inject constructor(
                     )
                 )
             } finally {
-                _uiState.value = _uiState.value.copy(isExportingDossier = false)
+                _uiState.update { it.copy(isExportingDossier = false) }
             }
         }
     }
@@ -312,8 +410,14 @@ class SettingsViewModel @Inject constructor(
             }
             return
         }
+        if (!tryStartStateTransition(
+                { it.isExportingBackup || it.isImportingBackup },
+                { it.copy(isExportingBackup = true) },
+            )
+        ) {
+            return
+        }
         viewModelScope.launch(ioDispatcher) {
-            _uiState.value = _uiState.value.copy(isExportingBackup = true)
             try {
                 val outputStream = context.contentResolver.openOutputStream(uri)
                     ?: throw IllegalStateException("Could not open destination file for writing.")
@@ -333,7 +437,7 @@ class SettingsViewModel @Inject constructor(
                     )
                 )
             } finally {
-                _uiState.value = _uiState.value.copy(isExportingBackup = false)
+                _uiState.update { it.copy(isExportingBackup = false) }
             }
         }
     }
@@ -349,8 +453,14 @@ class SettingsViewModel @Inject constructor(
             }
             return
         }
+        if (!tryStartStateTransition(
+                { it.isExportingBackup || it.isImportingBackup },
+                { it.copy(isExportingBackup = true) },
+            )
+        ) {
+            return
+        }
         viewModelScope.launch(ioDispatcher) {
-            _uiState.value = _uiState.value.copy(isExportingBackup = true)
             try {
                 val exportDir = prepareExportDir()
                 val fileName = getDefaultBackupFileName()
@@ -383,7 +493,7 @@ class SettingsViewModel @Inject constructor(
                     )
                 )
             } finally {
-                _uiState.value = _uiState.value.copy(isExportingBackup = false)
+                _uiState.update { it.copy(isExportingBackup = false) }
             }
         }
     }
@@ -399,8 +509,14 @@ class SettingsViewModel @Inject constructor(
             }
             return
         }
+        if (!tryStartStateTransition(
+                { it.isImportingBackup || it.isExportingBackup },
+                { it.copy(isImportingBackup = true) },
+            )
+        ) {
+            return
+        }
         viewModelScope.launch(ioDispatcher) {
-            _uiState.value = _uiState.value.copy(isImportingBackup = true)
             try {
                 val inputStream = context.contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("Could not open backup archive for reading.")
@@ -422,7 +538,7 @@ class SettingsViewModel @Inject constructor(
                 }
                 _events.emit(SettingsEvent.ShowSnackbar(errorText))
             } finally {
-                _uiState.value = _uiState.value.copy(isImportingBackup = false)
+                _uiState.update { it.copy(isImportingBackup = false) }
             }
         }
     }
@@ -443,8 +559,14 @@ class SettingsViewModel @Inject constructor(
             }
             return
         }
+        if (!tryStartStateTransition(
+                { it.activeCsvReportType != null },
+                { it.copy(activeCsvReportType = reportType) },
+            )
+        ) {
+            return
+        }
         viewModelScope.launch(ioDispatcher) {
-            _uiState.value = _uiState.value.copy(activeCsvReportType = reportType)
             try {
                 val outputStream = context.contentResolver.openOutputStream(uri)
                     ?: throw IllegalStateException("Could not open destination CSV file for writing.")
@@ -464,7 +586,7 @@ class SettingsViewModel @Inject constructor(
                     )
                 )
             } finally {
-                _uiState.value = _uiState.value.copy(activeCsvReportType = null)
+                _uiState.update { it.copy(activeCsvReportType = null) }
             }
         }
     }
@@ -477,8 +599,14 @@ class SettingsViewModel @Inject constructor(
             }
             return
         }
+        if (!tryStartStateTransition(
+                { it.activeCsvReportType != null },
+                { it.copy(activeCsvReportType = reportType) },
+            )
+        ) {
+            return
+        }
         viewModelScope.launch(ioDispatcher) {
-            _uiState.value = _uiState.value.copy(activeCsvReportType = reportType)
             try {
                 val exportDir = prepareExportDir()
                 val fileName = getDefaultCsvFileName(reportType)
@@ -511,7 +639,7 @@ class SettingsViewModel @Inject constructor(
                     )
                 )
             } finally {
-                _uiState.value = _uiState.value.copy(activeCsvReportType = null)
+                _uiState.update { it.copy(activeCsvReportType = null) }
             }
         }
     }
@@ -528,6 +656,10 @@ class SettingsViewModel @Inject constructor(
     }
 
     private companion object {
+        const val KEY_PENDING_BACKUP_SAVE_URI = "settings_pending_backup_save_uri"
+        const val KEY_PENDING_BACKUP_SHARE = "settings_pending_backup_share"
+        const val KEY_PENDING_RESTORE_URI = "settings_pending_restore_uri"
+        const val KEY_PENDING_CSV_REPORT_TYPE = "settings_pending_csv_report_type"
         const val STALE_EXPORT_MAX_AGE_MS = 15L * 60L * 1000L
     }
 }

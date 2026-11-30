@@ -63,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,12 +105,12 @@ fun AssetDetailScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = LocalOpenFolioColors.current
     val snackbarHostState = remember { SnackbarHostState() }
-    var showMenu by remember { mutableStateOf(false) }
-    var showDeleteAssetConfirm by remember { mutableStateOf(false) }
-    var showEditAssetDialog by remember { mutableStateOf(false) }
-    var showRenameDialog by remember { mutableStateOf(false) }
-    var showSellDialog by remember { mutableStateOf(false) }
-    var showChangeAssetClassDialog by remember { mutableStateOf(false) }
+    var showMenu by rememberSaveable { mutableStateOf(false) }
+    var showDeleteAssetConfirm by rememberSaveable { mutableStateOf(false) }
+    var showEditAssetDialog by rememberSaveable { mutableStateOf(false) }
+    var showRenameDialog by rememberSaveable { mutableStateOf(false) }
+    var showSellDialog by rememberSaveable { mutableStateOf(false) }
+    var showChangeAssetClassDialog by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(uiState.isDeleted) {
         if (uiState.isDeleted) {
@@ -283,6 +284,7 @@ fun AssetDetailScreen(
         if (showSellDialog && uiState.asset != null) {
             SellAssetDialog(
                 asset = uiState.asset!!,
+                isSaving = uiState.isSaving,
                 onDismiss = { showSellDialog = false },
                 onConfirmSell = { qty, price, proceeds, date, fees, taxes ->
                     viewModel.recordSell(qty, price, proceeds, date, fees, taxes)
@@ -958,19 +960,19 @@ private fun EditTransactionDialog(
     onSave: (TransactionEntity) -> Unit,
 ) {
     val colors = LocalOpenFolioColors.current
-    var selectedType by remember { mutableStateOf(transaction.type) }
-    var typeDropdownExpanded by remember { mutableStateOf(false) }
+    var selectedType by rememberSaveable(transaction.id) { mutableStateOf(transaction.type) }
+    var typeDropdownExpanded by rememberSaveable(transaction.id) { mutableStateOf(false) }
 
-    var tradeDateText by remember { mutableStateOf(transaction.tradeDate.toString()) }
-    var quantityText by remember { mutableStateOf(transaction.quantity?.stripTrailingZeros()?.toPlainString() ?: "") }
-    var unitPriceText by remember { mutableStateOf(transaction.unitPrice?.stripTrailingZeros()?.toPlainString() ?: "") }
-    var netAmountText by remember { mutableStateOf(transaction.netAmount.stripTrailingZeros().toPlainString()) }
-    var feesText by remember { mutableStateOf(transaction.fees?.stripTrailingZeros()?.toPlainString() ?: "0") }
-    var taxesText by remember { mutableStateOf(transaction.taxes?.stripTrailingZeros()?.toPlainString() ?: "0") }
-    var brokerText by remember { mutableStateOf(transaction.broker.orEmpty()) }
-    var notesText by remember { mutableStateOf(transaction.notes ?: "") }
+    var tradeDateText by rememberSaveable(transaction.id) { mutableStateOf(transaction.tradeDate.toString()) }
+    var quantityText by rememberSaveable(transaction.id) { mutableStateOf(transaction.quantity?.stripTrailingZeros()?.toPlainString() ?: "") }
+    var unitPriceText by rememberSaveable(transaction.id) { mutableStateOf(transaction.unitPrice?.stripTrailingZeros()?.toPlainString() ?: "") }
+    var netAmountText by rememberSaveable(transaction.id) { mutableStateOf(transaction.netAmount.stripTrailingZeros().toPlainString()) }
+    var feesText by rememberSaveable(transaction.id) { mutableStateOf(transaction.fees?.stripTrailingZeros()?.toPlainString() ?: "0") }
+    var taxesText by rememberSaveable(transaction.id) { mutableStateOf(transaction.taxes?.stripTrailingZeros()?.toPlainString() ?: "0") }
+    var brokerText by rememberSaveable(transaction.id) { mutableStateOf(transaction.broker.orEmpty()) }
+    var notesText by rememberSaveable(transaction.id) { mutableStateOf(transaction.notes ?: "") }
 
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by rememberSaveable(transaction.id) { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1339,8 +1341,8 @@ private fun RenameAssetDialog(
     onConfirm: (String) -> Unit,
 ) {
     val colors = LocalOpenFolioColors.current
-    var nameText by remember { mutableStateOf(currentName) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var nameText by rememberSaveable(currentName) { mutableStateOf(currentName) }
+    var errorMessage by rememberSaveable(currentName) { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1419,25 +1421,25 @@ fun EditAssetDetailsDialog(
     onSave: (displayName: String, ticker: String?, isin: String?, assetClass: AssetClass) -> Unit,
 ) {
     val colors = LocalOpenFolioColors.current
-    var nameText by remember { mutableStateOf(asset.displayName) }
+    var nameText by rememberSaveable(asset.id) { mutableStateOf(asset.displayName) }
 
     val initialTicker = remember(asset.identifiersJson) {
         runCatching {
             org.json.JSONObject(asset.identifiersJson).optString("ticker").takeIf(String::isNotBlank)
         }.getOrNull()
     }
-    var tickerText by remember { mutableStateOf(initialTicker ?: "") }
+    var tickerText by rememberSaveable(asset.id) { mutableStateOf(initialTicker ?: "") }
 
     val initialIsin = remember(asset.identifiersJson, asset.displayName) {
         runCatching {
             org.json.JSONObject(asset.identifiersJson).optString("isin").takeIf(String::isNotBlank)
         }.getOrNull() ?: AssetNameNormalizer.extractIsin(asset.displayName)
     }
-    var isinText by remember { mutableStateOf(initialIsin ?: "") }
+    var isinText by rememberSaveable(asset.id) { mutableStateOf(initialIsin ?: "") }
 
-    var selectedClass by remember { mutableStateOf(asset.assetClass) }
-    var classDropdownExpanded by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var selectedClass by rememberSaveable(asset.id) { mutableStateOf(asset.assetClass) }
+    var classDropdownExpanded by rememberSaveable(asset.id) { mutableStateOf(false) }
+    var errorMessage by rememberSaveable(asset.id) { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

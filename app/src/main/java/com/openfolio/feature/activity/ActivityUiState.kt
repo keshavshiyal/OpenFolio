@@ -18,6 +18,7 @@ data class ActivityTransactionItem(
     val assetClass: AssetClass,
     val currency: String = "INR",
     val realizedPnL: BigDecimal? = null,
+    val hasUnknownCostBasis: Boolean = false,
 )
 
 data class ActivityUiState(
@@ -34,6 +35,7 @@ data class ActivityUiState(
     val totalBuyVolume: BigDecimal = BigDecimal.ZERO,
     val totalSellVolume: BigDecimal = BigDecimal.ZERO,
     val totalRealizedGain: BigDecimal = BigDecimal.ZERO,
+    val hasUnknownCostBasisWarning: Boolean = false,
     val selectedTransactionForDetails: ActivityTransactionItem? = null,
     val transactionToDelete: TransactionEntity? = null,
     val isDeleting: Boolean = false,

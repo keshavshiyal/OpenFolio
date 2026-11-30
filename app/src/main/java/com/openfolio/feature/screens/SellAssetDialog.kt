@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +48,7 @@ import java.time.format.DateTimeFormatter
 @Composable
 fun SellAssetDialog(
     asset: AssetEntity,
+    isSaving: Boolean = false,
     onDismiss: () -> Unit,
     onConfirmSell: (
         quantity: BigDecimal,
@@ -58,16 +60,16 @@ fun SellAssetDialog(
     ) -> Unit,
 ) {
     val colors = LocalOpenFolioColors.current
-    var isFullSell by remember { mutableStateOf(true) }
-    var quantityText by remember { mutableStateOf(asset.totalQuantity.toPlainString()) }
-    var unitPriceText by remember { mutableStateOf(asset.averageCost.toPlainString()) }
-    var netAmountText by remember {
+    var isFullSell by rememberSaveable(asset.id) { mutableStateOf(true) }
+    var quantityText by rememberSaveable(asset.id) { mutableStateOf(asset.totalQuantity.toPlainString()) }
+    var unitPriceText by rememberSaveable(asset.id) { mutableStateOf(asset.averageCost.toPlainString()) }
+    var netAmountText by rememberSaveable(asset.id) {
         mutableStateOf(asset.totalQuantity.multiply(asset.averageCost).setScale(2, RoundingMode.HALF_UP).toPlainString())
     }
     val todayStr = remember { LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE) }
-    var tradeDateText by remember { mutableStateOf(todayStr) }
-    var feesText by remember { mutableStateOf("0") }
-    var taxesText by remember { mutableStateOf("0") }
+    var tradeDateText by rememberSaveable(asset.id) { mutableStateOf(todayStr) }
+    var feesText by rememberSaveable(asset.id) { mutableStateOf("0") }
+    var taxesText by rememberSaveable(asset.id) { mutableStateOf("0") }
 
     val isDateValid = remember(tradeDateText) {
         runCatching { LocalDate.parse(tradeDateText.trim()) }.isSuccess
@@ -354,7 +356,7 @@ fun SellAssetDialog(
                     )
                     onDismiss()
                 },
-                enabled = isFormValid,
+                enabled = isFormValid && !isSaving,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.brand,
                     contentColor = colors.onAccent,

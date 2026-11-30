@@ -1,5 +1,6 @@
 package com.openfolio.feature.assets
 
+import androidx.lifecycle.SavedStateHandle
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
@@ -8,6 +9,8 @@ import com.openfolio.core.data.local.entity.TransactionStatus
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.domain.calculator.RecalculationResult
 import com.openfolio.core.domain.repository.AssetRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -370,5 +373,88 @@ class AssetDetailViewModelTest {
         assertNull(updatedAsset)
         assertNotNull(viewModel.uiState.value.errorMessage)
         assertEquals("Asset name cannot be blank.", viewModel.uiState.value.errorMessage)
+    }
+
+    @Test
+    fun restoresAssetIdFromSavedStateHandleAfterProcessDeath() = runTest {
+        val viewModel = AssetDetailViewModel(
+            assetRepository = fakeRepository,
+            savedStateHandle = SavedStateHandle(mapOf("assetId" to "asset_rel")),
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertEquals("asset_rel", viewModel.uiState.value.asset?.id)
+        assertEquals(1, viewModel.uiState.value.transactions.size)
+    }
+
+    @Test
+    fun doubleTapRecordSellExecutesSingleFlightWithDeterministicFingerprint() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val savedList = mutableListOf<TransactionEntity>()
+        val gatingRepo = object : AssetRepository by fakeRepository {
+            override suspend fun saveTransaction(transaction: TransactionEntity) {
+                savedList.add(transaction)
+                gate.await()
+            }
+        }
+        val viewModel = AssetDetailViewModel(assetRepository = gatingRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+        viewModel.loadAsset("asset_rel")
+        advanceUntilIdle()
+
+        val tradeDate = LocalDate.of(2025, 3, 15)
+        viewModel.recordSell(
+            quantity = BigDecimal("10"),
+            unitPrice = BigDecimal("2500"),
+            netAmount = BigDecimal("25000"),
+            tradeDate = tradeDate,
+        )
+        // Second overlapping tap before coroutine completes is rejected
+        viewModel.recordSell(
+            quantity = BigDecimal("10"),
+            unitPrice = BigDecimal("2500"),
+            netAmount = BigDecimal("25000"),
+            tradeDate = tradeDate,
+        )
+        testScheduler.runCurrent()
+        assertEquals(1, savedList.size)
+        assertTrue(viewModel.uiState.value.isSaving)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.isSaving)
+        assertEquals(
+            "SELL_asset_rel_2025-03-15_10_2500_25000_0_0",
+            savedList.single().fingerprint,
+        )
+    }
+
+    @Test
+    fun cancellationInDeleteTransactionDoesNotSetErrorMessage() = runTest {
+        val cancellingRepo = object : AssetRepository by fakeRepository {
+            override suspend fun deleteTransaction(transactionId: String) {
+                throw CancellationException("job cancelled")
+            }
+        }
+        val viewModel = AssetDetailViewModel(assetRepository = cancellingRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        viewModel.loadAsset("asset_rel")
+        advanceUntilIdle()
+
+        viewModel.startDeleteTransaction(sampleTxn)
+        advanceUntilIdle()
+        viewModel.confirmDeleteTransaction()
+        advanceUntilIdle()
+
+        assertNull(viewModel.uiState.value.errorMessage)
+        assertFalse(viewModel.uiState.value.isSaving)
     }
 }

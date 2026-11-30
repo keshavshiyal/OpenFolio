@@ -21,18 +21,8 @@
 -keep class com.tom_roush.pdfbox.** { *; }
 -dontwarn com.tom_roush.pdfbox.**
 
-# Kotlinx Serialization
--dontnote kotlinx.serialization.SerializationKt
--keepclassmembers class * {
-    *** Companion;
-}
--keepclasseswithmembers class * {
-    kotlinx.serialization.KSerializer serializer(...);
-}
-
 # Keep Data Entities and Models
 -keep class com.openfolio.core.data.local.entity.** { *; }
--keep class com.openfolio.core.data.local.model.** { *; }
 -keep class com.openfolio.core.domain.model.** { *; }
 
 # WorkManager & Hilt Workers

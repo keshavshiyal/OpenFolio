@@ -269,6 +269,11 @@ class FifoCostBasisCalculatorTest {
         assertEquals(0, BigDecimal.ZERO.compareTo(result.totalQuantity))
         assertEquals(0, BigDecimal.ZERO.compareTo(result.totalInvested))
         assertEquals(0, BigDecimal("5000.00").compareTo(result.realizedPnL))
+        assertTrue(result.hasUnknownCostBasis)
+        assertEquals(0, BigDecimal("50").compareTo(result.unmatchedSellQuantity))
+
+        val detailed = FifoCostBasisCalculator.calculateTransactionGainsDetailed(listOf(sell))
+        assertTrue("t1" in detailed.unmatchedSellTransactionIds)
     }
 
     @Test

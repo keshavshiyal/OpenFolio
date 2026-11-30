@@ -6,7 +6,6 @@ import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.abs
 
 data class TrajectoryResult(
     val points: List<Float>,
@@ -80,52 +79,63 @@ object TrajectoryCalculator {
 
         val sampleCount = DEFAULT_SAMPLE_COUNT
         val daySpan = (todayEpochDay - startEpochDay).coerceAtLeast(1)
-        val step = daySpan.toDouble() / (sampleCount - 1)
 
         val sampleDays = (0 until sampleCount).map { i ->
-            (startEpochDay + (i * step)).toLong().coerceIn(startEpochDay, todayEpochDay)
+            (startEpochDay + (daySpan * i) / (sampleCount - 1)).coerceIn(startEpochDay, todayEpochDay)
         }
 
-        // Calculate cumulative net worth at each sample day
+        // Calculate cumulative net worth at each sample day using exact BigDecimal arithmetic
         val values = sampleDays.map { day ->
             sortedDeltas
+                .asSequence()
                 .filter { it.tradeDate <= day }
-                .sumOf { it.delta }
+                .fold(BigDecimal.ZERO) { acc, item -> acc.add(item.delta) }
         }
 
-        val minVal = values.minOrNull() ?: 0.0
-        val maxVal = values.maxOrNull() ?: 0.0
+        val minVal = values.minOrNull() ?: BigDecimal.ZERO
+        val maxVal = values.maxOrNull() ?: BigDecimal.ZERO
 
-        val points = if (maxVal == minVal) {
-            if (maxVal > 0.0) {
+        val points = if (maxVal.compareTo(minVal) == 0) {
+            if (maxVal > BigDecimal.ZERO) {
                 List(sampleCount) { 0.5f }
             } else {
                 List(sampleCount) { 0.0f }
             }
         } else {
-            val range = maxVal - minVal
-            val pad = range * 0.1
-            val lo = minVal - pad
-            val hi = maxVal + pad
+            val range = maxVal.subtract(minVal)
+            val pad = range.multiply(BigDecimal("0.1"))
+            val lo = minVal.subtract(pad)
+            val hi = maxVal.add(pad)
+            val span = hi.subtract(lo)
             values.map { v ->
-                ((v - lo) / (hi - lo)).toFloat().coerceIn(0.05f, 0.95f)
+                if (span.compareTo(BigDecimal.ZERO) == 0) {
+                    0.5f
+                } else {
+                    v.subtract(lo)
+                        .divide(span, 6, RoundingMode.HALF_UP)
+                        .toFloat()
+                        .coerceIn(0.05f, 0.95f)
+                }
             }
         }
 
         val startVal = values.first()
         val endVal = values.last()
-        val diff = endVal - startVal
+        val diff = endVal.subtract(startVal)
+        val startAbs = startVal.abs()
+        val hundred = BigDecimal("100")
+        val minThreshold = BigDecimal("0.001")
         val pct = when {
-            abs(startVal) > 0.001 -> (diff / abs(startVal)) * 100.0
-            endVal > 0 -> 100.0
-            endVal < 0 -> -100.0
-            else -> 0.0
+            startAbs > minThreshold -> diff.divide(startAbs, 6, RoundingMode.HALF_UP).multiply(hundred)
+            endVal > BigDecimal.ZERO -> hundred
+            endVal < BigDecimal.ZERO -> hundred.negate()
+            else -> BigDecimal.ZERO
         }
-        val isPositive = diff >= 0
-        val changePercent = String.format(Locale.US, "%.1f%%", abs(pct))
+        val isPositive = diff >= BigDecimal.ZERO
+        val changePercent = "${pct.abs().setScale(1, RoundingMode.HALF_UP).toPlainString()}%"
 
-        val minAmount = BigDecimal(minVal).setScale(2, RoundingMode.HALF_UP)
-        val maxAmount = BigDecimal(maxVal).setScale(2, RoundingMode.HALF_UP)
+        val minAmount = minVal.setScale(2, RoundingMode.HALF_UP)
+        val maxAmount = maxVal.setScale(2, RoundingMode.HALF_UP)
 
         return TrajectoryResult(
             points = points,

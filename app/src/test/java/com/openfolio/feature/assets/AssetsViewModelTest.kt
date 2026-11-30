@@ -1,5 +1,6 @@
 package com.openfolio.feature.assets
 
+import androidx.lifecycle.SavedStateHandle
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
@@ -207,5 +208,36 @@ class AssetsViewModelTest {
         assertTrue(viewModel.uiState.value.isEmpty)
         assertTrue(viewModel.uiState.value.groupedAssets.isEmpty())
         assertEquals(0, viewModel.uiState.value.totalHoldingsCount)
+    }
+
+    @Test
+    fun restoresFiltersSortAndPendingAssetClassFromSavedStateHandle() = runTest {
+        assetsFlow.value = listOf(stock1, stock2, mf1, bond1)
+        val handle = SavedStateHandle()
+        val firstVm = AssetsViewModel(
+            assetRepository = fakeRepository,
+            savedStateHandle = handle,
+        )
+        firstVm.onSearchQueryChange("Tata")
+        firstVm.onSelectAssetClass(AssetClass.STOCK)
+        firstVm.onSelectSortOption(AssetSortOption.NAME_DESC)
+        firstVm.setPendingAssetClass(AssetClass.CRYPTO)
+
+        val recreatedVm = AssetsViewModel(
+            assetRepository = fakeRepository,
+            savedStateHandle = handle,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            recreatedVm.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        val state = recreatedVm.uiState.value
+        assertEquals("Tata", state.searchQuery)
+        assertEquals(AssetClass.STOCK, state.selectedClass)
+        assertEquals(AssetSortOption.NAME_DESC, state.sortOption)
+        assertEquals(AssetClass.CRYPTO, recreatedVm.pendingAssetClass.value)
+        assertEquals(1, state.groupedAssets.size)
+        assertEquals("Tata Consultancy Services", state.groupedAssets[0].assets[0].displayName)
     }
 }

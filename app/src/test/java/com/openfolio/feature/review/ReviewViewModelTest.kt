@@ -2,6 +2,10 @@ package com.openfolio.feature.review
 
 import android.content.Context
 import android.net.Uri
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.DocumentEntity
 import com.openfolio.core.data.local.entity.DocumentStatus
@@ -19,8 +23,7 @@ import com.openfolio.core.domain.repository.DuplicateMatchInfo
 import com.openfolio.core.domain.repository.SaveDraftTransactionsResult
 import com.openfolio.feature.screens.autoMapHeaders
 import com.openfolio.feature.screens.formatEpochMillisToDate
-import java.io.File
-import com.openfolio.core.tableextraction.ExtractedTable
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -418,11 +421,16 @@ class ReviewViewModelTest {
         override fun getAllDocuments(): Flow<List<DocumentEntity>> =
             flowOf(listOfNotNull(document))
 
-        override suspend fun getDocumentById(id: String): DocumentEntity? =
-            document?.takeIf { it.id == id }
+        override suspend fun getDocumentById(id: String): DocumentEntity? {
+            slowDocumentGates[id]?.let { return it.await() }
+            return documentsById[id] ?: document?.takeIf { it.id == id }
+        }
 
         override fun observeDocumentById(id: String): Flow<DocumentEntity?> =
-            flowOf(document?.takeIf { it.id == id })
+            flowOf(documentsById[id] ?: document?.takeIf { it.id == id })
+
+        var documentsById: Map<String, DocumentEntity> = emptyMap()
+        val slowDocumentGates = mutableMapOf<String, CompletableDeferred<DocumentEntity?>>()
 
         override fun getDraftTransactions(
             documentId: String,
@@ -453,6 +461,8 @@ class ReviewViewModelTest {
         var duplicateMapToReturn: Map<String, DuplicateMatchInfo> = emptyMap()
         var lastSavedSelectedIds: Set<String>? = null
         var customResult: SaveDraftTransactionsResult? = null
+        var saveConfirmedCallCount = 0
+        var saveGate: CompletableDeferred<Unit>? = null
 
         override suspend fun findDuplicateDrafts(
             documentId: String,
@@ -462,13 +472,29 @@ class ReviewViewModelTest {
             documentId: String,
             selectedDraftIds: Set<String>?,
         ): SaveDraftTransactionsResult {
+            saveConfirmedCallCount++
+            saveGate?.await()
             lastSavedSelectedIds = selectedDraftIds
             return customResult ?: SaveDraftTransactionsResult(savedCount = 4, duplicateCount = 1)
         }
 
         override suspend fun processDocumentWithAi(documentId: String) {
             throwExceptionOnAi?.let { throw it }
-            processDocumentWithMockAi(documentId)
+            aiProcessCallCount++
+            insertDraftTransactionsIfEmpty(
+                documentId,
+                listOf(98, 98, 98, 85, 65).mapIndexed { index, confidence ->
+                    DraftTransactionEntity(
+                        documentId = documentId,
+                        assetName = "Test asset $index",
+                        transactionType = "BUY",
+                        quantity = "1",
+                        price = "10",
+                        netAmount = "10",
+                        confidence = confidence,
+                    )
+                },
+            )
         }
 
         var nextBatchResultOverride: AiBatchProcessResult? = null
@@ -538,24 +564,6 @@ class ReviewViewModelTest {
             document = document?.copy(assetClass = assetClass.name)
         }
 
-        override suspend fun processDocumentWithMockAi(documentId: String) {
-            aiProcessCallCount++
-            insertDraftTransactionsIfEmpty(
-                documentId,
-                listOf(98, 98, 98, 85, 65).mapIndexed { index, confidence ->
-                    DraftTransactionEntity(
-                        documentId = documentId,
-                        assetName = "Test asset $index",
-                        transactionType = "BUY",
-                        quantity = "1",
-                        price = "10",
-                        netAmount = "10",
-                        confidence = confidence,
-                    )
-                },
-            )
-        }
-
         override suspend fun getStructuredFileHeaders(
             documentId: String,
             headerRowNumber: Int,
@@ -588,14 +596,6 @@ class ReviewViewModelTest {
 
         override suspend fun ingestFile(uri: Uri, context: Context): DocumentEntity =
             error("Not used in this test")
-
-        var attachedCsvDocumentId: String? = null
-        var attachedCsvFile: File? = null
-
-        override suspend fun attachExtractedCsv(documentId: String, csvFile: File) {
-            attachedCsvDocumentId = documentId
-            attachedCsvFile = csvFile
-        }
 
         var unlockCallCount = 0
         var lastUnlockPassword: String? = null
@@ -687,12 +687,6 @@ class ReviewViewModelTest {
         assertTrue(viewModel.isPasswordProtected.value)
         assertEquals("Incorrect password", viewModel.passwordError.value)
         assertNull(viewModel.unlockedPassword.value)
-    }
-
-    @Test
-    fun dismissTableReviewHidesDialog() {
-        viewModel.dismissTableReview()
-        assertEquals(false, viewModel.showTableReview.value)
     }
 
     @Test
@@ -848,5 +842,125 @@ class ReviewViewModelTest {
         viewModel.onCancelAiProcessing()
         testScheduler.advanceUntilIdle()
         assertEquals(listOf(multiPageDoc.id), repository.cancelledDocIds)
+    }
+
+    @Test
+    fun restoresSelectedDraftIdsFromSavedStateHandleWithoutPersistingPassword() = runTest {
+        val draft1 = DraftTransactionEntity(
+            id = "d1",
+            documentId = document.id,
+            assetName = "Reliance",
+            transactionType = "BUY",
+            quantity = "1",
+            price = "100",
+            netAmount = "100",
+            confidence = 95,
+        )
+        val draft2 = draft1.copy(id = "d2", assetName = "TCS")
+        repository.insertDraftTransactionsIfEmpty(document.id, listOf(draft1, draft2))
+        val handle = SavedStateHandle()
+
+        val firstVm = ReviewViewModel(repository, handle)
+        firstVm.loadDocument(document.id)
+        testScheduler.advanceUntilIdle()
+
+        firstVm.toggleDraftSelection("d2")
+        firstVm.unlockPdf("secret123")
+        testScheduler.advanceUntilIdle()
+        assertEquals("secret123", firstVm.unlockedPassword.value)
+        assertEquals(setOf("d1"), firstVm.selectedDraftIds.value)
+
+        // Simulated process death recreation using same SavedStateHandle
+        val recreatedVm = ReviewViewModel(repository, handle)
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf("d1"), recreatedVm.selectedDraftIds.value)
+        assertNull(recreatedVm.unlockedPassword.value)
+    }
+
+    @Test
+    fun clearsUnlockedPasswordOnCleared() = runTest {
+        val store = ViewModelStore()
+        val provider = ViewModelProvider(
+            store,
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    ReviewViewModel(repository) as T
+            },
+        )
+        val vm = provider[ReviewViewModel::class.java]
+        vm.loadDocument(document.id)
+        testScheduler.advanceUntilIdle()
+
+        vm.unlockPdf("top-secret")
+        testScheduler.advanceUntilIdle()
+        assertEquals("top-secret", vm.unlockedPassword.value)
+
+        store.clear()
+        assertNull(vm.unlockedPassword.value)
+    }
+
+    @Test
+    fun loadDocumentCancelsInFlightLoadWhenSwitchingDocuments() = runTest {
+        val docA = document.copy(id = "doc-a", fileName = "a.pdf")
+        val docB = document.copy(id = "doc-b", fileName = "b.pdf")
+        val gateA = CompletableDeferred<DocumentEntity?>()
+        repository.documentsById = mapOf("doc-a" to docA, "doc-b" to docB)
+        repository.slowDocumentGates["doc-a"] = gateA
+
+        val vm = ReviewViewModel(repository)
+        vm.loadDocument("doc-a")
+        // Switch immediately before doc-a finishes loading
+        vm.loadDocument("doc-b")
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(ReviewUiState.Loaded(docB), vm.uiState.value)
+
+        gateA.complete(docA)
+        testScheduler.advanceUntilIdle()
+        assertEquals(ReviewUiState.Loaded(docB), vm.uiState.value)
+    }
+
+    @Test
+    fun doubleTapSaveConfirmedExecutesSaveOnce() = runTest {
+        val draft1 = DraftTransactionEntity(
+            id = "d1",
+            documentId = document.id,
+            assetName = "Reliance",
+            transactionType = "BUY",
+            quantity = "1",
+            price = "100",
+            netAmount = "100",
+            confidence = 95,
+        )
+        repository.insertDraftTransactionsIfEmpty(document.id, listOf(draft1))
+        val gate = CompletableDeferred<Unit>()
+        repository.saveGate = gate
+
+        val vm = ReviewViewModel(repository)
+        vm.loadDocument(document.id)
+        testScheduler.advanceUntilIdle()
+
+        vm.saveConfirmed()
+        vm.saveConfirmed()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, repository.saveConfirmedCallCount)
+        assertEquals(ReviewActionState.Saving, vm.actionState.value)
+
+        gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        assertTrue(vm.actionState.value is ReviewActionState.Saved)
+    }
+
+    @Test
+    fun ensureDocumentLoadedPreservesUnlockedPasswordAcrossRotationReentry() = runTest {
+        viewModel.unlockPdf("pass123")
+        testScheduler.advanceUntilIdle()
+        assertEquals("pass123", viewModel.unlockedPassword.value)
+
+        viewModel.ensureDocumentLoaded(document.id)
+        testScheduler.advanceUntilIdle()
+        assertEquals("pass123", viewModel.unlockedPassword.value)
     }
 }

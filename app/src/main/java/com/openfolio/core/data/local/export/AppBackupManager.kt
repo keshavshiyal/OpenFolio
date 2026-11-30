@@ -973,14 +973,11 @@ class AppBackupManagerImpl @Inject constructor(
 
         private val PREFERRED_INSERT_ORDER = listOf(
             "account",
-            "app_metadata",
             "asset",
             "column_mappings",
             "documents",
             "draft_transactions",
             "lot",
-            "valuation",
-            "corporate_action",
             "txn",
         )
         private val PREFERRED_DELETE_ORDER = PREFERRED_INSERT_ORDER.asReversed()

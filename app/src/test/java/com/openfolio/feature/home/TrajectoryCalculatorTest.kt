@@ -46,9 +46,9 @@ class TrajectoryCalculatorTest {
     fun updatesVisuallyWhenDifferentFilterSelected() {
         // User has transactions over the last 6 months
         val deltas = listOf(
-            DailyNetWorthDelta(baseDate - 150, 50000.0), // ~5 months ago
-            DailyNetWorthDelta(baseDate - 90, 30000.0),  // ~3 months ago
-            DailyNetWorthDelta(baseDate - 20, 20000.0),  // 20 days ago
+            DailyNetWorthDelta(baseDate - 150, BigDecimal("50000.00")), // ~5 months ago
+            DailyNetWorthDelta(baseDate - 90, BigDecimal("30000.00")),  // ~3 months ago
+            DailyNetWorthDelta(baseDate - 20, BigDecimal("20000.00")),  // 20 days ago
         )
 
         val result1M = TrajectoryCalculator.calculate("1M", deltas, BigDecimal("100000"), baseDate)
@@ -67,7 +67,7 @@ class TrajectoryCalculatorTest {
     fun handlesEdgeCaseOneMonthOfDataWithOneYearFilterSelected() {
         // User has only 1 month of data (transaction 20 days ago)
         val deltas = listOf(
-            DailyNetWorthDelta(baseDate - 20, 100000.0),
+            DailyNetWorthDelta(baseDate - 20, BigDecimal("100000.00")),
         )
 
         val result1Y = TrajectoryCalculator.calculate("1Y", deltas, BigDecimal("100000"), baseDate)
@@ -86,8 +86,8 @@ class TrajectoryCalculatorTest {
     fun calculatesNegativeChangeCorrectly() {
         // Net worth dropped due to fee/tax/loss
         val deltas = listOf(
-            DailyNetWorthDelta(baseDate - 60, 100000.0),
-            DailyNetWorthDelta(baseDate - 10, -20000.0),
+            DailyNetWorthDelta(baseDate - 60, BigDecimal("100000.00")),
+            DailyNetWorthDelta(baseDate - 10, BigDecimal("-20000.00")),
         )
 
         val result = TrajectoryCalculator.calculate("1M", deltas, BigDecimal("80000"), baseDate)
@@ -108,5 +108,18 @@ class TrajectoryCalculatorTest {
         val result1Y = TrajectoryCalculator.calculate("1Y", emptyList(), BigDecimal.ZERO, baseDate)
         assertEquals("Today", result1Y.endLabel)
         assertEquals("Nov 2025", result1Y.startLabel)
+    }
+
+    @Test
+    fun preservesExactBigDecimalPrecisionAcrossLargeAmounts() {
+        val deltas = listOf(
+            DailyNetWorthDelta(baseDate - 40, BigDecimal("9999999999999.10")),
+            DailyNetWorthDelta(baseDate - 5, BigDecimal("0.25")),
+        )
+
+        val result = TrajectoryCalculator.calculate("1M", deltas, BigDecimal("9999999999999.35"), baseDate)
+
+        assertEquals(0, BigDecimal("9999999999999.10").compareTo(result.minAmount))
+        assertEquals(0, BigDecimal("9999999999999.35").compareTo(result.maxAmount))
     }
 }

@@ -30,8 +30,8 @@ class GetDashboardDataUseCaseTest {
             status = TransactionStatus.CONFIRMED,
         )
         val dao = FakeTransactionDao(
-            assets = 150000.0,
-            liabilities = 50000.0,
+            assets = BigDecimal("150000.00"),
+            liabilities = BigDecimal("50000.00"),
             recentTransactions = listOf(sampleTxn),
         )
         val useCase = GetDashboardDataUseCase(dao)
@@ -43,13 +43,14 @@ class GetDashboardDataUseCaseTest {
         assertEquals(0, BigDecimal("100000.0").compareTo(result.netWorth))
         assertEquals(1, result.recentTransactions.size)
         assertEquals("Reliance", result.recentTransactions.first().assetId)
+        assertEquals("Reliance", result.recentActivityItems.first().assetDisplayName)
     }
 
     @Test
     fun handlesNullAssetsSafely() = runTest {
         val dao = FakeTransactionDao(
             assets = null,
-            liabilities = 0.0,
+            liabilities = BigDecimal.ZERO,
             recentTransactions = emptyList(),
         )
         val useCase = GetDashboardDataUseCase(dao)
@@ -80,8 +81,8 @@ class GetDashboardDataUseCaseTest {
             status = TransactionStatus.CONFIRMED,
         )
         val dao = FakeTransactionDao(
-            assets = 50000.0,
-            liabilities = 0.0,
+            assets = BigDecimal("50000.00"),
+            liabilities = BigDecimal.ZERO,
             recentTransactions = listOf(sampleTxn),
             allTransactions = listOf(sampleTxn),
         )
@@ -92,6 +93,8 @@ class GetDashboardDataUseCaseTest {
                     assetClass = com.openfolio.core.data.local.entity.AssetClass.STOCK,
                     displayName = "HDFC Bank Ltd",
                     currency = "INR",
+                    totalQuantity = BigDecimal("10"),
+                    totalInvested = BigDecimal("50000.00"),
                 ),
             ),
         )
@@ -99,7 +102,8 @@ class GetDashboardDataUseCaseTest {
 
         val result = useCase().first()
 
-        assertEquals("HDFC Bank Ltd", result.recentTransactions.first().assetId)
+        assertEquals("hdfc_bank_ltd", result.recentTransactions.first().assetId)
+        assertEquals("HDFC Bank Ltd", result.recentActivityItems.first().assetDisplayName)
         assertEquals(1, result.allocations.size)
         assertEquals("Equity", result.allocations.first().label)
         assertEquals(100, result.allocations.first().percentage)
@@ -120,22 +124,23 @@ class GetDashboardDataUseCaseTest {
             status = TransactionStatus.CONFIRMED,
         )
         val dao = FakeTransactionDao(
-            assets = 35000.0,
-            liabilities = 0.0,
+            assets = BigDecimal("35000.00"),
+            liabilities = BigDecimal.ZERO,
             recentTransactions = listOf(sampleTxn),
         )
         val useCase = GetDashboardDataUseCase(dao)
 
         val result = useCase().first()
 
-        assertEquals("Tata Consultancy Services", result.recentTransactions.first().assetId)
+        assertEquals("tata_consultancy_services", result.recentTransactions.first().assetId)
+        assertEquals("Tata Consultancy Services", result.recentActivityItems.first().assetDisplayName)
     }
 
     @Test
     fun returnsTotalTransactionCountFromTransactionDaoFlow() = runTest {
         val dao = FakeTransactionDao(
-            assets = 1000.0,
-            liabilities = 0.0,
+            assets = BigDecimal("1000.00"),
+            liabilities = BigDecimal.ZERO,
             recentTransactions = emptyList(),
             totalCount = 42,
         )
@@ -146,8 +151,8 @@ class GetDashboardDataUseCaseTest {
     }
 
     private class FakeTransactionDao(
-        private val assets: Double?,
-        private val liabilities: Double?,
+        private val assets: BigDecimal?,
+        private val liabilities: BigDecimal?,
         private val recentTransactions: List<TransactionEntity>,
         private val allTransactions: List<TransactionEntity> = emptyList(),
         private val totalCount: Int = allTransactions.size,
@@ -173,34 +178,33 @@ class GetDashboardDataUseCaseTest {
         override suspend fun getByAssetIdOnce(assetId: String): List<TransactionEntity> = emptyList()
         override fun getByAssetId(assetId: String): Flow<List<TransactionEntity>> = flowOf(emptyList())
         override fun getByAccountId(accountId: String): Flow<List<TransactionEntity>> = flowOf(emptyList())
-        override fun getTotalAssetsFlow(): Flow<Double?> = flowOf(assets)
-        override fun getTotalLiabilitiesFlow(): Flow<Double?> = flowOf(liabilities)
+        override fun getTotalAssetAmountsFlow(): Flow<List<BigDecimal>> =
+            flowOf(listOfNotNull(assets))
+        override fun getTotalLiabilityAmountsFlow(): Flow<List<BigDecimal>> =
+            flowOf(listOfNotNull(liabilities))
         override fun getTotalTransactionCount(): Flow<Int> = flowOf(totalCount)
         override fun getRecentTransactions(limit: Int): Flow<List<TransactionEntity>> = flowOf(recentTransactions)
-        override fun getAssetClassAllocations(): Flow<List<com.openfolio.core.data.local.dao.AssetClassAllocationRow>> {
+        override fun getAllocationEntriesFlow(): Flow<List<com.openfolio.core.data.local.dao.AllocationEntryRow>> {
             val list = allTransactions
                 .filter { it.type.name in setOf("BUY", "DIVIDEND", "INTEREST") }
-                .groupBy { com.openfolio.core.data.local.entity.AssetClass.STOCK }
-                .map { (cls, txns) ->
-                    com.openfolio.core.data.local.dao.AssetClassAllocationRow(cls, txns.sumOf { it.grossAmount.toDouble() })
+                .map { txn ->
+                    com.openfolio.core.data.local.dao.AllocationEntryRow(
+                        assetClass = com.openfolio.core.data.local.entity.AssetClass.STOCK,
+                        grossAmount = txn.grossAmount,
+                    )
                 }
             return flowOf(list)
         }
-        override fun getDailyNetWorthDeltas(): Flow<List<com.openfolio.core.data.local.dao.DailyNetWorthDelta>> {
-            val list = allTransactions
-                .groupBy { it.tradeDate.toEpochDay() }
-                .map { (date, txns) ->
-                    val delta = txns.sumOf { txn ->
-                        if (txn.type.name in setOf("BUY", "TRANSFER_IN", "INTEREST", "DIVIDEND")) {
-                            txn.grossAmount.toDouble()
-                        } else {
-                            -txn.grossAmount.toDouble()
-                        }
-                    }
-                    com.openfolio.core.data.local.dao.DailyNetWorthDelta(date, delta)
-                }
-                .sortedBy { it.tradeDate }
-            return flowOf(list)
+        override fun getDailyDeltaEntriesFlow(): Flow<List<com.openfolio.core.data.local.dao.DailyDeltaEntryRow>> {
+            return flowOf(
+                allTransactions.map { txn ->
+                    com.openfolio.core.data.local.dao.DailyDeltaEntryRow(
+                        tradeDate = txn.tradeDate.toEpochDay(),
+                        type = txn.type,
+                        grossAmount = txn.grossAmount,
+                    )
+                }.sortedBy { it.tradeDate },
+            )
         }
     }
 
@@ -219,8 +223,8 @@ class GetDashboardDataUseCaseTest {
             status = TransactionStatus.CONFIRMED,
         )
         val dao = FakeTransactionDao(
-            assets = 0.0,
-            liabilities = 0.0,
+            assets = BigDecimal.ZERO,
+            liabilities = BigDecimal.ZERO,
             recentTransactions = listOf(sampleTxn),
         )
         val assetDao = FakeAssetDao(
@@ -268,11 +272,56 @@ class GetDashboardDataUseCaseTest {
             timestamp: Long,
         ) = Unit
         override suspend fun updateDisplayName(id: String, displayName: String, updatedAt: Long) = Unit
-        override fun getTotalPortfolioValueFlow(): Flow<BigDecimal?> = flowOf(
-            portfolioValue ?: assets.filter { it.status == com.openfolio.core.data.local.entity.AssetStatus.ACTIVE }
-                .map { it.totalInvested }
-                .fold(BigDecimal.ZERO) { acc, v -> acc + v }
-                .takeIf { it > BigDecimal.ZERO || assets.isNotEmpty() },
+        override fun getActiveInvestedAmountsFlow(): Flow<List<BigDecimal>> = flowOf(
+            portfolioValue?.let { listOf(it) } ?: assets
+                .filter { it.status == com.openfolio.core.data.local.entity.AssetStatus.ACTIVE }
+                .map { it.totalInvested },
         )
+    }
+
+    @Test
+    fun usesCurrentPriceRealizedPnlAndExactBigDecimalPrecision() = runTest {
+        val largeTxn = TransactionEntity(
+            id = "txn-large",
+            accountId = "acc-1",
+            assetId = "reliance",
+            type = TransactionType.BUY,
+            tradeDate = LocalDate.now(),
+            grossAmount = BigDecimal("1000000000000.01"),
+            netAmount = BigDecimal("1000000000000.01"),
+            currency = "INR",
+            fingerprint = "fp-large",
+            status = TransactionStatus.CONFIRMED,
+        )
+        val dao = FakeTransactionDao(
+            assets = null,
+            liabilities = BigDecimal("125.50"),
+            recentTransactions = listOf(largeTxn),
+            allTransactions = listOf(largeTxn),
+        )
+        val assetDao = FakeAssetDao(
+            assets = listOf(
+                com.openfolio.core.data.local.entity.AssetEntity(
+                    id = "reliance",
+                    displayName = "Reliance Industries",
+                    assetClass = com.openfolio.core.data.local.entity.AssetClass.STOCK,
+                    totalQuantity = BigDecimal("10.00"),
+                    totalInvested = BigDecimal("1000000000000.01"),
+                    currentPrice = BigDecimal("100000000000.02"),
+                    realizedPnL = BigDecimal("500.25"),
+                ),
+                com.openfolio.core.data.local.entity.AssetEntity(
+                    id = "sold_stock",
+                    displayName = "Sold Co",
+                    assetClass = com.openfolio.core.data.local.entity.AssetClass.STOCK,
+                    status = com.openfolio.core.data.local.entity.AssetStatus.SOLD,
+                    realizedPnL = BigDecimal("250.00"),
+                ),
+            ),
+        )
+        val result = GetDashboardDataUseCase(dao, assetDao)().first()
+        // activeHoldingsValuation = 10 * 100000000000.02 = 1000000000000.20; + realizedPnL 750.25 = 1000000000750.45
+        assertEquals(0, BigDecimal("1000000000750.45").compareTo(result.totalAssets))
+        assertEquals(0, BigDecimal("1000000000624.95").compareTo(result.netWorth))
     }
 }

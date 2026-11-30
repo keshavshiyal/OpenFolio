@@ -3,6 +3,7 @@ package com.openfolio.feature.settings
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import androidx.lifecycle.SavedStateHandle
 import com.openfolio.core.data.local.export.AppBackupManager
 import com.openfolio.core.data.local.export.BackupDecryptionException
 import com.openfolio.core.data.local.export.BackupExportSummary
@@ -15,6 +16,8 @@ import com.openfolio.core.data.local.export.DatabaseExporter
 import com.openfolio.core.data.local.export.ExportResult
 import com.openfolio.core.data.repository.SettingsRepository
 import java.io.ByteArrayInputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -291,6 +294,90 @@ class SettingsViewModelTest {
             "Exported Current Holdings (5 rows) to CSV.",
             (events.single() as SettingsEvent.ShowSnackbar).message,
         )
+        job.cancel()
+    }
+
+    @Test
+    fun restoresPendingBackupAndCsvSelectionFromSavedStateHandle() = runTest {
+        val handle = SavedStateHandle()
+        val firstVm = SettingsViewModel(
+            settingsRepository = repository,
+            databaseExporter = databaseExporter,
+            context = context,
+            ioDispatcher = testDispatcher,
+            savedStateHandle = handle,
+        )
+        firstVm.setPendingBackupShare(true)
+        firstVm.setPendingCsvReportType(CsvReportType.TRANSACTIONS)
+
+        val recreatedVm = SettingsViewModel(
+            settingsRepository = repository,
+            databaseExporter = databaseExporter,
+            context = context,
+            ioDispatcher = testDispatcher,
+            savedStateHandle = handle,
+        )
+        assertTrue(recreatedVm.pendingBackupShare.value)
+        assertEquals(CsvReportType.TRANSACTIONS, recreatedVm.pendingCsvReportType.value)
+    }
+
+    @Test
+    fun doubleTapExportBackupExecutesOnlyOnce() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var calls = 0
+        val backupManager = mock<AppBackupManager>()
+        val targetUri = mock<Uri>()
+        whenever(contentResolver.openOutputStream(targetUri)).thenReturn(ByteArrayOutputStream())
+        whenever(backupManager.exportEncryptedBackup(any(), any(), any())).thenAnswer {
+            calls++
+            kotlinx.coroutines.runBlocking { gate.await() }
+            BackupExportSummary("backup.ofbackup", 5, 10L, 1, 1, "now")
+        }
+
+        val viewModel = SettingsViewModel(
+            settingsRepository = repository,
+            databaseExporter = databaseExporter,
+            context = context,
+            ioDispatcher = testDispatcher,
+            appBackupManager = backupManager,
+        )
+        advanceUntilIdle()
+
+        viewModel.exportEncryptedBackupToUri(targetUri, "pass", includeApiKey = false)
+        assertTrue(viewModel.uiState.value.isExportingBackup)
+        // Second call while busy is ignored synchronously
+        viewModel.exportEncryptedBackupToUri(targetUri, "pass", includeApiKey = false)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(1, calls)
+        assertFalse(viewModel.uiState.value.isExportingBackup)
+    }
+
+    @Test
+    fun cancellationDuringExportDoesNotEmitErrorSnackbar() = runTest {
+        val targetUri = mock<Uri>()
+        whenever(contentResolver.openOutputStream(targetUri)).thenAnswer {
+            throw CancellationException("cancelled")
+        }
+
+        val viewModel = SettingsViewModel(
+            settingsRepository = repository,
+            databaseExporter = databaseExporter,
+            context = context,
+            ioDispatcher = testDispatcher,
+        )
+        advanceUntilIdle()
+
+        val events = mutableListOf<SettingsEvent>()
+        val job = launch { viewModel.events.collect { events.add(it) } }
+
+        viewModel.exportDatabaseToUri(targetUri)
+        advanceUntilIdle()
+
+        assertTrue(events.isEmpty())
+        assertFalse(viewModel.uiState.value.isExporting)
         job.cancel()
     }
 }

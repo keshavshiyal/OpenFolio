@@ -1,5 +1,6 @@
 package com.openfolio.feature.activity
 
+import androidx.lifecycle.SavedStateHandle
 import com.openfolio.core.data.local.dao.AssetDao
 import com.openfolio.core.data.local.dao.TransactionDao
 import com.openfolio.core.data.local.entity.AssetClass
@@ -9,6 +10,8 @@ import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionStatus
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.domain.repository.AssetRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -88,8 +91,8 @@ class ActivityViewModelTest {
         accountId = "acc-1",
         assetId = "nmdc",
         type = TransactionType.BUY,
-        tradeDate = LocalDate.now().minusDays(5),
-        settlementDate = LocalDate.now().minusDays(3),
+        tradeDate = LocalDate.now().withDayOfMonth(1),
+        settlementDate = LocalDate.now().withDayOfMonth(1),
         quantity = BigDecimal("10"),
         unitPrice = BigDecimal("10.00"),
         grossAmount = BigDecimal("100.00"),
@@ -97,6 +100,7 @@ class ActivityViewModelTest {
         currency = "INR",
         fingerprint = "fp-1",
         status = TransactionStatus.CONFIRMED,
+        createdAt = 1000L,
     )
 
     private val sellNmdc = TransactionEntity(
@@ -104,8 +108,8 @@ class ActivityViewModelTest {
         accountId = "acc-1",
         assetId = "nmdc",
         type = TransactionType.SELL,
-        tradeDate = LocalDate.now().minusDays(2),
-        settlementDate = LocalDate.now().minusDays(1),
+        tradeDate = LocalDate.now(),
+        settlementDate = LocalDate.now(),
         quantity = BigDecimal("5"),
         unitPrice = BigDecimal("20.00"),
         grossAmount = BigDecimal("100.00"),
@@ -113,6 +117,7 @@ class ActivityViewModelTest {
         currency = "INR",
         fingerprint = "fp-2",
         status = TransactionStatus.CONFIRMED,
+        createdAt = 2000L,
     )
 
     private val buyMf = TransactionEntity(
@@ -324,5 +329,107 @@ class ActivityViewModelTest {
         assertEquals(listOf("tx-2"), deletedTransactionIds)
         assertNull(viewModel.uiState.value.transactionToDelete)
         assertNotNull(viewModel.uiState.value.userMessage)
+    }
+
+    @Test
+    fun restoresFiltersAndQueryFromSavedStateHandle() = runTest {
+        val handle = SavedStateHandle()
+        val firstVm = ActivityViewModel(
+            transactionDao = transactionDao,
+            assetDao = assetDao,
+            assetRepository = fakeAssetRepository,
+            savedStateHandle = handle,
+        )
+        firstVm.onSearchQueryChange("NMDC")
+        firstVm.onSelectTypeFilter(TransactionType.SELL)
+        firstVm.onSelectAssetClassFilter(AssetClass.STOCK)
+        firstVm.onSelectDateRange(ActivityDateRange.THIS_MONTH)
+
+        val recreatedVm = ActivityViewModel(
+            transactionDao = transactionDao,
+            assetDao = assetDao,
+            assetRepository = fakeAssetRepository,
+            savedStateHandle = handle,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            recreatedVm.uiState.collect {}
+        }
+        advanceUntilIdle()
+
+        val state = recreatedVm.uiState.value
+        assertEquals("NMDC", state.searchQuery)
+        assertEquals(TransactionType.SELL, state.selectedTypeFilter)
+        assertEquals(AssetClass.STOCK, state.selectedAssetClassFilter)
+        assertEquals(ActivityDateRange.THIS_MONTH, state.selectedDateRange)
+        assertEquals(1, state.filteredTransactions.size)
+        assertEquals("tx-2", state.filteredTransactions.single().transaction.id)
+    }
+
+    @Test
+    fun flagsUnmatchedSellAsUnknownCostBasis() = runTest {
+        val unmatchedSell = TransactionEntity(
+            id = "tx-unmatched",
+            accountId = "acc-1",
+            assetId = "mystery_stock",
+            type = TransactionType.SELL,
+            tradeDate = LocalDate.now(),
+            quantity = BigDecimal("5"),
+            unitPrice = BigDecimal("100.00"),
+            grossAmount = BigDecimal("500.00"),
+            netAmount = BigDecimal("500.00"),
+            currency = "INR",
+            fingerprint = "fp-unmatched",
+            status = TransactionStatus.CONFIRMED,
+        )
+        transactionsFlow.value = listOf(buyNmdc, sellNmdc, unmatchedSell)
+
+        val viewModel = createViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect {}
+        }
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertTrue(state.hasUnknownCostBasisWarning)
+        assertTrue(state.transactions.first { it.transaction.id == "tx-unmatched" }.hasUnknownCostBasis)
+        assertFalse(state.transactions.first { it.transaction.id == "tx-2" }.hasUnknownCostBasis)
+    }
+
+    @Test
+    fun confirmDeleteGuardsDoubleTapAndRethrowsCancellation() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var deleteCalls = 0
+        val slowRepo = object : AssetRepository by fakeAssetRepository {
+            override suspend fun deleteTransaction(transactionId: String) {
+                deleteCalls++
+                gate.await()
+            }
+        }
+        val viewModel = ActivityViewModel(transactionDao, assetDao, slowRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect {}
+        }
+        advanceUntilIdle()
+
+        viewModel.onDeleteTransactionRequested(sellNmdc)
+        viewModel.onConfirmDeleteTransaction()
+        viewModel.onConfirmDeleteTransaction()
+        testScheduler.runCurrent()
+        assertEquals(1, deleteCalls)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.isDeleting)
+
+        val cancellingRepo = object : AssetRepository by fakeAssetRepository {
+            override suspend fun deleteTransaction(transactionId: String) {
+                throw CancellationException("cancelled")
+            }
+        }
+        val cancelVm = ActivityViewModel(transactionDao, assetDao, cancellingRepo)
+        cancelVm.onDeleteTransactionRequested(sellNmdc)
+        cancelVm.onConfirmDeleteTransaction()
+        advanceUntilIdle()
+        assertNull(cancelVm.userMessage.value)
     }
 }

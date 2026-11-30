@@ -2,7 +2,9 @@ package com.openfolio.feature.home
 
 import android.content.Context
 import android.net.Uri
+import androidx.lifecycle.SavedStateHandle
 import com.openfolio.core.data.local.dao.TransactionDao
+import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.ColumnMappingEntity
 import com.openfolio.core.data.local.entity.DocumentEntity
 import com.openfolio.core.data.local.entity.DraftTransactionEntity
@@ -19,6 +21,7 @@ import com.openfolio.core.domain.usecase.GetDashboardDataUseCase
 import com.openfolio.core.ui.components.ManualTransactionInput
 import java.math.BigDecimal
 import java.time.LocalDate
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -110,8 +113,8 @@ class HomeViewModelTest {
             tradeDate = LocalDate.now().minusDays(20), // tradeDate is older, but createdAt is newer!
         )
         val dao = FakeTransactionDao(
-            assets = 10000.0,
-            liabilities = 0.0,
+            assets = BigDecimal("10000.0"),
+            liabilities = BigDecimal.ZERO,
             recentTransactions = listOf(newerTxn, olderTxn), // ordered by createdAt DESC
         )
         val useCase = GetDashboardDataUseCase(dao)
@@ -157,8 +160,8 @@ class HomeViewModelTest {
             ),
         )
         val dao = FakeTransactionDao(
-            assets = 20000.0,
-            liabilities = 0.0,
+            assets = BigDecimal("20000.0"),
+            liabilities = BigDecimal.ZERO,
             recentTransactions = listOf(stockTxn, mfTxn),
             allTransactions = listOf(stockTxn, mfTxn),
         )
@@ -183,7 +186,7 @@ class HomeViewModelTest {
     fun emitsEmptyStateWhenAssetsZeroAndNoTransactions() {
         val emptyViewModel = createViewModel(
             assets = null,
-            liabilities = 0.0,
+            liabilities = BigDecimal.ZERO,
             recentTransactions = emptyList(),
         )
 
@@ -206,7 +209,7 @@ class HomeViewModelTest {
     fun emitsSuccessStateWhenOnlyTransactionsPresent() {
         val successViewModel = createViewModel(
             assets = null,
-            liabilities = 0.0,
+            liabilities = BigDecimal.ZERO,
             recentTransactions = listOf(sampleTxn),
         )
 
@@ -260,7 +263,7 @@ class HomeViewModelTest {
         val vm = HomeViewModel(
             context = mock(),
             documentRepository = FakeDocumentRepository(),
-            getDashboardDataUseCase = GetDashboardDataUseCase(FakeTransactionDao(1000.0, 0.0, emptyList())),
+            getDashboardDataUseCase = GetDashboardDataUseCase(FakeTransactionDao(BigDecimal("1000.0"), BigDecimal.ZERO, emptyList())),
             assetRepository = assetRepo,
         )
 
@@ -284,8 +287,8 @@ class HomeViewModelTest {
 
     private fun createViewModel(
         documentRepository: DocumentRepository = FakeDocumentRepository(),
-        assets: Double? = 3120000.0,
-        liabilities: Double = 661700.0,
+        assets: BigDecimal? = BigDecimal("3120000.0"),
+        liabilities: BigDecimal = BigDecimal("661700.0"),
         recentTransactions: List<TransactionEntity> = listOf(sampleTxn),
     ): HomeViewModel {
         val dao = FakeTransactionDao(assets, liabilities, recentTransactions)
@@ -298,8 +301,8 @@ class HomeViewModelTest {
     }
 
     private class FakeTransactionDao(
-        private val assets: Double?,
-        private val liabilities: Double?,
+        private val assets: BigDecimal?,
+        private val liabilities: BigDecimal?,
         private val recentTransactions: List<TransactionEntity>,
         private val allTransactions: List<TransactionEntity> = emptyList(),
     ) : TransactionDao {
@@ -324,39 +327,34 @@ class HomeViewModelTest {
         override suspend fun getByAssetIdOnce(assetId: String): List<TransactionEntity> = emptyList()
         override fun getByAssetId(assetId: String): Flow<List<TransactionEntity>> = flowOf(emptyList())
         override fun getByAccountId(accountId: String): Flow<List<TransactionEntity>> = flowOf(emptyList())
-        override fun getTotalAssetsFlow(): Flow<Double?> = flowOf(assets)
-        override fun getTotalLiabilitiesFlow(): Flow<Double?> = flowOf(liabilities)
+        override fun getTotalAssetAmountsFlow(): Flow<List<BigDecimal>> =
+            flowOf(listOfNotNull(assets))
+        override fun getTotalLiabilityAmountsFlow(): Flow<List<BigDecimal>> =
+            flowOf(listOfNotNull(liabilities))
         override fun getTotalTransactionCount(): Flow<Int> = flowOf(allTransactions.size)
         override fun getRecentTransactions(limit: Int): Flow<List<TransactionEntity>> = flowOf(recentTransactions)
-        override fun getAssetClassAllocations(): Flow<List<com.openfolio.core.data.local.dao.AssetClassAllocationRow>> {
+        override fun getAllocationEntriesFlow(): Flow<List<com.openfolio.core.data.local.dao.AllocationEntryRow>> {
             val list = allTransactions
                 .filter { it.type.name in setOf("BUY", "DIVIDEND", "INTEREST") }
-                .groupBy {
-                    when (it.assetId) {
+                .map { txn ->
+                    val cls = when (txn.assetId) {
                         "NIFTY_50_INDEX" -> com.openfolio.core.data.local.entity.AssetClass.MUTUAL_FUND
                         else -> com.openfolio.core.data.local.entity.AssetClass.STOCK
                     }
-                }
-                .map { (cls, txns) ->
-                    com.openfolio.core.data.local.dao.AssetClassAllocationRow(cls, txns.sumOf { it.grossAmount.toDouble() })
+                    com.openfolio.core.data.local.dao.AllocationEntryRow(cls, txn.grossAmount)
                 }
             return flowOf(list)
         }
-        override fun getDailyNetWorthDeltas(): Flow<List<com.openfolio.core.data.local.dao.DailyNetWorthDelta>> {
-            val list = allTransactions
-                .groupBy { it.tradeDate.toEpochDay() }
-                .map { (date, txns) ->
-                    val delta = txns.sumOf { txn ->
-                        if (txn.type.name in setOf("BUY", "TRANSFER_IN", "INTEREST", "DIVIDEND")) {
-                            txn.grossAmount.toDouble()
-                        } else {
-                            -txn.grossAmount.toDouble()
-                        }
-                    }
-                    com.openfolio.core.data.local.dao.DailyNetWorthDelta(date, delta)
-                }
-                .sortedBy { it.tradeDate }
-            return flowOf(list)
+        override fun getDailyDeltaEntriesFlow(): Flow<List<com.openfolio.core.data.local.dao.DailyDeltaEntryRow>> {
+            return flowOf(
+                allTransactions.map { txn ->
+                    com.openfolio.core.data.local.dao.DailyDeltaEntryRow(
+                        tradeDate = txn.tradeDate.toEpochDay(),
+                        type = txn.type,
+                        grossAmount = txn.grossAmount,
+                    )
+                }.sortedBy { it.tradeDate },
+            )
         }
     }
 
@@ -385,11 +383,9 @@ class HomeViewModelTest {
             timestamp: Long,
         ) = Unit
         override suspend fun updateDisplayName(id: String, displayName: String, updatedAt: Long) = Unit
-        override fun getTotalPortfolioValueFlow(): Flow<BigDecimal?> = flowOf(
+        override fun getActiveInvestedAmountsFlow(): Flow<List<BigDecimal>> = flowOf(
             assets.filter { it.status == com.openfolio.core.data.local.entity.AssetStatus.ACTIVE }
-                .map { it.totalInvested }
-                .fold(BigDecimal.ZERO) { acc, v -> acc + v }
-                .takeIf { it > BigDecimal.ZERO || assets.isNotEmpty() },
+                .map { it.totalInvested },
         )
     }
 
@@ -435,8 +431,6 @@ class HomeViewModelTest {
 
         override suspend fun processDocumentWithAi(documentId: String) = Unit
 
-        override suspend fun processDocumentWithMockAi(documentId: String) = Unit
-
         override suspend fun getStructuredFileHeaders(
             documentId: String,
             headerRowNumber: Int,
@@ -452,11 +446,65 @@ class HomeViewModelTest {
             context: Context,
         ): DocumentEntity = ingest()
 
-        override suspend fun attachExtractedCsv(documentId: String, csvFile: java.io.File) = Unit
-
         override suspend fun unlockAndProcessPdf(
             documentId: String,
             password: String,
         ): Result<Unit> = Result.success(Unit)
+    }
+
+    @Test
+    fun restoresSelectedPeriodAndPendingAssetClassFromSavedStateHandle() {
+        val handle = SavedStateHandle()
+        val firstVm = HomeViewModel(
+            context = mock(),
+            documentRepository = FakeDocumentRepository(),
+            getDashboardDataUseCase = GetDashboardDataUseCase(FakeTransactionDao(BigDecimal("1000.0"), BigDecimal.ZERO, emptyList())),
+            savedStateHandle = handle,
+        )
+        firstVm.selectPeriod("6M")
+        firstVm.setPendingAssetClass(AssetClass.MUTUAL_FUND)
+
+        val recreatedVm = HomeViewModel(
+            context = mock(),
+            documentRepository = FakeDocumentRepository(),
+            getDashboardDataUseCase = GetDashboardDataUseCase(FakeTransactionDao(BigDecimal("1000.0"), BigDecimal.ZERO, emptyList())),
+            savedStateHandle = handle,
+        )
+        val success = recreatedVm.uiState.value as HomeUiState.Success
+        assertEquals("6M", success.selectedPeriod)
+        assertEquals(AssetClass.MUTUAL_FUND, recreatedVm.pendingAssetClass.value)
+    }
+
+    @Test
+    fun ignoresConcurrentIngestFileWhileLoading() = runTest {
+        val gate = CompletableDeferred<DocumentEntity>()
+        var ingestCallCount = 0
+        val docRepo = FakeDocumentRepository {
+            ingestCallCount++
+            gate.await()
+        }
+        val vm = HomeViewModel(
+            context = mock(),
+            documentRepository = docRepo,
+            getDashboardDataUseCase = GetDashboardDataUseCase(FakeTransactionDao(BigDecimal("1000.0"), BigDecimal.ZERO, emptyList())),
+        )
+
+        vm.ingestFile(mock(), AssetClass.STOCK)
+        assertEquals(IngestionState.Loading, vm.ingestionState.value)
+
+        // Second rapid call while Loading must be dropped synchronously
+        vm.ingestFile(mock(), AssetClass.STOCK)
+        assertEquals(1, ingestCallCount)
+
+        gate.complete(
+            DocumentEntity(
+                fileName = "stmt.pdf",
+                localPath = "/docs/stmt.pdf",
+                fileHash = "h1",
+                fileSize = 10L,
+                importDate = 1L,
+            ),
+        )
+        assertEquals(IngestionState.Success("stmt.pdf"), vm.ingestionState.value)
     }
 }

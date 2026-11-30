@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,10 +100,12 @@ fun AssetsScreen(
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val viewExistingAssets by viewModel.existingAssets.collectAsStateWithLifecycle()
+    val resolvedExistingAssets = existingAssets.ifEmpty { viewExistingAssets }
     val colors = LocalOpenFolioColors.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
-    var showManualTransactionDialog by remember { mutableStateOf(false) }
+    var showManualTransactionDialog by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -175,38 +178,19 @@ fun AssetsScreen(
 
         if (showManualTransactionDialog) {
             ManualEntryBottomSheet(
-                existingAssets = existingAssets,
+                existingAssets = resolvedExistingAssets,
                 onDismiss = { showManualTransactionDialog = false },
                 onSave = { input ->
-                    if (onSaveManualTransactionResult != null) {
-                        val result = onSaveManualTransactionResult(input)
-                        if (result.isSuccess) {
-                            coroutineScope.launch {
-                                snackbarHostState.showSnackbar(
-                                    "Manual entry saved. Open Inbox anytime to Undo.",
-                                )
-                            }
+                    val saveFn = onSaveManualTransactionResult ?: viewModel::recordManualTransactionResult
+                    val result = saveFn(input)
+                    if (result.isSuccess) {
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar(
+                                "Manual entry saved. Open Inbox anytime to Undo.",
+                            )
                         }
-                        result
-                    } else if (onSaveManualTransaction != null) {
-                        onSaveManualTransaction(
-                            input.assetName,
-                            input.assetClass,
-                            input.type,
-                            input.tradeDate,
-                            input.quantity,
-                            input.unitPrice,
-                            input.netAmount,
-                            input.fees,
-                            input.taxes,
-                            input.notes,
-                            input.broker,
-                            input.tickerOrIsin,
-                        )
-                        Result.success(Unit)
-                    } else {
-                        Result.failure(IllegalStateException("Manual entry saving is not configured."))
                     }
+                    result
                 },
             )
         }
@@ -223,7 +207,7 @@ private fun AssetsContent(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalOpenFolioColors.current
-    var sortMenuExpanded by remember { mutableStateOf(false) }
+    var sortMenuExpanded by rememberSaveable { mutableStateOf(false) }
 
     BoxWithConstraints(modifier = modifier) {
         val isWide = maxWidth >= 600.dp
