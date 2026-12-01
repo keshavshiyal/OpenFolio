@@ -6,18 +6,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import java.util.UUID
 
-enum class DocumentStatus {
-    PENDING_OCR,
-    OCR_COMPLETE,
-    OCR_FAILED,
-    READY_FOR_MAPPING,
-    AI_PAUSED,
-    AI_COMPLETE,
-    COMPLETED,
-    PENDING,
-    PROCESSING,
-    FAILED,
-}
+typealias DocumentStatus = ExtractionStatus
 
 @Entity(tableName = "documents", indices = [Index(value = ["fileHash"])])
 data class DocumentEntity(

@@ -51,7 +51,7 @@ val DarkOpenFolioColors = OpenFolioColors(
     muted = Color(0xFF8B9094),
     border = Color(0xFF2A3033),
     chartPalette = listOf(
-        Color(0xFF0F6E5C),
+        Color(0xFF2A9C86),
         Color(0xFF4C5AA8),
         Color(0xFFB8842A),
         Color(0xFF8B4A6F),

@@ -10,6 +10,7 @@ import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.DocumentEntity
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.data.repository.SettingsRepository
+import com.openfolio.core.di.DefaultDispatcher
 import com.openfolio.core.domain.model.DashboardData
 import com.openfolio.core.domain.repository.AssetRepository
 import com.openfolio.core.domain.repository.DocumentRepository
@@ -25,13 +26,15 @@ import java.math.BigDecimal
 import java.time.LocalDate
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -46,6 +49,7 @@ class HomeViewModel @Inject constructor(
     private val documentIngestionUseCase: DocumentIngestionUseCase? = null,
     private val manualTransactionUseCase: ManualTransactionUseCase? = null,
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
     private val _localShowValues = MutableStateFlow(true)
     private val _selectedPeriod: StateFlow<String> = savedStateHandle.getStateFlow(
@@ -64,8 +68,12 @@ class HomeViewModel @Inject constructor(
     private val _ingestionState = MutableStateFlow<IngestionState>(IngestionState.Idle)
     val ingestionState: StateFlow<IngestionState> = _ingestionState.asStateFlow()
 
-    private val _documents = MutableStateFlow<List<DocumentEntity>>(emptyList())
-    val documents: StateFlow<List<DocumentEntity>> = _documents.asStateFlow()
+    val documents: StateFlow<List<DocumentEntity>> = documentRepository.getAllDocuments()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList(),
+        )
 
     val existingAssets: StateFlow<List<AssetEntity>> =
         (assetRepository?.getAllAssets() ?: flowOf(emptyList()))
@@ -81,19 +89,12 @@ class HomeViewModel @Inject constructor(
         _selectedPeriod,
     ) { data, showValues, period ->
         mapToUiState(data, showValues, period)
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.Eagerly,
-        initialValue = HomeUiState.Loading,
-    )
-
-    init {
-        viewModelScope.launch {
-            documentRepository.getAllDocuments().collect { documents ->
-                _documents.value = documents
-            }
-        }
-    }
+    }.flowOn(defaultDispatcher)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = HomeUiState.Loading,
+        )
 
     fun toggleValuesVisibility() {
         if (settingsRepository != null) {

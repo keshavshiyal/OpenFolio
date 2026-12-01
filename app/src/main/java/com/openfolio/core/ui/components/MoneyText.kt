@@ -46,7 +46,7 @@ fun formatIndianRupees(
     val fractionPart = if (parts.size > 1) parts[1] else "00"
     val groupedInteger = groupIndianDigits(integerPart)
     val sign = if (amount.signum() < 0) "-" else ""
-    return "₹ $sign$groupedInteger.$fractionPart"
+    return "${sign}₹ $groupedInteger.$fractionPart"
 }
 
 private fun groupIndianDigits(digits: String): String {

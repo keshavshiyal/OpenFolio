@@ -70,6 +70,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,6 +81,7 @@ import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.ui.components.MoneyText
 import com.openfolio.core.ui.components.MoneyTextStyle
+import com.openfolio.core.ui.components.formatIndianRupees
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.activity.ActivityDateRange
 import com.openfolio.feature.activity.ActivityTransactionItem
@@ -373,18 +375,13 @@ private fun ActivitySummaryCard(
                         modifier = Modifier.align(Alignment.CenterVertically),
                     )
 
-                    val isPositive = totalRealizedGain >= BigDecimal.ZERO
-                    val glyphColor = if (isPositive) colors.gainGlyph else colors.lossGlyph
-                    val sign = if (isPositive) "+" else ""
-
                     if (showValues) {
-                        Text(
-                            text = "$sign₹${totalRealizedGain.toPlainString()}",
+                        ActivityPnLText(
+                            amount = totalRealizedGain,
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontFeatureSettings = "tnum",
                             ),
-                            color = glyphColor,
                             modifier = Modifier.align(Alignment.CenterVertically),
                         )
                     } else {
@@ -642,22 +639,32 @@ private fun ActivityTransactionRow(
 
                 if (item.realizedPnL != null) {
                     val isPositive = item.realizedPnL >= BigDecimal.ZERO
-                    val glyphColor = if (isPositive) colors.gainGlyph else colors.lossGlyph
-                    val sign = if (isPositive) "+" else ""
+                    val badgeTint = if (isPositive) colors.gainGlyph else colors.lossGlyph
 
                     Surface(
                         shape = RoundedCornerShape(4.dp),
-                        color = glyphColor.copy(alpha = 0.12f),
+                        color = badgeTint.copy(alpha = 0.10f),
                     ) {
-                        Text(
-                            text = if (showValues) "$sign₹${item.realizedPnL.toPlainString()}" else "••••",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = glyphColor,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                        )
+                        if (showValues) {
+                            ActivityPnLText(
+                                amount = item.realizedPnL,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            )
+                        } else {
+                            Text(
+                                text = "••••",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = colors.muted,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -756,10 +763,6 @@ private fun TransactionDetailsSheet(
                     )
 
                     if (item.realizedPnL != null) {
-                        val isPositive = item.realizedPnL >= BigDecimal.ZERO
-                        val sign = if (isPositive) "+" else ""
-                        val glyphColor = if (isPositive) colors.gainGlyph else colors.lossGlyph
-
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -770,23 +773,33 @@ private fun TransactionDetailsSheet(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.muted,
                             )
-                            Text(
-                                text = if (showValues) "$sign₹${item.realizedPnL.toPlainString()}" else "••••••",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                                color = glyphColor,
-                            )
+                            if (showValues) {
+                                ActivityPnLText(
+                                    amount = item.realizedPnL,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                )
+                            } else {
+                                Text(
+                                    text = "••••••",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = colors.muted,
+                                )
+                            }
                         }
                     }
 
                     if (tx.fees != null && tx.fees > BigDecimal.ZERO) {
-                        DetailRow(label = "Fees", value = "₹${tx.fees.toPlainString()}")
+                        DetailRow(label = "Fees", value = formatIndianRupees(tx.fees))
                     }
 
                     if (tx.taxes != null && tx.taxes > BigDecimal.ZERO) {
-                        DetailRow(label = "Taxes", value = "₹${tx.taxes.toPlainString()}")
+                        DetailRow(label = "Taxes", value = formatIndianRupees(tx.taxes))
                     }
 
                     if (!tx.broker.isNullOrBlank()) {
@@ -970,6 +983,34 @@ private fun NoMatchesView(
         ) {
             Text("Clear Filters")
         }
+    }
+}
+
+@Composable
+private fun ActivityPnLText(
+    amount: BigDecimal,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalOpenFolioColors.current
+    val isPositive = amount >= BigDecimal.ZERO
+    val glyph = if (isPositive) "▲" else "▼"
+    val glyphColor = if (isPositive) colors.gainGlyph else colors.lossGlyph
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            text = glyph,
+            style = style,
+            color = glyphColor,
+        )
+        Text(
+            text = formatIndianRupees(amount),
+            style = style,
+            color = colors.content,
+        )
     }
 }
 

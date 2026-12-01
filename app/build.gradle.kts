@@ -77,17 +77,36 @@ android {
                 "proguard-rules.pro"
             )
             
-            // Only attach the release signing config if the keystore exists
+            // Only attach the release signing config if the keystore exists; fail loudly for release packaging tasks if missing
             val releaseSigning = signingConfigs.getByName("release")
-            if (releaseSigning.storeFile != null) {
+            val isReleasePackagingTask = gradle.startParameter.taskNames.any { task ->
+                task.contains("assembleRelease", ignoreCase = true) ||
+                    task.contains("bundleRelease", ignoreCase = true) ||
+                    task.contains("publish", ignoreCase = true)
+            }
+            if (releaseSigning.storeFile?.exists() == true) {
+                if (isReleasePackagingTask && (
+                        releaseSigning.storePassword.isNullOrBlank() ||
+                            releaseSigning.keyAlias.isNullOrBlank() ||
+                            releaseSigning.keyPassword.isNullOrBlank()
+                        )
+                ) {
+                    throw org.gradle.api.GradleException(
+                        "Release signing credentials are incomplete for release packaging.",
+                    )
+                }
                 signingConfig = releaseSigning
+            } else if (isReleasePackagingTask) {
+                throw org.gradle.api.GradleException(
+                    "Release signing keystore not found for release packaging.",
+                )
             }
         }
     }
 
     lint {
-        abortOnError = false
-        checkReleaseBuilds = false
+        abortOnError = true
+        checkReleaseBuilds = true
     }
 
     packaging {
@@ -121,7 +140,6 @@ dependencies {
     implementation(libs.hilt.android)
     implementation(libs.pdfbox.android)
     implementation(libs.mlkit.text.recognition)
-    implementation(libs.opencsv)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.hilt.work)
     implementation(libs.androidx.hilt.navigation.compose)

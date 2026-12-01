@@ -30,7 +30,6 @@ import kotlinx.coroutines.CoroutineScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
-import org.junit.Ignore
 import org.junit.Test
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.eq
@@ -587,8 +586,7 @@ class DocumentRepositoryImplTest {
         }
     }
 
-    // @Test
-    @Ignore("Temporarily ignored to unblock build")
+    @Test
     fun saveDraftTransactionsAssignsUniqueIdsWhenDraftIdsAreIdentical() = runBlocking {
         val docId = "doc-123"
         val documentDao = mock<DocumentDao>()
@@ -596,10 +594,15 @@ class DocumentRepositoryImplTest {
         val txnDao = mock<TransactionDao>()
         val accountDao = mock<com.openfolio.core.data.local.dao.AccountDao>()
         val assetDao = mock<com.openfolio.core.data.local.dao.AssetDao>()
+        val lotDao = mock<com.openfolio.core.data.local.dao.LotDao>()
         val database = mock<OpenFolioDatabase>()
 
         whenever(database.accountDao()).thenReturn(accountDao)
         whenever(database.assetDao()).thenReturn(assetDao)
+        whenever(database.lotDao()).thenReturn(lotDao)
+        whenever(assetDao.getAllOnce()).thenReturn(emptyList())
+        whenever(txnDao.getExistingFingerprints(org.mockito.kotlin.any())).thenReturn(emptyList())
+        whenever(txnDao.getByAssetIdOnce(org.mockito.kotlin.any())).thenReturn(emptyList())
         whenever(database.transactionExecutor).thenReturn(java.util.concurrent.Executor { it.run() })
         whenever(documentDao.getDocumentById(docId)).thenReturn(
             DocumentEntity(
@@ -648,7 +651,9 @@ class DocumentRepositoryImplTest {
             settingsRepository = mock<SettingsRepository>(),
             aiProvider = mock<AiProvider>(),
             applicationScope = mock<CoroutineScope>(),
-        )
+        ).apply {
+            transactionRunner = { block -> block() }
+        }
 
         val result = repository.saveDraftTransactions(docId)
         assertEquals(2, result.savedCount)
@@ -664,8 +669,7 @@ class DocumentRepositoryImplTest {
         assertTrue(inserted[1].id != identicalId)
     }
 
-    // @Test
-    @Ignore("Requires in-memory RoomDatabase due to RoomDatabase.withTransaction coroutine dispatch")
+    @Test
     fun saveDraftTransactionsRespectsSelectedDraftIds() = runBlocking {
         val database = mock<OpenFolioDatabase>()
         val documentDao = mock<DocumentDao>()
@@ -673,10 +677,15 @@ class DocumentRepositoryImplTest {
         val txnDao = mock<TransactionDao>()
         val accountDao = mock<com.openfolio.core.data.local.dao.AccountDao>()
         val assetDao = mock<com.openfolio.core.data.local.dao.AssetDao>()
+        val lotDao = mock<com.openfolio.core.data.local.dao.LotDao>()
         val docId = "doc-selection"
 
         whenever(database.accountDao()).thenReturn(accountDao)
         whenever(database.assetDao()).thenReturn(assetDao)
+        whenever(database.lotDao()).thenReturn(lotDao)
+        whenever(assetDao.getAllOnce()).thenReturn(emptyList())
+        whenever(txnDao.getExistingFingerprints(org.mockito.kotlin.any())).thenReturn(emptyList())
+        whenever(txnDao.getByAssetIdOnce(org.mockito.kotlin.any())).thenReturn(emptyList())
         whenever(database.transactionExecutor).thenReturn(java.util.concurrent.Executor { it.run() })
         whenever(documentDao.getDocumentById(docId)).thenReturn(
             DocumentEntity(
@@ -723,7 +732,9 @@ class DocumentRepositoryImplTest {
             settingsRepository = mock<SettingsRepository>(),
             aiProvider = mock<AiProvider>(),
             applicationScope = mock<CoroutineScope>(),
-        )
+        ).apply {
+            transactionRunner = { block -> block() }
+        }
 
         val result = repository.saveDraftTransactions(docId, selectedDraftIds = setOf("draft-1"))
         assertEquals(1, result.savedCount)
@@ -913,6 +924,8 @@ class DocumentRepositoryImplTest {
             applicationScope = mock<CoroutineScope>(),
         ).apply {
             transactionRunner = { block -> block() }
+        }.apply {
+            transactionRunner = { block -> block() }
         }
 
         val result = repository.rollbackDocumentImport(manualDocId)
@@ -990,6 +1003,8 @@ class DocumentRepositoryImplTest {
             aiProvider = mock<AiProvider>(),
             applicationScope = mock<CoroutineScope>(),
         ).apply {
+            transactionRunner = { block -> block() }
+        }.apply {
             transactionRunner = { block -> block() }
         }
 

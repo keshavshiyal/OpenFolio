@@ -9,6 +9,7 @@ import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.data.repository.SettingsRepository
+import com.openfolio.core.di.DefaultDispatcher
 import com.openfolio.core.domain.calculator.FifoCostBasisCalculator
 import com.openfolio.core.domain.repository.AssetRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -18,11 +19,14 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -34,6 +38,7 @@ class ActivityViewModel @Inject constructor(
     private val assetRepository: AssetRepository,
     private val settingsRepository: SettingsRepository? = null,
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
 
     val searchQuery: StateFlow<String> = savedStateHandle.getStateFlow(KEY_SEARCH_QUERY, "")
@@ -73,8 +78,6 @@ class ActivityViewModel @Inject constructor(
 
     private val _userMessage = MutableStateFlow<String?>(null)
     val userMessage: StateFlow<String?> = _userMessage.asStateFlow()
-
-    private val monthYearFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
 
     val uiState: StateFlow<ActivityUiState> = combine(
         transactionDao.getAll(),
@@ -155,6 +158,7 @@ class ActivityViewModel @Inject constructor(
         }
 
         // Group filtered items by Month & Year in reverse chronological order
+        val monthYearFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
         val grouped = linkedMapOf<String, MutableList<ActivityTransactionItem>>()
         for (item in filtered) {
             val key = item.transaction.tradeDate.format(monthYearFormatter)
@@ -181,11 +185,12 @@ class ActivityViewModel @Inject constructor(
             isDeleting = dialogs.deleting,
             userMessage = dialogs.message,
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = ActivityUiState(isLoading = true),
-    )
+    }.flowOn(defaultDispatcher)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = ActivityUiState(isLoading = true),
+        )
 
     fun onSearchQueryChange(query: String) {
         savedStateHandle[KEY_SEARCH_QUERY] = query

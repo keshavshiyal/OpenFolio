@@ -1,7 +1,5 @@
 package com.openfolio.core.utils
 
-import com.opencsv.CSVReader
-import com.opencsv.CSVReaderBuilder
 import com.openfolio.core.data.local.LocalFileCrypto
 import java.io.File
 import java.io.FileInputStream
@@ -21,11 +19,11 @@ class CsvExtractor @Inject constructor(
     fun extract(file: File, headerRowIndex: Int = 0): StructuredTable {
         require(headerRowIndex >= 0) { "Header row index must be at least 0." }
         return InputStreamReader(openStream(file), StandardCharsets.UTF_8).use { input ->
-            CSVReader(input).use { reader ->
+            Rfc4180CsvReader(input).use { reader ->
                 var currentRowIndex = 0
                 var rawHeaders: List<String>? = null
                 while (true) {
-                    val rawRow = reader.readNext()?.toList() ?: break
+                    val rawRow = reader.readNext() ?: break
                     if (rawRow.firstOrNull()?.trimStart()?.startsWith("#") == true) {
                         continue
                     }
@@ -42,7 +40,7 @@ class CsvExtractor @Inject constructor(
                 val headers = uniqueHeaders(rawHeaders)
                 val rows = mutableListOf<List<String>>()
                 while (true) {
-                    val rawCells = reader.readNext()?.toList() ?: break
+                    val rawCells = reader.readNext() ?: break
                     if (rawCells.firstOrNull()?.trimStart()?.startsWith("#") == true) {
                         continue
                     }
@@ -59,10 +57,10 @@ class CsvExtractor @Inject constructor(
     fun readPreviewRows(file: File, limit: Int = 100): List<List<String>> {
         require(limit > 0) { "Limit must be at least 1." }
         return InputStreamReader(openStream(file), StandardCharsets.UTF_8).use { input ->
-            CSVReaderBuilder(input).build().use { reader ->
+            Rfc4180CsvReader(input).use { reader ->
                 val rows = mutableListOf<List<String>>()
                 while (rows.size < limit) {
-                    val rawRow = reader.readNext()?.toList() ?: break
+                    val rawRow = reader.readNext() ?: break
                     if (rawRow.firstOrNull()?.trimStart()?.startsWith("#") == true) {
                         continue
                     }

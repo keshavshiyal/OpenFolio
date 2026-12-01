@@ -22,11 +22,16 @@ import com.openfolio.core.ui.components.ManualTransactionInput
 import java.math.BigDecimal
 import java.time.LocalDate
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -42,6 +47,7 @@ import org.mockito.kotlin.whenever
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModelTest {
+    private val testDispatcher = UnconfinedTestDispatcher()
     private lateinit var viewModel: HomeViewModel
     private val sampleTxn = TransactionEntity(
         id = "txn-1",
@@ -58,7 +64,7 @@ class HomeViewModelTest {
 
     @Before
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        Dispatchers.setMain(testDispatcher)
         viewModel = createViewModel()
     }
 
@@ -68,40 +74,50 @@ class HomeViewModelTest {
         Dispatchers.resetMain()
     }
 
-    @Test
-    fun togglesValuesVisibility() {
-        assertTrue(viewModel.uiState.value.showValues)
-
-        viewModel.toggleValuesVisibility()
-        assertFalse(viewModel.uiState.value.showValues)
-
-        viewModel.toggleValuesVisibility()
-        assertTrue(viewModel.uiState.value.showValues)
+    private fun TestScope.collectUiState(target: HomeViewModel) {
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            target.uiState.collect {}
+        }
     }
 
     @Test
-    fun selectsSupportedChartPeriod() {
-        viewModel.selectPeriod("6M")
+    fun togglesValuesVisibility() = runTest {
+        val vm = createViewModel(defaultDispatcher = UnconfinedTestDispatcher(testScheduler))
+        collectUiState(vm)
+        assertTrue(vm.uiState.value.showValues)
 
-        val state = viewModel.uiState.value
+        vm.toggleValuesVisibility()
+        assertFalse(vm.uiState.value.showValues)
+
+        vm.toggleValuesVisibility()
+        assertTrue(vm.uiState.value.showValues)
+    }
+
+    @Test
+    fun selectsSupportedChartPeriod() = runTest {
+        val vm = createViewModel(defaultDispatcher = UnconfinedTestDispatcher(testScheduler))
+        collectUiState(vm)
+        vm.selectPeriod("6M")
+
+        val state = vm.uiState.value
         assertTrue(state is HomeUiState.Success)
         val success = state as HomeUiState.Success
         assertEquals("6M", success.selectedPeriod)
         assertEquals("past 6 months", success.asOf)
 
-        viewModel.selectPeriod("1Y")
-        val state1Y = viewModel.uiState.value as HomeUiState.Success
+        vm.selectPeriod("1Y")
+        val state1Y = vm.uiState.value as HomeUiState.Success
         assertEquals("1Y", state1Y.selectedPeriod)
         assertEquals("past year", state1Y.asOf)
 
-        viewModel.selectPeriod("ALL")
-        val stateAll = viewModel.uiState.value as HomeUiState.Success
+        vm.selectPeriod("ALL")
+        val stateAll = vm.uiState.value as HomeUiState.Success
         assertEquals("ALL", stateAll.selectedPeriod)
         assertEquals("all time", stateAll.asOf)
     }
 
     @Test
-    fun recentActivityReflectsLatestTransactionsInDescendingOrder() {
+    fun recentActivityReflectsLatestTransactionsInDescendingOrder() = runTest {
         val olderTxn = sampleTxn.copy(
             id = "txn-old",
             createdAt = 1000L,
@@ -122,7 +138,9 @@ class HomeViewModelTest {
             context = mock(),
             documentRepository = FakeDocumentRepository(),
             getDashboardDataUseCase = useCase,
+            defaultDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
+        collectUiState(vm)
 
         val state = vm.uiState.value
         assertTrue(state is HomeUiState.Success)
@@ -131,8 +149,10 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun providesTrajectoryPoints() {
-        val state = viewModel.uiState.value
+    fun providesTrajectoryPoints() = runTest {
+        val vm = createViewModel(defaultDispatcher = UnconfinedTestDispatcher(testScheduler))
+        collectUiState(vm)
+        val state = vm.uiState.value
         assertTrue(state is HomeUiState.Success)
         val success = state as HomeUiState.Success
 
@@ -140,7 +160,7 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun mapsAllocationsWhenTransactionsProvided() {
+    fun mapsAllocationsWhenTransactionsProvided() = runTest {
         val stockTxn = sampleTxn.copy(grossAmount = BigDecimal("10000"))
         val mfTxn = sampleTxn.copy(id = "txn-2", assetId = "NIFTY_50_INDEX", grossAmount = BigDecimal("10000"))
         val fakeAssetDao = FakeAssetDao(
@@ -170,7 +190,9 @@ class HomeViewModelTest {
             context = mock(),
             documentRepository = FakeDocumentRepository(),
             getDashboardDataUseCase = useCase,
+            defaultDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
+        collectUiState(vm)
 
         val state = vm.uiState.value
         assertTrue(state is HomeUiState.Success)
@@ -183,19 +205,23 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun emitsEmptyStateWhenAssetsZeroAndNoTransactions() {
+    fun emitsEmptyStateWhenAssetsZeroAndNoTransactions() = runTest {
         val emptyViewModel = createViewModel(
             assets = null,
             liabilities = BigDecimal.ZERO,
             recentTransactions = emptyList(),
+            defaultDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
+        collectUiState(emptyViewModel)
 
         assertEquals(HomeUiState.Empty, emptyViewModel.uiState.value)
     }
 
     @Test
-    fun emitsSuccessStateWhenAssetsPresent() {
-        val state = viewModel.uiState.value
+    fun emitsSuccessStateWhenAssetsPresent() = runTest {
+        val vm = createViewModel(defaultDispatcher = UnconfinedTestDispatcher(testScheduler))
+        collectUiState(vm)
+        val state = vm.uiState.value
         assertTrue(state is HomeUiState.Success)
         val success = state as HomeUiState.Success
 
@@ -206,12 +232,14 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun emitsSuccessStateWhenOnlyTransactionsPresent() {
+    fun emitsSuccessStateWhenOnlyTransactionsPresent() = runTest {
         val successViewModel = createViewModel(
             assets = null,
             liabilities = BigDecimal.ZERO,
             recentTransactions = listOf(sampleTxn),
+            defaultDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
+        collectUiState(successViewModel)
 
         val state = successViewModel.uiState.value
         assertTrue(state is HomeUiState.Success)
@@ -265,6 +293,7 @@ class HomeViewModelTest {
             documentRepository = FakeDocumentRepository(),
             getDashboardDataUseCase = GetDashboardDataUseCase(FakeTransactionDao(BigDecimal("1000.0"), BigDecimal.ZERO, emptyList())),
             assetRepository = assetRepo,
+            defaultDispatcher = testDispatcher,
         )
 
         val input = ManualTransactionInput(
@@ -290,6 +319,7 @@ class HomeViewModelTest {
         assets: BigDecimal? = BigDecimal("3120000.0"),
         liabilities: BigDecimal = BigDecimal("661700.0"),
         recentTransactions: List<TransactionEntity> = listOf(sampleTxn),
+        defaultDispatcher: CoroutineDispatcher = testDispatcher,
     ): HomeViewModel {
         val dao = FakeTransactionDao(assets, liabilities, recentTransactions)
         val useCase = GetDashboardDataUseCase(dao)
@@ -297,6 +327,7 @@ class HomeViewModelTest {
             context = mock(),
             documentRepository = documentRepository,
             getDashboardDataUseCase = useCase,
+            defaultDispatcher = defaultDispatcher,
         )
     }
 
@@ -453,13 +484,15 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun restoresSelectedPeriodAndPendingAssetClassFromSavedStateHandle() {
+    fun restoresSelectedPeriodAndPendingAssetClassFromSavedStateHandle() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val handle = SavedStateHandle()
         val firstVm = HomeViewModel(
             context = mock(),
             documentRepository = FakeDocumentRepository(),
             getDashboardDataUseCase = GetDashboardDataUseCase(FakeTransactionDao(BigDecimal("1000.0"), BigDecimal.ZERO, emptyList())),
             savedStateHandle = handle,
+            defaultDispatcher = dispatcher,
         )
         firstVm.selectPeriod("6M")
         firstVm.setPendingAssetClass(AssetClass.MUTUAL_FUND)
@@ -469,10 +502,30 @@ class HomeViewModelTest {
             documentRepository = FakeDocumentRepository(),
             getDashboardDataUseCase = GetDashboardDataUseCase(FakeTransactionDao(BigDecimal("1000.0"), BigDecimal.ZERO, emptyList())),
             savedStateHandle = handle,
+            defaultDispatcher = dispatcher,
         )
+        collectUiState(recreatedVm)
         val success = recreatedVm.uiState.value as HomeUiState.Success
         assertEquals("6M", success.selectedPeriod)
         assertEquals(AssetClass.MUTUAL_FUND, recreatedVm.pendingAssetClass.value)
+    }
+
+    @Test
+    fun uiStateRemainsLoadingUntilSubscribedAndUsesInjectedDispatcher() = runTest {
+        val standardDefault = StandardTestDispatcher(testScheduler)
+        val vm = createViewModel(defaultDispatcher = standardDefault)
+
+        // Lazy WhileSubscribed: must not eagerly collect/compute before any subscriber
+        assertEquals(HomeUiState.Loading, vm.uiState.value)
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect {}
+        }
+        // StandardTestDispatcher hasn't run yet
+        assertEquals(HomeUiState.Loading, vm.uiState.value)
+
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value is HomeUiState.Success)
     }
 
     @Test
@@ -487,6 +540,7 @@ class HomeViewModelTest {
             context = mock(),
             documentRepository = docRepo,
             getDashboardDataUseCase = GetDashboardDataUseCase(FakeTransactionDao(BigDecimal("1000.0"), BigDecimal.ZERO, emptyList())),
+            defaultDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
 
         vm.ingestFile(mock(), AssetClass.STOCK)

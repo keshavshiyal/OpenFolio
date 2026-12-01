@@ -8,7 +8,7 @@ import com.openfolio.core.data.local.entity.LotEntity
 import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionStatus
 import com.openfolio.core.data.local.entity.TransactionType
-import com.opencsv.CSVReader
+import com.openfolio.core.utils.Rfc4180CsvReader
 import java.io.ByteArrayOutputStream
 import java.io.StringReader
 import java.math.BigDecimal
@@ -142,7 +142,7 @@ class CsvReportExporterTest {
         sourceTransactionId = "txn-buy",
     )
 
-    private fun parseCsv(type: CsvReportType): Pair<CsvReportExportResult, List<Array<String>>> {
+    private fun parseCsv(type: CsvReportType): Pair<CsvReportExportResult, List<List<String>>> {
         val out = ByteArrayOutputStream()
         val result = exporter.exportFromSnapshot(
             reportType = type,
@@ -152,7 +152,7 @@ class CsvReportExporterTest {
             documents = listOf(doc),
             outputStream = out,
         )
-        val rows = CSVReader(StringReader(out.toString(StandardCharsets.UTF_8.name()))).use { it.readAll() }
+        val rows = Rfc4180CsvReader(StringReader(out.toString(StandardCharsets.UTF_8.name()))).use { it.readAll() }
         return result to rows
     }
 

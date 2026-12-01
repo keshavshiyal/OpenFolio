@@ -1,5 +1,6 @@
 package com.openfolio.feature.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -509,9 +510,7 @@ private fun AssetDetailContent(
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     contentColor = colors.lossGlyph,
                                 ),
-                                border = ButtonDefaults.outlinedButtonBorder.copy(
-                                    brush = androidx.compose.ui.graphics.SolidColor(colors.lossGlyph),
-                                ),
+                                border = BorderStroke(1.dp, colors.lossGlyph),
                             ) {
                                 Text("Delete Asset")
                             }

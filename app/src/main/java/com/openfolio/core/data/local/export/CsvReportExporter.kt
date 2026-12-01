@@ -8,8 +8,8 @@ import com.openfolio.core.data.local.entity.LotEntity
 import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.domain.calculator.FifoCostBasisCalculator
+import com.openfolio.core.utils.Rfc4180CsvWriter
 import com.openfolio.feature.assets.toDisplayTitle
-import com.opencsv.CSVWriter
 import java.io.BufferedWriter
 import java.io.OutputStream
 import java.io.OutputStreamWriter
@@ -125,7 +125,7 @@ class CsvReportExporterImpl @Inject constructor(
         val writer = BufferedWriter(OutputStreamWriter(outputStream, StandardCharsets.UTF_8))
         var rowCount = 0
 
-        CSVWriter(writer).use { csv ->
+        Rfc4180CsvWriter(writer).use { csv ->
             when (reportType) {
                 CsvReportType.CURRENT_HOLDINGS -> {
                     csv.writeNext(

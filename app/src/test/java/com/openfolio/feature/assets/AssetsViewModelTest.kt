@@ -103,7 +103,10 @@ class AssetsViewModelTest {
     }
 
     private fun TestScope.createViewModel(): AssetsViewModel {
-        val viewModel = AssetsViewModel(assetRepository = fakeRepository)
+        val viewModel = AssetsViewModel(
+            assetRepository = fakeRepository,
+            defaultDispatcher = testDispatcher,
+        )
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect()
         }
@@ -217,6 +220,7 @@ class AssetsViewModelTest {
         val firstVm = AssetsViewModel(
             assetRepository = fakeRepository,
             savedStateHandle = handle,
+            defaultDispatcher = testDispatcher,
         )
         firstVm.onSearchQueryChange("Tata")
         firstVm.onSelectAssetClass(AssetClass.STOCK)
@@ -226,6 +230,7 @@ class AssetsViewModelTest {
         val recreatedVm = AssetsViewModel(
             assetRepository = fakeRepository,
             savedStateHandle = handle,
+            defaultDispatcher = testDispatcher,
         )
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             recreatedVm.uiState.collect()
@@ -239,5 +244,25 @@ class AssetsViewModelTest {
         assertEquals(AssetClass.CRYPTO, recreatedVm.pendingAssetClass.value)
         assertEquals(1, state.groupedAssets.size)
         assertEquals("Tata Consultancy Services", state.groupedAssets[0].assets[0].displayName)
+    }
+
+    @Test
+    fun mapsPortfolioUiStateOnInjectedDefaultDispatcher() = runTest {
+        assetsFlow.value = listOf(stock1)
+        val separateDefaultDispatcher = StandardTestDispatcher(testScheduler)
+        val viewModel = AssetsViewModel(
+            assetRepository = fakeRepository,
+            defaultDispatcher = separateDefaultDispatcher,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+
+        // Before advancing the injected dispatcher, mapping has not completed
+        assertTrue(viewModel.uiState.value.isLoading)
+
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.isLoading)
+        assertEquals(1, viewModel.uiState.value.groupedAssets.size)
     }
 }

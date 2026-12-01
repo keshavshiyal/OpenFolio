@@ -198,8 +198,8 @@ private fun renderPdfFirstPageFromReadableFile(
 @Composable
 fun PdfPreview(
     filePath: String,
-    password: String? = null,
     modifier: Modifier = Modifier,
+    password: String? = null,
 ) {
     val colors = LocalOpenFolioColors.current
     val appContext = LocalContext.current.applicationContext

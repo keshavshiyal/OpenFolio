@@ -32,11 +32,11 @@ class MoneyTextTest {
     @Test
     fun formatsNegativeAmountsWithIndianGroupingAndTwoDecimals() {
         assertEquals(
-            "₹ -1,23,456.00",
+            "-₹ 1,23,456.00",
             formatIndianRupees(BigDecimal("-123456")),
         )
         assertEquals(
-            "₹ -1,23,456.78",
+            "-₹ 1,23,456.78",
             formatIndianRupees(BigDecimal("-123456.78")),
         )
     }

@@ -15,8 +15,8 @@ fun DocumentPreview(
     filePath: String,
     fileExtension: String,
     headerRowIndex: Int,
-    password: String? = null,
     modifier: Modifier = Modifier,
+    password: String? = null,
 ) {
     val colors = LocalOpenFolioColors.current
     if (filePath.isBlank()) {

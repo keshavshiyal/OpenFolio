@@ -70,7 +70,6 @@ jobs:
 
       - name: Run Lint Checks
         run: ./gradlew lintRelease --no-daemon
-        continue-on-error: true
 
       # 6. Build Release APK
       - name: Build Release APK

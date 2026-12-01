@@ -1,5 +1,6 @@
 package com.openfolio.feature.screens
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -168,7 +169,11 @@ fun SettingsScreen(
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     val chooserIntent = Intent.createChooser(shareIntent, "Share ${event.title}")
-                    context.startActivity(chooserIntent)
+                    try {
+                        context.startActivity(chooserIntent)
+                    } catch (_: ActivityNotFoundException) {
+                        snackbarHostState.showSnackbar("No app available to share or open this file.")
+                    }
                 }
             }
         }
@@ -194,7 +199,7 @@ fun SettingsScreen(
                     color = colors.content,
                 )
                 Text(
-                    text = "Configure API keys, testing tools, and local preferences",
+                    text = "Configure API keys and local preferences",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.muted,
                 )
@@ -422,7 +427,7 @@ fun SettingsScreen(
                         )
                         Column {
                             Text(
-                                text = "Database Export (Testing)",
+                                text = "Database Export",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.content,
                             )

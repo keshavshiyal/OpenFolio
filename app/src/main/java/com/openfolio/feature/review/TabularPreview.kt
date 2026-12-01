@@ -25,14 +25,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.openfolio.core.data.local.LocalFileCrypto
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.core.utils.CsvExtractor
@@ -152,7 +150,10 @@ fun TabularPreview(
         LazyColumn(
             modifier = Modifier.fillMaxHeight(),
         ) {
-            itemsIndexed(rows) { rowIndex, row ->
+            itemsIndexed(
+                items = rows,
+                key = { rowIndex, _ -> rowIndex },
+            ) { rowIndex, row ->
                 val isHeaderRow = rowIndex == headerRowIndex - 1
                 Row(
                     modifier = Modifier
@@ -204,17 +205,17 @@ private fun TableCell(
     ) {
         Text(
             text = text,
-            style = TextStyle(
+            style = MaterialTheme.typography.bodySmall.copy(
                 fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
                 fontWeight = if (isHeader) FontWeight.Bold else FontWeight.Normal,
-                color = when {
-                    isHeader -> colors.content
-                    isRowNumber -> colors.muted
-                    else -> colors.content
-                },
+                fontFeatureSettings = "tnum",
                 textAlign = if (isRowNumber) TextAlign.Center else TextAlign.Start,
             ),
+            color = when {
+                isHeader -> colors.content
+                isRowNumber -> colors.muted
+                else -> colors.content
+            },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

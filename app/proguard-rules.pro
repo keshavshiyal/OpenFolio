@@ -13,23 +13,12 @@
 -keep class net.zetetic.database.** { *; }
 -dontwarn net.zetetic.database.**
 
-# OpenCSV
--keep class com.opencsv.** { *; }
--dontwarn com.opencsv.**
-
 # PDFBox Android
 -keep class com.tom_roush.pdfbox.** { *; }
 -dontwarn com.tom_roush.pdfbox.**
 
-# Keep Data Entities and Models
--keep class com.openfolio.core.data.local.entity.** { *; }
--keep class com.openfolio.core.domain.model.** { *; }
-
-# WorkManager & Hilt Workers
--keep class * extends androidx.work.CoroutineWorker { *; }
+# WorkManager Workers (keep only required Worker subclasses; HiltWorker handles DI construction)
 -keep class * extends androidx.work.ListenableWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
--keep class com.openfolio.core.worker.** { *; }
--keep class androidx.hilt.work.** { *; }
 -dontwarn androidx.work.**

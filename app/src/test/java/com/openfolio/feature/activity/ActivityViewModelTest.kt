@@ -155,6 +155,7 @@ class ActivityViewModelTest {
         transactionDao = transactionDao,
         assetDao = assetDao,
         assetRepository = fakeAssetRepository,
+        defaultDispatcher = testDispatcher,
     )
 
     @Test
@@ -339,6 +340,7 @@ class ActivityViewModelTest {
             assetDao = assetDao,
             assetRepository = fakeAssetRepository,
             savedStateHandle = handle,
+            defaultDispatcher = testDispatcher,
         )
         firstVm.onSearchQueryChange("NMDC")
         firstVm.onSelectTypeFilter(TransactionType.SELL)
@@ -350,6 +352,7 @@ class ActivityViewModelTest {
             assetDao = assetDao,
             assetRepository = fakeAssetRepository,
             savedStateHandle = handle,
+            defaultDispatcher = testDispatcher,
         )
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             recreatedVm.uiState.collect {}
@@ -405,7 +408,12 @@ class ActivityViewModelTest {
                 gate.await()
             }
         }
-        val viewModel = ActivityViewModel(transactionDao, assetDao, slowRepo)
+        val viewModel = ActivityViewModel(
+            transactionDao = transactionDao,
+            assetDao = assetDao,
+            assetRepository = slowRepo,
+            defaultDispatcher = testDispatcher,
+        )
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect {}
         }
@@ -426,10 +434,50 @@ class ActivityViewModelTest {
                 throw CancellationException("cancelled")
             }
         }
-        val cancelVm = ActivityViewModel(transactionDao, assetDao, cancellingRepo)
+        val cancelVm = ActivityViewModel(
+            transactionDao = transactionDao,
+            assetDao = assetDao,
+            assetRepository = cancellingRepo,
+            defaultDispatcher = testDispatcher,
+        )
         cancelVm.onDeleteTransactionRequested(sellNmdc)
         cancelVm.onConfirmDeleteTransaction()
         advanceUntilIdle()
         assertNull(cancelVm.userMessage.value)
+    }
+
+    @Test
+    fun formatsMonthHeadersUsingCurrentLocaleDynamicallyAndOffloadsToDefaultDispatcher() = runTest {
+        val originalLocale = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.US)
+            val separateDefaultDispatcher = StandardTestDispatcher(testScheduler)
+            val vm = ActivityViewModel(
+                transactionDao = transactionDao,
+                assetDao = assetDao,
+                assetRepository = fakeAssetRepository,
+                defaultDispatcher = separateDefaultDispatcher,
+            )
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                vm.uiState.collect {}
+            }
+            assertTrue(vm.uiState.value.isLoading)
+
+            advanceUntilIdle()
+            val expectedFormatterEn = java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale.US)
+            val expectedKeyEn = buyNmdc.tradeDate.format(expectedFormatterEn)
+            assertTrue(vm.uiState.value.groupedTransactions.containsKey(expectedKeyEn))
+
+            // Switch runtime Locale and trigger re-emission
+            java.util.Locale.setDefault(java.util.Locale.FRANCE)
+            vm.onSearchQueryChange("")
+            vm.onSelectDateRange(ActivityDateRange.THIS_YEAR)
+            advanceUntilIdle()
+            val expectedFormatterFr = java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale.FRANCE)
+            val expectedKeyFr = buyNmdc.tradeDate.format(expectedFormatterFr)
+            assertTrue(vm.uiState.value.groupedTransactions.containsKey(expectedKeyFr))
+        } finally {
+            java.util.Locale.setDefault(originalLocale)
+        }
     }
 }

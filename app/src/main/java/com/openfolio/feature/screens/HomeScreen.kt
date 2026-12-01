@@ -3,7 +3,6 @@ package com.openfolio.feature.screens
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -54,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -606,67 +606,80 @@ private fun TrajectoryChart(
                     .weight(1f)
                     .padding(vertical = 4.dp),
             ) {
-                Canvas(
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    if (points.size < 2) return@Canvas
-
-                    val horizontalStep = size.width / (points.size - 1)
-                    val topPadding = 4.dp.toPx()
-                    val bottomPadding = 4.dp.toPx()
-                    val chartHeight = (size.height - topPadding - bottomPadding).coerceAtLeast(1f)
-                    fun point(index: Int): Offset = Offset(
-                        x = index * horizontalStep,
-                        y = topPadding + (1f - points[index].coerceIn(0f, 1f)) * chartHeight,
-                    )
-
-                    val linePath = Path().apply {
-                        moveTo(point(0).x, point(0).y)
-                        for (index in 1 until points.lastIndex) {
-                            val current = point(index)
-                            val next = point(index + 1)
-                            val midpoint = Offset(
-                                x = (current.x + next.x) / 2f,
-                                y = (current.y + next.y) / 2f,
+                val brandColor = colors.brand
+                val borderColor = colors.border
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val horizontalStep = if (points.size >= 2) size.width / (points.size - 1) else 0f
+                            val topPadding = 4.dp.toPx()
+                            val bottomPadding = 4.dp.toPx()
+                            val chartHeight = (size.height - topPadding - bottomPadding).coerceAtLeast(1f)
+                            fun point(index: Int): Offset = Offset(
+                                x = index * horizontalStep,
+                                y = topPadding + (1f - points[index].coerceIn(0f, 1f)) * chartHeight,
                             )
-                            quadraticBezierTo(current.x, current.y, midpoint.x, midpoint.y)
-                        }
-                        val lastPoint = point(points.lastIndex)
-                        lineTo(lastPoint.x, lastPoint.y)
-                    }
-                    val fillPath = Path().apply {
-                        addPath(linePath)
-                        lineTo(size.width, size.height - bottomPadding)
-                        lineTo(0f, size.height - bottomPadding)
-                        close()
-                    }
 
-                    drawPath(
-                        path = fillPath,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(colors.brand.copy(alpha = 0.16f), Color.Transparent),
-                            startY = topPadding,
-                            endY = size.height - bottomPadding,
-                        ),
-                        style = Fill,
-                    )
-                    drawPath(
-                        path = linePath,
-                        color = colors.brand,
-                        style = Stroke(
-                            width = 3.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                        ),
-                    )
-                    drawLine(
-                        color = colors.border,
-                        start = Offset(0f, size.height - bottomPadding),
-                        end = Offset(size.width, size.height - bottomPadding),
-                        strokeWidth = 1.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 4.dp.toPx())),
-                    )
-                }
+                            val linePath = Path().apply {
+                                if (points.size >= 2) {
+                                    moveTo(point(0).x, point(0).y)
+                                    for (index in 1 until points.lastIndex) {
+                                        val current = point(index)
+                                        val next = point(index + 1)
+                                        val midpoint = Offset(
+                                            x = (current.x + next.x) / 2f,
+                                            y = (current.y + next.y) / 2f,
+                                        )
+                                        quadraticTo(current.x, current.y, midpoint.x, midpoint.y)
+                                    }
+                                    val lastPoint = point(points.lastIndex)
+                                    lineTo(lastPoint.x, lastPoint.y)
+                                }
+                            }
+                            val fillPath = Path().apply {
+                                if (points.size >= 2) {
+                                    addPath(linePath)
+                                    lineTo(size.width, size.height - bottomPadding)
+                                    lineTo(0f, size.height - bottomPadding)
+                                    close()
+                                }
+                            }
+                            val fillBrush = Brush.verticalGradient(
+                                colors = listOf(brandColor.copy(alpha = 0.16f), Color.Transparent),
+                                startY = topPadding,
+                                endY = size.height - bottomPadding,
+                            )
+                            val lineStroke = Stroke(
+                                width = 3.dp.toPx(),
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round,
+                            )
+                            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 4.dp.toPx()))
+
+                            onDrawBehind {
+                                if (points.size < 2) return@onDrawBehind
+
+                                drawPath(
+                                    path = fillPath,
+                                    brush = fillBrush,
+                                    style = Fill,
+                                )
+                                drawPath(
+                                    path = linePath,
+                                    color = brandColor,
+                                    style = lineStroke,
+                                )
+                                drawLine(
+                                    color = borderColor,
+                                    start = Offset(0f, size.height - bottomPadding),
+                                    end = Offset(size.width, size.height - bottomPadding),
+                                    strokeWidth = 1.dp.toPx(),
+                                    pathEffect = dashEffect,
+                                )
+                            }
+                        },
+                )
             }
 
             if (startLabel != null && endLabel != null) {

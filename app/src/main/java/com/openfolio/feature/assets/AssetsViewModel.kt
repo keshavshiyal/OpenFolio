@@ -8,6 +8,7 @@ import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
 import com.openfolio.core.data.repository.SettingsRepository
+import com.openfolio.core.di.DefaultDispatcher
 import com.openfolio.core.domain.repository.AssetRepository
 import com.openfolio.core.domain.usecase.DocumentIngestionUseCase
 import com.openfolio.core.domain.usecase.ManualTransactionUseCase
@@ -19,12 +20,14 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -97,6 +100,7 @@ class AssetsViewModel @Inject constructor(
     private val documentIngestionUseCase: DocumentIngestionUseCase? = null,
     private val manualTransactionUseCase: ManualTransactionUseCase? = null,
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
 
     private val _searchQuery = savedStateHandle.getStateFlow(KEY_SEARCH_QUERY, "")
@@ -137,11 +141,12 @@ class AssetsViewModel @Inject constructor(
         settingsRepository?.showValuesFlow ?: _localShowValues,
     ) { assets, query, selectedClass, sortOption, showValues ->
         mapToUiState(assets, query, selectedClass, sortOption, showValues)
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = AssetsUiState(isLoading = true),
-    )
+    }.flowOn(defaultDispatcher)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = AssetsUiState(isLoading = true),
+        )
 
     fun onSearchQueryChange(query: String) {
         savedStateHandle[KEY_SEARCH_QUERY] = query

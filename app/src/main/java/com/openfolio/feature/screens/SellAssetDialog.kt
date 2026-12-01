@@ -262,15 +262,27 @@ fun SellAssetDialog(
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.content,
                         )
-                        val sign = if (estimatedPnL.signum() >= 0) "+" else ""
-                        Text(
-                            text = "$sign${formatIndianRupees(estimatedPnL)}",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = if (estimatedPnL.signum() >= 0) colors.gainGlyph else colors.lossGlyph,
-                        )
+                        val isPositive = estimatedPnL.signum() >= 0
+                        val glyph = if (isPositive) "▲" else "▼"
+                        val glyphColor = if (isPositive) colors.gainGlyph else colors.lossGlyph
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = glyph,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = glyphColor,
+                            )
+                            Text(
+                                text = formatIndianRupees(estimatedPnL),
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = colors.content,
+                            )
+                        }
                     }
                 }
 

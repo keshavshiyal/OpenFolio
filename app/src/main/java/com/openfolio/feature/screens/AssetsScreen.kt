@@ -1,5 +1,6 @@
 package com.openfolio.feature.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,11 +26,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -94,10 +95,10 @@ fun AssetsScreen(
     viewModel: AssetsViewModel,
     onAssetClick: (String) -> Unit,
     onImportClick: () -> Unit,
+    modifier: Modifier = Modifier,
     existingAssets: List<AssetEntity> = emptyList(),
     onSaveManualTransaction: ((String, AssetClass, TransactionType, LocalDate, BigDecimal, BigDecimal, BigDecimal, BigDecimal, BigDecimal, String?, String?, String?) -> Unit)? = null,
     onSaveManualTransactionResult: (suspend (ManualTransactionInput) -> Result<Unit>)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val viewExistingAssets by viewModel.existingAssets.collectAsStateWithLifecycle()
@@ -281,16 +282,14 @@ private fun AssetsContent(
                             onClick = { sortMenuExpanded = true },
                             shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            border = ButtonDefaults.outlinedButtonBorder.copy(
-                                brush = androidx.compose.ui.graphics.SolidColor(colors.border),
-                            ),
+                            border = BorderStroke(1.dp, colors.border),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = colors.surface,
                                 contentColor = colors.content,
                             ),
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Sort,
+                                imageVector = Icons.AutoMirrored.Filled.Sort,
                                 contentDescription = "Sort",
                                 modifier = Modifier.size(16.dp),
                                 tint = colors.brand,
@@ -834,8 +833,8 @@ fun RealizedPnLDisplay(
 @Composable
 private fun EmptyAssetsView(
     onImportClick: () -> Unit,
-    onAddManually: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onAddManually: (() -> Unit)? = null,
 ) {
     val colors = LocalOpenFolioColors.current
 
@@ -898,9 +897,7 @@ private fun EmptyAssetsView(
                 OutlinedButton(
                     onClick = onImportClick,
                     shape = RoundedCornerShape(8.dp),
-                    border = ButtonDefaults.outlinedButtonBorder.copy(
-                        brush = androidx.compose.ui.graphics.SolidColor(colors.brand),
-                    ),
+                    border = BorderStroke(1.dp, colors.brand),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = colors.brand,
                     ),

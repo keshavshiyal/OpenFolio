@@ -1,7 +1,10 @@
 package com.openfolio.core.worker
 
 import android.content.Context
+import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
@@ -96,17 +99,11 @@ class WorkManagerDocumentImportScheduler @Inject constructor(
     }
 
     private fun enqueue(documentId: String, mode: String, fileSize: Long) {
-        val request = OneTimeWorkRequestBuilder<DocumentImportWorker>()
-            .setInputData(
-                workDataOf(
-                    DocumentImportWorker.KEY_DOCUMENT_ID to documentId,
-                    DocumentImportWorker.KEY_MODE to mode,
-                    DocumentImportWorker.KEY_FILE_SIZE to fileSize,
-                ),
-            )
-            .addTag(TAG_IMPORT_WORK)
-            .addTag(uniqueWorkName(documentId))
-            .build()
+        val request = buildImportWorkRequest(
+            documentId = documentId,
+            mode = mode,
+            fileSize = fileSize,
+        )
 
         WorkManager.getInstance(context).enqueueUniqueWork(
             uniqueWorkName(documentId),
@@ -118,5 +115,36 @@ class WorkManagerDocumentImportScheduler @Inject constructor(
     companion object {
         const val TAG_IMPORT_WORK = "openfolio_import"
         fun uniqueWorkName(documentId: String): String = "openfolio_import_$documentId"
+
+        internal fun buildImportWorkRequest(
+            documentId: String,
+            mode: String,
+            fileSize: Long,
+        ): OneTimeWorkRequest {
+            val requiresNetwork = mode in AI_NETWORK_MODES
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(
+                    if (requiresNetwork) NetworkType.CONNECTED else NetworkType.NOT_REQUIRED,
+                )
+                .build()
+            return OneTimeWorkRequestBuilder<DocumentImportWorker>()
+                .setInputData(
+                    workDataOf(
+                        DocumentImportWorker.KEY_DOCUMENT_ID to documentId,
+                        DocumentImportWorker.KEY_MODE to mode,
+                        DocumentImportWorker.KEY_FILE_SIZE to fileSize,
+                    ),
+                )
+                .setConstraints(constraints)
+                .addTag(TAG_IMPORT_WORK)
+                .addTag(uniqueWorkName(documentId))
+                .build()
+        }
+
+        private val AI_NETWORK_MODES = setOf(
+            DocumentImportWorker.MODE_AI_EXTRACT,
+            DocumentImportWorker.MODE_AI_BATCH,
+            DocumentImportWorker.MODE_AI_AUTO,
+        )
     }
 }
