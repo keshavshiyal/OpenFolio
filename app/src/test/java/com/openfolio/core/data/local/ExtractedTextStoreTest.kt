@@ -1,6 +1,5 @@
 package com.openfolio.core.data.local
 
-import java.security.SecureRandom
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -117,7 +116,6 @@ class ExtractedTextStoreTest {
     fun encryptedStoreProtectsSidecarAtRestAndReadsPlaintextTransparently() {
         val crypto = LocalFileCrypto(
             keyProvider = { SecretKeySpec(ByteArray(32) { 0x4A }, "AES") },
-            random = SecureRandom(),
         )
         val store = ExtractedTextStore(tempFolder.newFolder("extracted_text_encrypted"), crypto)
         val docId = "doc-secret-sidecar"

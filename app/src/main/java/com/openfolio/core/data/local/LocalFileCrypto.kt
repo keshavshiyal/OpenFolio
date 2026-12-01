@@ -18,7 +18,6 @@ import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
 import java.security.KeyStore
-import java.security.SecureRandom
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -37,7 +36,7 @@ import javax.inject.Singleton
 @Singleton
 class LocalFileCrypto internal constructor(
     private val keyProvider: () -> SecretKey,
-    private val random: SecureRandom = SecureRandom(),
+    private val cipherFactory: () -> Cipher = { Cipher.getInstance(CIPHER_TRANSFORMATION) },
 ) {
     @Inject
     constructor(@ApplicationContext context: Context) : this(
@@ -59,7 +58,7 @@ class LocalFileCrypto internal constructor(
     }
 
     fun encryptingOutputStream(target: OutputStream): OutputStream =
-        ChunkedGcmOutputStream(target, keyProvider(), DEFAULT_CHUNK_SIZE, random)
+        ChunkedGcmOutputStream(target, keyProvider(), DEFAULT_CHUNK_SIZE, cipherFactory)
 
     fun openPlaintextInputStream(file: File): InputStream =
         decryptingInputStream(BufferedInputStream(FileInputStream(file), IO_BUFFER_SIZE))
@@ -90,7 +89,7 @@ class LocalFileCrypto internal constructor(
         System.arraycopy(prefix, 0, header, 0, MAGIC_BYTES.size)
         System.arraycopy(chunkSizeBuf, 0, header, MAGIC_BYTES.size, 4)
 
-        return ChunkedGcmInputStream(source, keyProvider(), header, chunkSize)
+        return ChunkedGcmInputStream(source, keyProvider(), header, chunkSize, cipherFactory)
     }
 
     /**
@@ -156,7 +155,7 @@ class LocalFileCrypto internal constructor(
         private val out: OutputStream,
         private val key: SecretKey,
         private val chunkSize: Int,
-        private val random: SecureRandom,
+        private val cipherFactory: () -> Cipher,
     ) : OutputStream() {
         private val header = buildHeader(chunkSize)
         private val buffer = ByteArray(chunkSize)
@@ -219,11 +218,19 @@ class LocalFileCrypto internal constructor(
                 out.write(header)
                 headerWritten = true
             }
-            val iv = ByteArray(IV_BYTES).also(random::nextBytes)
             val aad = buildChunkAad(header, chunkIndex, isFinal)
+            val iv: ByteArray
             val ciphertext = try {
-                Cipher.getInstance(CIPHER_TRANSFORMATION).run {
-                    init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+                // Android Keystore keys with randomized encryption forbid caller-provided IVs;
+                // let Cipher.init generate the IV and read it back via cipher.iv.
+                cipherFactory().run {
+                    init(Cipher.ENCRYPT_MODE, key)
+                    val generatedIv = this.iv
+                        ?: throw IOException("Encryption cipher did not generate an IV.")
+                    if (generatedIv.size != IV_BYTES) {
+                        throw IOException("Unexpected encryption IV length: ${generatedIv.size}")
+                    }
+                    iv = generatedIv
                     updateAAD(aad)
                     doFinal(buffer, 0, bufferedCount)
                 }
@@ -248,6 +255,7 @@ class LocalFileCrypto internal constructor(
         private val key: SecretKey,
         private val header: ByteArray,
         private val chunkSize: Int,
+        private val cipherFactory: () -> Cipher,
     ) : InputStream() {
         private var currentPlain: ByteArray = ByteArray(0)
         private var currentPos = 0
@@ -314,7 +322,7 @@ class LocalFileCrypto internal constructor(
 
             val aad = buildChunkAad(header, chunkIndex, isFinal)
             val plain = try {
-                Cipher.getInstance(CIPHER_TRANSFORMATION).run {
+                cipherFactory().run {
                     init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
                     updateAAD(aad)
                     doFinal(ciphertext)

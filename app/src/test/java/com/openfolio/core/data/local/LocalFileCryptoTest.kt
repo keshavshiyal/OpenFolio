@@ -4,7 +4,13 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.AlgorithmParameters
+import java.security.InvalidAlgorithmParameterException
+import java.security.Key
 import java.security.SecureRandom
+import java.security.spec.AlgorithmParameterSpec
+import javax.crypto.Cipher
+import javax.crypto.CipherSpi
 import javax.crypto.SecretKey
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertArrayEquals
@@ -28,7 +34,7 @@ class LocalFileCryptoTest {
 
     @Test
     fun chunkedEncryptionRoundTripsMultiChunkPayloadWithoutHoldingPlaintextOnDisk() {
-        val crypto = LocalFileCrypto(keyProvider = ::testKey, random = SecureRandom())
+        val crypto = LocalFileCrypto(keyProvider = ::testKey)
         val payload = ByteArray(150 * 1024 + 313) { i -> ((i * 31 + 7) and 0xFF).toByte() }
         val file = tempFolder.newFile("statement.pdf")
 
@@ -122,5 +128,97 @@ class LocalFileCryptoTest {
 
         assertArrayEquals(expected, readContent)
         assertFalse(capturedTemp!!.exists())
+    }
+
+    @Test
+    fun encryptionDoesNotSupplyCallerIvSoRandomizedAndroidKeystoreKeysSucceed() {
+        val crypto = LocalFileCrypto(
+            keyProvider = ::testKey,
+            cipherFactory = { RandomizedEncryptionEnforcingCipher() },
+        )
+        val payload = ByteArray(130 * 1024 + 19) { i -> (i and 0xFF).toByte() }
+        val file = tempFolder.newFile("keystore_sim.pdf")
+
+        crypto.encryptingOutputStream(FileOutputStream(file)).use { out ->
+            out.write(payload)
+        }
+
+        val decrypted = crypto.openPlaintextInputStream(file).use { it.readBytes() }
+        assertArrayEquals(payload, decrypted)
+    }
+
+    /**
+     * Simulates Android Keystore's `setRandomizedEncryptionRequired(true)` enforcement by
+     * rejecting any caller-provided [AlgorithmParameterSpec] in `ENCRYPT_MODE`.
+     */
+    private class RandomizedEncryptionEnforcingCipher private constructor(
+        spi: EnforcingCipherSpi,
+    ) : Cipher(spi, spi.delegate.provider, "AES/GCM/NoPadding") {
+        constructor() : this(EnforcingCipherSpi())
+
+        private class EnforcingCipherSpi : CipherSpi() {
+            val delegate: Cipher = getInstance("AES/GCM/NoPadding")
+
+            override fun engineSetMode(mode: String?) = Unit
+            override fun engineSetPadding(padding: String?) = Unit
+            override fun engineGetBlockSize(): Int = delegate.blockSize
+            override fun engineGetOutputSize(inputLen: Int): Int = delegate.getOutputSize(inputLen)
+            override fun engineGetIV(): ByteArray? = delegate.iv
+            override fun engineGetParameters(): AlgorithmParameters? = delegate.parameters
+
+            override fun engineInit(opmode: Int, key: Key?, random: SecureRandom?) {
+                delegate.init(opmode, key, random)
+            }
+
+            override fun engineInit(
+                opmode: Int,
+                key: Key?,
+                params: AlgorithmParameterSpec?,
+                random: SecureRandom?,
+            ) {
+                if (opmode == ENCRYPT_MODE && params != null) {
+                    throw InvalidAlgorithmParameterException("Caller-provided IV not permitted")
+                }
+                delegate.init(opmode, key, params, random)
+            }
+
+            override fun engineInit(
+                opmode: Int,
+                key: Key?,
+                params: AlgorithmParameters?,
+                random: SecureRandom?,
+            ) {
+                if (opmode == ENCRYPT_MODE && params != null) {
+                    throw InvalidAlgorithmParameterException("Caller-provided IV not permitted")
+                }
+                delegate.init(opmode, key, params, random)
+            }
+
+            override fun engineUpdate(input: ByteArray?, inputOffset: Int, inputLen: Int): ByteArray? =
+                delegate.update(input, inputOffset, inputLen)
+
+            override fun engineUpdate(
+                input: ByteArray?,
+                inputOffset: Int,
+                inputLen: Int,
+                output: ByteArray?,
+                outputOffset: Int,
+            ): Int = delegate.update(input, inputOffset, inputLen, output, outputOffset)
+
+            override fun engineDoFinal(input: ByteArray?, inputOffset: Int, inputLen: Int): ByteArray =
+                delegate.doFinal(input, inputOffset, inputLen)
+
+            override fun engineDoFinal(
+                input: ByteArray?,
+                inputOffset: Int,
+                inputLen: Int,
+                output: ByteArray?,
+                outputOffset: Int,
+            ): Int = delegate.doFinal(input, inputOffset, inputLen, output, outputOffset)
+
+            override fun engineUpdateAAD(src: ByteArray?, offset: Int, len: Int) {
+                delegate.updateAAD(src, offset, len)
+            }
+        }
     }
 }
