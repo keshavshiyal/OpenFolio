@@ -2,7 +2,6 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
-    alias(libs.plugins.kotlin.kapt)
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt)
 }
@@ -116,10 +115,6 @@ android {
     }
 }
 
-kapt {
-    correctErrorTypes = true
-}
-
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
@@ -145,8 +140,8 @@ dependencies {
     implementation(libs.androidx.hilt.navigation.compose)
 
     ksp(libs.androidx.room.compiler)
-    kapt(libs.hilt.android.compiler)
-    kapt(libs.androidx.hilt.compiler)
+    ksp(libs.hilt.android.compiler)
+    ksp(libs.androidx.hilt.compiler)
 
     testImplementation(libs.junit)
     testImplementation(libs.json)

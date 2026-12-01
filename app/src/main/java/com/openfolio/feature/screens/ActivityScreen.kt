@@ -25,15 +25,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallSplit
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Paid
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Search
@@ -828,7 +828,7 @@ private fun TransactionDetailsSheet(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.OpenInNew,
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )
@@ -1026,7 +1026,7 @@ private fun getTransactionTypeIcon(
         TransactionType.DIVIDEND, TransactionType.INTEREST ->
             Icons.Filled.Paid to colors.gainGlyph
         TransactionType.SPLIT ->
-            Icons.Filled.CallSplit to colors.chartPalette[1]
+            Icons.AutoMirrored.Filled.CallSplit to colors.chartPalette[1]
         TransactionType.BONUS ->
             Icons.Filled.CardGiftcard to colors.chartPalette[2]
         else ->

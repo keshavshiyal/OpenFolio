@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left ledger page -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M28,28 C26.3,27.4 25,28.5 25,30.3 L25,58 C25,59.5 25.9,60.8 27.3,61.3 L50.5,70 C51.6,70.4 52.5,69.6 52.5,68.4 L52.5,38.5 C52.5,37 51.5,35.6 50.1,35.1 Z" />
+    <!-- Right ledger page with F ledger bars -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M55.5,38.5 L55.5,68.4 C55.5,69.6 56.4,70.4 57.5,70 L80.7,61.3 C82.1,60.8 83,59.5 83,58 L83,30.3 C83,28.5 81.7,27.4 80,28 L57.9,35.1 C56.5,35.6 55.5,37 55.5,38.5 Z M60,44.2 L74.5,39.2 L74.5,43.8 L60,48.8 Z M60,54.2 L71.5,50 L71.5,54.5 L60,58.7 Z"
+        android:fillType="evenOdd" />
+    <!-- Bottom center bookmark ribbon -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M49.5,71.5 L58.5,71.5 L58.5,82 L54,78.5 L49.5,82 Z" />
+</vector>

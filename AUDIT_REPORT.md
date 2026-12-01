@@ -2,7 +2,8 @@
 
 - **Repository:** `c:\Users\KESHAV\Desktop\Work\openfolio`
 - **Package / Application ID:** `com.openfolio` (`versionCode = 1`, `versionName = "0.1.0"`, `minSdk = 26`, `targetSdk = 35`)
-- **Audit Mode:** Strictly read-only inspection (no source, manifest, Gradle, or resource files modified)
+- **Remediation Status:** **P0, P1, P2, and P3 findings below have been remediated** (the original baseline snapshot below is retained for historical reference).
+- **Initial Audit Baseline Mode:** Strictly read-only inspection prior to fixes
 - **Automated Verification Snapshot (Phase 6):**
   - `./gradlew.bat lintDebug`: **0 errors, 68 warnings** (`app/build/reports/lint-results-debug.txt`, `lint-results-debug.xml`)
     - Security (`TrustAllX509TrustManager` in `bcpkix-jdk15to18:1.72`): **3 warnings**
