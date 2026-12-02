@@ -380,4 +380,19 @@ class SettingsViewModelTest {
         assertFalse(viewModel.uiState.value.isExporting)
         job.cancel()
     }
+
+    @Test
+    fun baseCurrencySelectionPersistsAndUpdatesUiState() = runTest {
+        val baseCurrencyFlow = MutableStateFlow("INR")
+        whenever(repository.baseCurrencyFlow).thenReturn(baseCurrencyFlow)
+        val viewModel = SettingsViewModel(repository, databaseExporter, context, testDispatcher)
+        advanceUntilIdle()
+
+        assertEquals("INR", viewModel.uiState.value.baseCurrency)
+        viewModel.onBaseCurrencySelected("USD")
+        advanceUntilIdle()
+
+        verify(repository).setBaseCurrency("USD")
+        assertEquals("USD", viewModel.uiState.value.baseCurrency)
+    }
 }

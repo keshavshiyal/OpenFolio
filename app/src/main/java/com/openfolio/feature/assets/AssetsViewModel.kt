@@ -7,14 +7,23 @@ import androidx.lifecycle.viewModelScope
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
+import com.openfolio.core.data.local.entity.AssetValuationEntity
+import com.openfolio.core.data.local.entity.FxRateEntity
+import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.di.DefaultDispatcher
+import com.openfolio.core.domain.calculator.buildFxRateMap
+import com.openfolio.core.domain.calculator.toEngineAsset
+import com.openfolio.core.domain.calculator.toEngineTransaction
+import com.openfolio.core.domain.calculator.toEngineValuationPoint
 import com.openfolio.core.domain.repository.AssetRepository
 import com.openfolio.core.domain.usecase.DocumentIngestionUseCase
 import com.openfolio.core.domain.usecase.ManualTransactionUseCase
 import com.openfolio.core.ui.components.ManualTransactionInput
 import com.openfolio.core.utils.runSuspendCatching
 import com.openfolio.feature.home.IngestionState
+import com.openfolio.finance.engine.PortfolioValuationEngine
+import com.openfolio.finance.model.ValuationMethod
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -35,9 +44,12 @@ import kotlinx.coroutines.launch
 enum class AssetSortOption(val displayName: String) {
     NAME_ASC("Name (A–Z)"),
     NAME_DESC("Name (Z–A)"),
+    CURRENT_VALUE_DESC("Value (High–Low)"),
     INVESTED_DESC("Invested (High–Low)"),
     INVESTED_ASC("Invested (Low–High)"),
+    UNREALIZED_PNL_DESC("Unrealized Gain (High–Low)"),
     REALIZED_PNL_DESC("Realized P&L (High–Low)"),
+    XIRR_DESC("XIRR (High–Low)"),
     QUANTITY_DESC("Quantity (High–Low)"),
 }
 
@@ -54,6 +66,16 @@ data class AssetUiModel(
     val currentValue: BigDecimal?,
     val unrealizedPnL: BigDecimal?,
     val status: AssetStatus,
+    val currentValueBase: BigDecimal? = currentValue,
+    val unrealizedPnLPercent: BigDecimal? = null,
+    val dayChangeAmount: BigDecimal? = null,
+    val dayChangePercent: BigDecimal? = null,
+    val xirrPercent: BigDecimal? = null,
+    val valuationMethod: ValuationMethod = ValuationMethod.COST_BASIS_FALLBACK,
+    val isLiability: Boolean = false,
+    val totalIncome: BigDecimal = BigDecimal.ZERO,
+    val accruedInterest: BigDecimal = BigDecimal.ZERO,
+    val isPriceStale: Boolean = false,
 )
 
 data class AssetGroup(
@@ -62,6 +84,9 @@ data class AssetGroup(
     val assets: List<AssetUiModel>,
     val totalInvested: BigDecimal,
     val totalRealizedPnL: BigDecimal,
+    val totalCurrentValue: BigDecimal = totalInvested,
+    val totalUnrealizedPnL: BigDecimal? = null,
+    val baseCurrency: String = "INR",
 )
 
 data class AssetsUiState(
@@ -76,6 +101,10 @@ data class AssetsUiState(
     val totalPortfolioRealizedPnL: BigDecimal = BigDecimal.ZERO,
     val totalHoldingsCount: Int = 0,
     val isEmpty: Boolean = true,
+    val baseCurrency: String = "INR",
+    val totalPortfolioCurrentValue: BigDecimal = BigDecimal.ZERO,
+    val totalPortfolioUnrealizedPnL: BigDecimal? = null,
+    val totalPortfolioLiabilities: BigDecimal = BigDecimal.ZERO,
 )
 
 fun AssetClass.toDisplayTitle(): String = when (this) {
@@ -84,12 +113,22 @@ fun AssetClass.toDisplayTitle(): String = when (this) {
     AssetClass.BOND -> "Bonds"
     AssetClass.SGB -> "Sovereign Gold Bonds"
     AssetClass.FD -> "Fixed Deposits"
+    AssetClass.RD -> "Recurring Deposits"
+    AssetClass.PPF -> "Public Provident Fund"
+    AssetClass.EPF -> "Employee Provident Fund"
+    AssetClass.NPS -> "National Pension System"
+    AssetClass.REIT_INVIT -> "REITs & InvITs"
+    AssetClass.INSURANCE -> "Insurance / ULIP"
+    AssetClass.ESOP_RSU -> "ESOPs & RSUs"
     AssetClass.HOUSE -> "Real Estate (House)"
     AssetClass.LAND -> "Real Estate (Land)"
     AssetClass.VEHICLE -> "Vehicles"
     AssetClass.CRYPTO -> "Crypto"
     AssetClass.GOLD -> "Gold"
-    AssetClass.CASH -> "Cash"
+    AssetClass.COMMODITY -> "Commodities"
+    AssetClass.CASH -> "Cash & Bank"
+    AssetClass.LOAN -> "Loans"
+    AssetClass.CREDIT_CARD -> "Credit Cards"
     AssetClass.OTHER -> "Other"
 }
 
@@ -133,14 +172,45 @@ class AssetsViewModel @Inject constructor(
             initialValue = emptyList(),
         )
 
-    val uiState: StateFlow<AssetsUiState> = combine(
+    private data class EngineBundle(
+        val assets: List<AssetEntity>,
+        val transactions: List<TransactionEntity>,
+        val valuations: List<AssetValuationEntity>,
+        val fxRates: List<FxRateEntity>,
+        val baseCurrency: String,
+    )
+
+    private data class FilterBundle(
+        val query: String,
+        val selectedClass: AssetClass?,
+        val sortOption: AssetSortOption,
+        val showValues: Boolean,
+    )
+
+    private val engineBundleFlow = combine(
         assetRepository.getAllAssets(),
+        assetRepository.getAllTransactions(),
+        assetRepository.getAllValuations(),
+        assetRepository.getAllFxRates(),
+        settingsRepository?.baseCurrencyFlow ?: kotlinx.coroutines.flow.flowOf("INR"),
+    ) { assets, transactions, valuations, fxRates, baseCurrency ->
+        EngineBundle(assets, transactions, valuations, fxRates, baseCurrency)
+    }
+
+    private val filterBundleFlow = combine(
         _searchQuery,
         _selectedClass,
         _sortOption,
         settingsRepository?.showValuesFlow ?: _localShowValues,
-    ) { assets, query, selectedClass, sortOption, showValues ->
-        mapToUiState(assets, query, selectedClass, sortOption, showValues)
+    ) { query, selectedClass, sortOption, showValues ->
+        FilterBundle(query, selectedClass, sortOption, showValues)
+    }
+
+    val uiState: StateFlow<AssetsUiState> = combine(
+        engineBundleFlow,
+        filterBundleFlow,
+    ) { engine, filter ->
+        mapToUiState(engine, filter)
     }.flowOn(defaultDispatcher)
         .stateIn(
             scope = viewModelScope,
@@ -196,21 +266,42 @@ class AssetsViewModel @Inject constructor(
         }
         return try {
             manualTransactionUseCase?.invoke(input) ?: runSuspendCatching {
-                assetRepository.recordManualTransaction(
-                    assetName = input.assetName,
-                    assetClass = input.assetClass,
-                    type = input.type,
-                    tradeDate = input.tradeDate,
-                    quantity = input.quantity,
-                    unitPrice = input.unitPrice,
-                    netAmount = input.netAmount,
-                    fees = input.fees,
-                    taxes = input.taxes,
-                    notes = input.notes,
-                    broker = input.broker,
-                    tickerOrIsin = input.tickerOrIsin,
-                    selectedAssetId = input.selectedAssetId,
-                )
+                if (input.currency == "INR" && input.fxRate == null && input.detailsJson == null) {
+                    assetRepository.recordManualTransaction(
+                        assetName = input.assetName,
+                        assetClass = input.assetClass,
+                        type = input.type,
+                        tradeDate = input.tradeDate,
+                        quantity = input.quantity,
+                        unitPrice = input.unitPrice,
+                        netAmount = input.netAmount,
+                        fees = input.fees,
+                        taxes = input.taxes,
+                        notes = input.notes,
+                        broker = input.broker,
+                        tickerOrIsin = input.tickerOrIsin,
+                        selectedAssetId = input.selectedAssetId,
+                    )
+                } else {
+                    assetRepository.recordManualTransactionWithDetails(
+                        assetName = input.assetName,
+                        assetClass = input.assetClass,
+                        type = input.type,
+                        tradeDate = input.tradeDate,
+                        quantity = input.quantity,
+                        unitPrice = input.unitPrice,
+                        netAmount = input.netAmount,
+                        fees = input.fees,
+                        taxes = input.taxes,
+                        notes = input.notes,
+                        broker = input.broker,
+                        tickerOrIsin = input.tickerOrIsin,
+                        selectedAssetId = input.selectedAssetId,
+                        currency = input.currency,
+                        fxRate = input.fxRate,
+                        detailsJson = input.detailsJson,
+                    )
+                }
                 Unit
             }
         } finally {
@@ -233,13 +324,23 @@ class AssetsViewModel @Inject constructor(
     }
 
     private fun mapToUiState(
-        allAssets: List<AssetEntity>,
-        query: String,
-        selectedClass: AssetClass?,
-        sortOption: AssetSortOption,
-        showValues: Boolean,
+        engine: EngineBundle,
+        filter: FilterBundle,
     ): AssetsUiState {
+        val allAssets = engine.assets
+        val query = filter.query
+        val selectedClass = filter.selectedClass
+        val sortOption = filter.sortOption
+        val showValues = filter.showValues
         val availableClasses = allAssets.map { it.assetClass }.distinct().sortedBy { it.name }
+
+        val portfolio = PortfolioValuationEngine.evaluatePortfolio(
+            assets = allAssets.map { it.toEngineAsset() },
+            transactionsByAsset = engine.transactions.map { it.toEngineTransaction() }.groupBy { it.assetId },
+            valuationsByAsset = engine.valuations.map { it.toEngineValuationPoint() }.groupBy { it.assetId },
+            fxRatesToBase = engine.fxRates.buildFxRateMap(engine.baseCurrency),
+            baseCurrency = engine.baseCurrency,
+        )
 
         // Filter by search query
         val trimmedQuery = query.trim()
@@ -248,7 +349,8 @@ class AssetsViewModel @Inject constructor(
         } else {
             allAssets.filter {
                 it.displayName.contains(trimmedQuery, ignoreCase = true) ||
-                    it.assetClass.name.contains(trimmedQuery, ignoreCase = true)
+                    it.assetClass.name.contains(trimmedQuery, ignoreCase = true) ||
+                    it.assetClass.toDisplayTitle().contains(trimmedQuery, ignoreCase = true)
             }
         }
 
@@ -261,26 +363,40 @@ class AssetsViewModel @Inject constructor(
 
         // Map to UI models
         val uiModels = classFiltered.map { asset ->
-            val currentValue = asset.currentPrice?.let { price ->
+            val summary = portfolio.assetSummaries[asset.id]
+            val currentValue = summary?.let { s ->
+                if (s.hasMarketOrAppraisedValue || s.valuationMethod != ValuationMethod.COST_BASIS_FALLBACK) {
+                    s.currentValue
+                } else {
+                    null
+                }
+            } ?: asset.currentPrice?.let { price ->
                 asset.totalQuantity.multiply(price).setScale(2, RoundingMode.HALF_UP)
             }
-            val unrealizedPnL = if (currentValue != null) {
-                currentValue.subtract(asset.totalInvested)
-            } else null
 
             AssetUiModel(
                 id = asset.id,
                 displayName = asset.displayName,
                 assetClass = asset.assetClass,
                 currency = asset.currency,
-                totalQuantity = asset.totalQuantity,
-                totalInvested = asset.totalInvested,
-                averageCost = asset.averageCost,
-                realizedPnL = asset.realizedPnL,
-                currentPrice = asset.currentPrice,
+                totalQuantity = summary?.totalQuantity ?: asset.totalQuantity,
+                totalInvested = summary?.totalInvested ?: asset.totalInvested,
+                averageCost = summary?.averageCost ?: asset.averageCost,
+                realizedPnL = summary?.realizedPnL ?: asset.realizedPnL,
+                currentPrice = summary?.currentUnitPrice ?: asset.currentPrice,
                 currentValue = currentValue,
-                unrealizedPnL = unrealizedPnL,
+                unrealizedPnL = summary?.unrealizedPnL,
                 status = asset.status,
+                currentValueBase = currentValue?.let { summary?.currentValueBase ?: it },
+                unrealizedPnLPercent = summary?.unrealizedPnLPercent,
+                dayChangeAmount = summary?.dayChangeAmount,
+                dayChangePercent = summary?.dayChangePercent,
+                xirrPercent = summary?.xirrPercent,
+                valuationMethod = summary?.valuationMethod ?: ValuationMethod.COST_BASIS_FALLBACK,
+                isLiability = summary?.isLiability ?: (asset.assetClass == AssetClass.LOAN || asset.assetClass == AssetClass.CREDIT_CARD),
+                totalIncome = summary?.totalIncome ?: BigDecimal.ZERO,
+                accruedInterest = summary?.accruedInterest ?: BigDecimal.ZERO,
+                isPriceStale = summary?.isPriceStale ?: false,
             )
         }
 
@@ -288,9 +404,18 @@ class AssetsViewModel @Inject constructor(
         val comparator = when (sortOption) {
             AssetSortOption.NAME_ASC -> compareBy<AssetUiModel> { it.displayName.lowercase() }
             AssetSortOption.NAME_DESC -> compareByDescending<AssetUiModel> { it.displayName.lowercase() }
+            AssetSortOption.CURRENT_VALUE_DESC -> compareByDescending<AssetUiModel> {
+                it.currentValueBase ?: it.totalInvested
+            }
             AssetSortOption.INVESTED_DESC -> compareByDescending<AssetUiModel> { it.totalInvested }
             AssetSortOption.INVESTED_ASC -> compareBy<AssetUiModel> { it.totalInvested }
+            AssetSortOption.UNREALIZED_PNL_DESC -> compareByDescending<AssetUiModel> {
+                it.unrealizedPnL ?: BigDecimal("-999999999999")
+            }
             AssetSortOption.REALIZED_PNL_DESC -> compareByDescending<AssetUiModel> { it.realizedPnL }
+            AssetSortOption.XIRR_DESC -> compareByDescending<AssetUiModel> {
+                it.xirrPercent ?: BigDecimal("-999999")
+            }
             AssetSortOption.QUANTITY_DESC -> compareByDescending<AssetUiModel> { it.totalQuantity }
         }
         val sortedModels = uiModels.sortedWith(comparator)
@@ -301,19 +426,35 @@ class AssetsViewModel @Inject constructor(
             .map { (assetClass, assetsInGroup) ->
                 val groupInvested = assetsInGroup.fold(BigDecimal.ZERO) { acc, a -> acc.add(a.totalInvested) }
                 val groupRealized = assetsInGroup.fold(BigDecimal.ZERO) { acc, a -> acc.add(a.realizedPnL) }
+                val groupValue = assetsInGroup.fold(BigDecimal.ZERO) { acc, a ->
+                    acc.add(a.currentValueBase ?: a.totalInvested)
+                }
+                val unrealizedItems = assetsInGroup.mapNotNull { it.unrealizedPnL }
+                val groupUnrealized = if (unrealizedItems.isNotEmpty()) {
+                    unrealizedItems.fold(BigDecimal.ZERO) { acc, v -> acc.add(v) }
+                } else {
+                    null
+                }
                 AssetGroup(
                     assetClass = assetClass,
                     title = assetClass.toDisplayTitle(),
                     assets = assetsInGroup,
                     totalInvested = groupInvested,
                     totalRealizedPnL = groupRealized,
+                    totalCurrentValue = groupValue,
+                    totalUnrealizedPnL = groupUnrealized,
+                    baseCurrency = engine.baseCurrency,
                 )
             }
             .sortedBy { it.title }
 
-        val totalInvested = allAssets.fold(BigDecimal.ZERO) { acc, a -> acc.add(a.totalInvested) }
-        val totalRealized = allAssets.fold(BigDecimal.ZERO) { acc, a -> acc.add(a.realizedPnL) }
-        val holdingsCount = allAssets.count { it.totalQuantity > BigDecimal.ZERO }
+        val totalInvested = allAssets.fold(BigDecimal.ZERO) { acc, a ->
+            acc.add(portfolio.assetSummaries[a.id]?.totalInvested ?: a.totalInvested)
+        }
+        val totalRealized = allAssets.fold(BigDecimal.ZERO) { acc, a ->
+            acc.add(portfolio.assetSummaries[a.id]?.realizedPnL ?: a.realizedPnL)
+        }
+        val holdingsCount = allAssets.count { it.totalQuantity > BigDecimal.ZERO || it.status == AssetStatus.ACTIVE }
 
         return AssetsUiState(
             isLoading = false,
@@ -327,6 +468,10 @@ class AssetsViewModel @Inject constructor(
             totalPortfolioRealizedPnL = totalRealized,
             totalHoldingsCount = holdingsCount,
             isEmpty = allAssets.isEmpty(),
+            baseCurrency = portfolio.baseCurrency,
+            totalPortfolioCurrentValue = portfolio.totalAssets,
+            totalPortfolioUnrealizedPnL = portfolio.totalUnrealizedPnL,
+            totalPortfolioLiabilities = portfolio.totalLiabilities,
         )
     }
 

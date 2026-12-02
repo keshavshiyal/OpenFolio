@@ -294,4 +294,69 @@ class AssetRepositoryImplTest {
             selectedAssetId = "asset_rel",
         )
     }
+
+    @Test
+    fun applyMarketQuotesUpdatesCachedPricesAndInsertsValuationHistory() = runTest {
+        val valuationDao = mock<com.openfolio.core.data.local.dao.AssetValuationDao>()
+        val fxRateDao = mock<com.openfolio.core.data.local.dao.FxRateDao>()
+        val repoWithQuotes = AssetRepositoryImpl(
+            database = database,
+            assetDao = assetDao,
+            transactionDao = transactionDao,
+            lotDao = lotDao,
+            runTransaction = { block -> block() },
+            assetValuationDao = valuationDao,
+            fxRateDao = fxRateDao,
+        )
+
+        repoWithQuotes.applyMarketQuotes(
+            listOf(
+                com.openfolio.finance.model.MarketQuote(
+                    assetId = "asset_rel",
+                    unitPrice = BigDecimal("2950.50"),
+                    previousClosePrice = BigDecimal("2900.00"),
+                    currency = "INR",
+                    priceDate = LocalDate.of(2025, 4, 1),
+                    source = "YAHOO",
+                ),
+            ),
+        )
+
+        val assetCaptor = argumentCaptor<AssetEntity>()
+        verify(assetDao).update(assetCaptor.capture())
+        assertEquals(0, BigDecimal("2950.50").compareTo(assetCaptor.firstValue.currentPrice!!))
+        assertEquals(0, BigDecimal("2900.00").compareTo(assetCaptor.firstValue.previousClosePrice!!))
+        assertEquals("YAHOO", assetCaptor.firstValue.currentPriceSource)
+
+        val valCaptor = argumentCaptor<com.openfolio.core.data.local.entity.AssetValuationEntity>()
+        verify(valuationDao).insert(valCaptor.capture())
+        assertEquals(0, BigDecimal("295050.00").compareTo(valCaptor.firstValue.totalValue))
+        assertEquals("YAHOO", valCaptor.firstValue.source)
+    }
+
+    @Test
+    fun recordManualTransactionWithDetailsAllowsNonUnitizedFdDepositWithoutQuantity() = runTest {
+        whenever(assetDao.getAllOnce()).thenReturn(emptyList())
+        whenever(assetDao.getById("hdfc_fd")).thenReturn(null)
+        whenever(database.documentDao()).thenReturn(mock())
+        whenever(transactionDao.getByAssetIdOnce("hdfc_fd")).thenReturn(emptyList())
+
+        val txn = repository.recordManualTransactionWithDetails(
+            assetName = "HDFC FD",
+            assetClass = AssetClass.FD,
+            type = TransactionType.BUY,
+            tradeDate = LocalDate.of(2025, 1, 1),
+            quantity = BigDecimal.ZERO,
+            unitPrice = BigDecimal.ZERO,
+            netAmount = BigDecimal("100000"),
+            currency = "INR",
+            detailsJson = """{"annualRatePct":"7.25"}""",
+        )
+
+        assertEquals(TransactionType.BUY, txn.type)
+        assertEquals(0, BigDecimal("100000").compareTo(txn.netAmount))
+        val insertedAssetCaptor = argumentCaptor<AssetEntity>()
+        verify(assetDao).insert(insertedAssetCaptor.capture())
+        assertEquals("""{"annualRatePct":"7.25"}""", insertedAssetCaptor.firstValue.detailsJson)
+    }
 }

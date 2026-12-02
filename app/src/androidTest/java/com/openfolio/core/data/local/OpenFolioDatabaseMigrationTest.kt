@@ -17,26 +17,19 @@ import org.junit.runner.RunWith
 class OpenFolioDatabaseMigrationTest {
 
     @Test
-    fun migration1To2DropsUnusedTablesAndPreservesExistingAccountRows() {
+    fun databaseUsesVersion1CleanBaselineSchema() {
+        assertEquals(1, OpenFolioDatabase.SCHEMA_VERSION)
+        assertEquals(0, OpenFolioDatabase.MIGRATIONS.size)
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val dbName = "migration_test_${UUID.randomUUID()}.db"
+        val dbName = "schema_v1_test_${UUID.randomUUID()}.db"
         val factory = FrameworkSQLiteOpenHelperFactory()
         val config = SupportSQLiteOpenHelper.Configuration.builder(context)
             .name(dbName)
             .callback(
-                object : SupportSQLiteOpenHelper.Callback(1) {
+                object : SupportSQLiteOpenHelper.Callback(OpenFolioDatabase.SCHEMA_VERSION) {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         db.execSQL(
                             "CREATE TABLE IF NOT EXISTS `account` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `type` TEXT NOT NULL, `institution` TEXT, `accountNumberEncrypted` TEXT, `currency` TEXT NOT NULL, PRIMARY KEY(`id`))",
-                        )
-                        db.execSQL(
-                            "CREATE TABLE IF NOT EXISTS `app_metadata` (`key` TEXT NOT NULL, `value` TEXT NOT NULL, PRIMARY KEY(`key`))",
-                        )
-                        db.execSQL(
-                            "CREATE TABLE IF NOT EXISTS `corporate_action` (`id` TEXT NOT NULL, PRIMARY KEY(`id`))",
-                        )
-                        db.execSQL(
-                            "CREATE TABLE IF NOT EXISTS `valuation` (`id` TEXT NOT NULL, PRIMARY KEY(`id`))",
                         )
                         db.execSQL(
                             "INSERT INTO `account` (`id`, `name`, `type`, `institution`, `accountNumberEncrypted`, `currency`) VALUES ('default_manual', 'Manual Holdings', 'MANUAL', NULL, NULL, 'INR')",
@@ -55,8 +48,6 @@ class OpenFolioDatabaseMigrationTest {
         val helper = factory.create(config)
         try {
             val db = helper.writableDatabase
-            OpenFolioDatabase.MIGRATION_1_2.migrate(db)
-
             val tableNames = mutableSetOf<String>()
             db.query("SELECT name FROM sqlite_master WHERE type = 'table'").use { cursor ->
                 while (cursor.moveToNext()) {
@@ -65,10 +56,6 @@ class OpenFolioDatabaseMigrationTest {
             }
 
             assertTrue(tableNames.contains("account"))
-            assertFalse(tableNames.contains("app_metadata"))
-            assertFalse(tableNames.contains("corporate_action"))
-            assertFalse(tableNames.contains("valuation"))
-
             db.query("SELECT id, name, currency FROM `account` WHERE id = 'default_manual'").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals("default_manual", cursor.getString(0))

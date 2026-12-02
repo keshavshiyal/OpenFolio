@@ -3,13 +3,20 @@ package com.openfolio.core.data.local.export
 import com.openfolio.core.data.local.OpenFolioDatabase
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
+import com.openfolio.core.data.local.entity.AssetValuationEntity
 import com.openfolio.core.data.local.entity.DocumentEntity
+import com.openfolio.core.data.local.entity.FxRateEntity
 import com.openfolio.core.data.local.entity.LotEntity
 import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.domain.calculator.FifoCostBasisCalculator
+import com.openfolio.core.domain.calculator.buildFxRateMap
+import com.openfolio.core.domain.calculator.toEngineAsset
+import com.openfolio.core.domain.calculator.toEngineTransaction
+import com.openfolio.core.domain.calculator.toEngineValuationPoint
 import com.openfolio.core.utils.Rfc4180CsvWriter
 import com.openfolio.feature.assets.toDisplayTitle
+import com.openfolio.finance.engine.PortfolioValuationEngine
 import java.io.BufferedWriter
 import java.io.OutputStream
 import java.io.OutputStreamWriter
@@ -100,6 +107,8 @@ class CsvReportExporterImpl @Inject constructor(
         val transactions = database.transactionDao().getAllOnce()
         val lots = database.lotDao().getAllOnce()
         val documents = database.documentDao().getAllDocumentsOnce()
+        val valuations = runCatching { database.assetValuationDao().getAllOnce() }.getOrDefault(emptyList())
+        val fxRates = runCatching { database.fxRateDao().getAllOnce() }.getOrDefault(emptyList())
 
         exportFromSnapshot(
             reportType = reportType,
@@ -108,6 +117,8 @@ class CsvReportExporterImpl @Inject constructor(
             lots = lots,
             documents = documents,
             outputStream = outputStream,
+            valuations = valuations,
+            fxRates = fxRates,
         )
     }
 
@@ -118,9 +129,18 @@ class CsvReportExporterImpl @Inject constructor(
         lots: List<LotEntity>,
         documents: List<DocumentEntity>,
         outputStream: OutputStream,
+        valuations: List<AssetValuationEntity> = emptyList(),
+        fxRates: List<FxRateEntity> = emptyList(),
     ): CsvReportExportResult {
         val assetsById = assets.associateBy { it.id }
         val docsById = documents.associateBy { it.id }
+        val portfolio = PortfolioValuationEngine.evaluatePortfolio(
+            assets = assets.map { it.toEngineAsset() },
+            transactionsByAsset = transactions.map { it.toEngineTransaction() }.groupBy { it.assetId },
+            valuationsByAsset = valuations.map { it.toEngineValuationPoint() }.groupBy { it.assetId },
+            fxRatesToBase = fxRates.buildFxRateMap("INR"),
+            baseCurrency = "INR",
+        )
 
         val writer = BufferedWriter(OutputStreamWriter(outputStream, StandardCharsets.UTF_8))
         var rowCount = 0
@@ -142,6 +162,8 @@ class CsvReportExporterImpl @Inject constructor(
                             "Current Value",
                             "Unrealized P&L",
                             "Realized P&L",
+                            "XIRR (%)",
+                            "Valuation Method",
                             "Identifiers",
                             "Last Updated",
                         ),
@@ -151,24 +173,25 @@ class CsvReportExporterImpl @Inject constructor(
                         .sortedWith(compareBy<AssetEntity> { it.assetClass.name }.thenBy { it.displayName.lowercase() })
 
                     for (asset in activeHoldings) {
-                        val currentValue = asset.currentPrice?.let {
-                            asset.totalQuantity.multiply(it).setScale(2, RoundingMode.HALF_UP)
-                        }
-                        val unrealizedPnl = currentValue?.subtract(asset.totalInvested)
+                        val summary = portfolio.assetSummaries[asset.id]
+                        val currentValue = summary?.currentValue
+                        val unrealizedPnl = summary?.unrealizedPnL
                         csv.writeNext(
                             arrayOf(
                                 asset.id,
                                 asset.displayName,
                                 asset.assetClass.toDisplayTitle(),
-                                asset.status.name,
+                                (summary?.status?.name ?: asset.status.name),
                                 asset.currency,
-                                formatQty(asset.totalQuantity),
-                                formatMoney(asset.averageCost),
-                                formatMoney(asset.totalInvested),
-                                asset.currentPrice?.let(::formatMoney).orEmpty(),
+                                formatQty(summary?.totalQuantity ?: asset.totalQuantity),
+                                formatUnitCost(summary?.averageCost ?: asset.averageCost),
+                                formatMoney(summary?.totalInvested ?: asset.totalInvested),
+                                (summary?.currentUnitPrice ?: asset.currentPrice)?.let(::formatUnitCost).orEmpty(),
                                 currentValue?.let(::formatMoney).orEmpty(),
                                 unrealizedPnl?.let(::formatMoney).orEmpty(),
-                                formatMoney(asset.realizedPnL),
+                                formatMoney(summary?.realizedPnL ?: asset.realizedPnL),
+                                summary?.xirrPercent?.let(::formatMoney).orEmpty(),
+                                summary?.valuationMethod?.name.orEmpty(),
                                 formatIdentifiers(asset.identifiersJson),
                                 displayInstantFormatter.format(Instant.ofEpochMilli(asset.updatedAt)),
                             ),
@@ -194,12 +217,16 @@ class CsvReportExporterImpl @Inject constructor(
                             "Current Qty",
                             "Avg Cost Basis",
                             "Current Invested",
+                            "Current Value",
                             "Realized P&L",
+                            "Unrealized P&L",
+                            "XIRR (%)",
                         ),
                     )
                     val txnsByAsset = transactions.groupBy { it.assetId }
                     for (asset in assets.sortedBy { it.displayName.lowercase() }) {
                         val assetTxns = txnsByAsset[asset.id].orEmpty()
+                        val summary = portfolio.assetSummaries[asset.id]
                         var boughtQty = BigDecimal.ZERO
                         var boughtAmt = BigDecimal.ZERO
                         var soldQty = BigDecimal.ZERO
@@ -209,7 +236,7 @@ class CsvReportExporterImpl @Inject constructor(
 
                         for (tx in assetTxns) {
                             when (tx.type) {
-                                TransactionType.BUY, TransactionType.TRANSFER_IN -> {
+                                TransactionType.BUY, TransactionType.TRANSFER_IN, TransactionType.REINVESTMENT -> {
                                     boughtQty = boughtQty.add(tx.quantity ?: BigDecimal.ZERO)
                                     boughtAmt = boughtAmt.add(tx.netAmount)
                                 }
@@ -235,7 +262,7 @@ class CsvReportExporterImpl @Inject constructor(
                                 asset.id,
                                 asset.displayName,
                                 asset.assetClass.toDisplayTitle(),
-                                asset.status.name,
+                                (summary?.status?.name ?: asset.status.name),
                                 assetTxns.size.toString(),
                                 formatQty(boughtQty),
                                 formatMoney(boughtAmt),
@@ -243,10 +270,13 @@ class CsvReportExporterImpl @Inject constructor(
                                 formatMoney(soldAmt),
                                 formatMoney(incomeAmt),
                                 formatMoney(chargesAmt),
-                                formatQty(asset.totalQuantity),
-                                formatMoney(asset.averageCost),
-                                formatMoney(asset.totalInvested),
-                                formatMoney(asset.realizedPnL),
+                                formatQty(summary?.totalQuantity ?: asset.totalQuantity),
+                                formatUnitCost(summary?.averageCost ?: asset.averageCost),
+                                formatMoney(summary?.totalInvested ?: asset.totalInvested),
+                                (summary?.currentValue ?: asset.totalInvested).let(::formatMoney),
+                                formatMoney(summary?.realizedPnL ?: asset.realizedPnL),
+                                summary?.unrealizedPnL?.let(::formatMoney).orEmpty(),
+                                summary?.xirrPercent?.let(::formatMoney).orEmpty(),
                             ),
                         )
                         rowCount++
@@ -448,15 +478,21 @@ class CsvReportExporterImpl @Inject constructor(
                             "Proceeds / Income",
                             "FIFO Cost Basis",
                             "Realized Gain / Loss",
+                            "STCG",
+                            "LTCG",
                             "Currency",
                             "Broker",
                             "Source Document",
                             "Transaction ID",
                         ),
                     )
-                    val gainsByTxnId = mutableMapOf<String, BigDecimal>()
-                    transactions.groupBy { it.assetId }.forEach { (_, assetTxns) ->
-                        gainsByTxnId.putAll(FifoCostBasisCalculator.calculateTransactionGains(assetTxns))
+                    val detailedGains = portfolio.assetSummaries.values
+                        .flatMap { it.transactionGains.entries }
+                        .associate { it.key to it.value }
+                    val fallbackDetailed = if (detailedGains.isEmpty()) {
+                        FifoCostBasisCalculator.calculateTransactionGainsDetailed(transactions, assetsById)
+                    } else {
+                        null
                     }
                     val events = transactions
                         .filter {
@@ -464,7 +500,9 @@ class CsvReportExporterImpl @Inject constructor(
                                 TransactionType.SELL,
                                 TransactionType.TRANSFER_OUT,
                                 TransactionType.DIVIDEND,
+                                TransactionType.REINVESTMENT,
                                 TransactionType.INTEREST,
+                                TransactionType.RETURN_OF_CAPITAL,
                                 TransactionType.BONUS,
                                 TransactionType.SPLIT,
                             )
@@ -477,14 +515,20 @@ class CsvReportExporterImpl @Inject constructor(
                     for (tx in events) {
                         val asset = assetsById[tx.assetId]
                         val docName = tx.documentId?.let { docsById[it]?.fileName } ?: "Manual"
-                        val gain = gainsByTxnId[tx.id]
-                        val costBasis = if (gain != null) {
+                        val detail = detailedGains[tx.id]
+                        val gain = detail?.realizedGain ?: fallbackDetailed?.gainsByTransactionId?.get(tx.id)
+                        val isSelfTransfer = detail?.isSelfTransfer == true ||
+                            tx.id in fallbackDetailed?.selfTransferTransactionIds.orEmpty()
+                        val costBasis = detail?.matchedCostBasis ?: if (gain != null && !isSelfTransfer) {
                             tx.netAmount.subtract(gain).setScale(2, RoundingMode.HALF_UP)
                         } else {
                             BigDecimal.ZERO
                         }
-                        val effectiveGain = when (tx.type) {
-                            TransactionType.DIVIDEND, TransactionType.INTEREST -> tx.netAmount
+                        val effectiveGain = when {
+                            isSelfTransfer -> BigDecimal.ZERO
+                            tx.type == TransactionType.DIVIDEND ||
+                                tx.type == TransactionType.REINVESTMENT ||
+                                tx.type == TransactionType.INTEREST -> tx.netAmount
                             else -> gain ?: BigDecimal.ZERO
                         }
                         csv.writeNext(
@@ -494,10 +538,12 @@ class CsvReportExporterImpl @Inject constructor(
                                 asset?.assetClass?.toDisplayTitle().orEmpty(),
                                 tx.type.name,
                                 tx.quantity?.let(::formatQty).orEmpty(),
-                                tx.unitPrice?.let(::formatMoney).orEmpty(),
+                                tx.unitPrice?.let(::formatUnitCost).orEmpty(),
                                 formatMoney(tx.netAmount),
                                 formatMoney(costBasis),
                                 formatMoney(effectiveGain),
+                                formatMoney(detail?.stcgGain ?: BigDecimal.ZERO),
+                                formatMoney(detail?.ltcgGain ?: BigDecimal.ZERO),
                                 tx.currency,
                                 tx.broker.orEmpty(),
                                 docName,
@@ -523,6 +569,15 @@ class CsvReportExporterImpl @Inject constructor(
 
     private fun formatMoney(value: BigDecimal): String =
         value.setScale(2, RoundingMode.HALF_UP).toPlainString()
+
+    private fun formatUnitCost(value: BigDecimal): String {
+        val absVal = value.abs()
+        return if (absVal > BigDecimal.ZERO && absVal < BigDecimal.ONE) {
+            value.setScale(8, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+        } else {
+            value.setScale(2, RoundingMode.HALF_UP).toPlainString()
+        }
+    }
 
     private fun formatIdentifiers(identifiersJson: String): String {
         val obj = runCatching { JSONObject(identifiersJson) }.getOrNull() ?: return ""

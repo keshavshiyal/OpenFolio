@@ -8,7 +8,10 @@ import com.openfolio.core.data.local.entity.ColumnMappingEntity
 import com.openfolio.core.data.local.entity.DocumentEntity
 import com.openfolio.core.data.local.entity.DocumentStatus
 import com.openfolio.core.data.local.entity.DraftTransactionEntity
+import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.data.remote.ai.AiCarryOverContext
+import com.openfolio.core.domain.calculator.toEngineAssetClass
+import com.openfolio.core.domain.calculator.toEngineTransactionType
 import com.openfolio.core.domain.repository.AiBatchProcessResult
 import com.openfolio.core.domain.repository.AiBatchStopReason
 import com.openfolio.core.domain.repository.AiExtractionException
@@ -743,22 +746,18 @@ class ReviewViewModel @Inject constructor(
     }
 
     private fun isDraftFlaggedForReview(draft: DraftTransactionEntity): Boolean {
-        if (draft.confidence < 80) return true
-        val type = draft.transactionType.trim().uppercase()
-        if (type !in setOf("BUY", "SELL", "TRANSFER_IN", "TRANSFER_OUT")) return false
-        val qty = draft.quantity.replace(",", "").replace("₹", "").trim().toBigDecimalOrNull()?.abs() ?: return true
-        val price = draft.price.replace(",", "").replace("₹", "").trim().toBigDecimalOrNull()?.abs() ?: return true
-        val net = draft.netAmount.replace(",", "").replace("₹", "").trim().toBigDecimalOrNull()?.abs() ?: return true
-        if (qty.compareTo(BigDecimal.ZERO) <= 0 ||
-            price.compareTo(BigDecimal.ZERO) <= 0 ||
-            net.compareTo(BigDecimal.ZERO) <= 0
-        ) {
-            return false
-        }
-        val expected = qty.multiply(price)
-        val diff = expected.subtract(net).abs()
-        val tolerance = maxOf(BigDecimal("1.00"), expected.multiply(BigDecimal("0.05")))
-        return diff > tolerance
+        val appClass = runCatching {
+            AssetClass.valueOf(draft.assetClass.trim().uppercase())
+        }.getOrDefault(AssetClass.STOCK)
+        val (txType, _) = TransactionType.normalizeOrOther(draft.transactionType)
+        return com.openfolio.finance.math.DraftMathValidator.isFlaggedForReview(
+            confidence = draft.confidence,
+            assetClass = appClass.toEngineAssetClass(),
+            transactionType = txType.toEngineTransactionType(),
+            quantityRaw = draft.quantity,
+            priceRaw = draft.price,
+            netAmountRaw = draft.netAmount,
+        )
     }
 
     private fun tryEnterActionState(target: ReviewActionState): Boolean {
@@ -784,7 +783,7 @@ class ReviewViewModel @Inject constructor(
         const val KEY_DOCUMENT_ID = "documentId"
         const val KEY_SELECTED_DRAFT_IDS = "review_selected_draft_ids"
         const val KEY_HAS_EXPLICIT_SELECTION = "review_has_explicit_selection"
-        val SUPPORTED_TRANSACTION_TYPES = setOf("BUY", "SELL", "DIVIDEND", "INTEREST", "FEE", "TAX")
+        val SUPPORTED_TRANSACTION_TYPES = TransactionType.entries.map { it.name }.toSet()
     }
 }
 

@@ -1,14 +1,23 @@
 package com.openfolio.core.domain.usecase
 
 import com.openfolio.core.data.local.dao.AssetDao
+import com.openfolio.core.data.local.dao.AssetValuationDao
+import com.openfolio.core.data.local.dao.DailyDeltaEntryRow
 import com.openfolio.core.data.local.dao.DailyNetWorthDelta
+import com.openfolio.core.data.local.dao.FxRateDao
 import com.openfolio.core.data.local.dao.TransactionDao
 import com.openfolio.core.data.local.entity.AssetClass
-import com.openfolio.core.data.local.entity.AssetStatus
 import com.openfolio.core.data.local.entity.TransactionType
+import com.openfolio.core.data.repository.SettingsRepository
+import com.openfolio.core.domain.calculator.buildFxRateMap
+import com.openfolio.core.domain.calculator.toEngineAsset
+import com.openfolio.core.domain.calculator.toEngineAssetClass
+import com.openfolio.core.domain.calculator.toEngineTransaction
+import com.openfolio.core.domain.calculator.toEngineValuationPoint
 import com.openfolio.core.domain.model.DashboardAllocation
 import com.openfolio.core.domain.model.DashboardData
 import com.openfolio.core.domain.model.RecentTransactionSummary
+import com.openfolio.finance.engine.PortfolioValuationEngine
 import java.math.BigDecimal
 import java.math.RoundingMode
 import javax.inject.Inject
@@ -20,48 +29,111 @@ import kotlinx.coroutines.flow.map
 class GetDashboardDataUseCase @Inject constructor(
     private val transactionDao: TransactionDao,
     private val assetDao: AssetDao? = null,
+    private val assetValuationDao: AssetValuationDao? = null,
+    private val fxRateDao: FxRateDao? = null,
+    private val settingsRepository: SettingsRepository? = null,
 ) {
     operator fun invoke(): Flow<DashboardData> {
-        val assetAmountsFlow = transactionDao.getTotalAssetAmountsFlow().map { amounts ->
-            amounts.fold(BigDecimal.ZERO) { acc, value -> acc.add(value) }
-        }
-        val liabilities = transactionDao.getTotalLiabilityAmountsFlow().map { amounts ->
-            amounts.fold(BigDecimal.ZERO) { acc, value -> acc.add(value) }
-        }
         val totalCountFlow = transactionDao.getTotalTransactionCount()
         val recentTxnsFlow = transactionDao.getRecentTransactions(5)
-        val allocationEntriesFlow = transactionDao.getAllocationEntriesFlow()
         val deltaEntriesFlow = transactionDao.getDailyDeltaEntriesFlow()
-        val assetEntitiesFlow = assetDao?.getAll() ?: flowOf(emptyList())
+
+        if (assetDao == null) {
+            val assetAmountsFlow = transactionDao.getTotalAssetAmountsFlow().map { amounts ->
+                amounts.fold(BigDecimal.ZERO) { acc, value -> acc.add(value) }
+            }
+            val liabilitiesFlow = transactionDao.getTotalLiabilityAmountsFlow().map { amounts ->
+                amounts.fold(BigDecimal.ZERO) { acc, value -> acc.add(value) }
+            }
+            val allocationEntriesFlow = transactionDao.getAllocationEntriesFlow()
+
+            return combine(
+                combine(assetAmountsFlow, liabilitiesFlow, totalCountFlow) { a, l, c -> Triple(a, l, c) },
+                recentTxnsFlow,
+                allocationEntriesFlow,
+                deltaEntriesFlow,
+            ) { (fallbackAssetTotal, totalLiabilities, totalCount), recentTransactions, allocationEntries, deltaEntries ->
+                val netWorth = fallbackAssetTotal.subtract(totalLiabilities)
+                val recentActivityItems = recentTransactions.map { txn ->
+                    RecentTransactionSummary(
+                        transaction = txn,
+                        assetDisplayName = formatAssetIdNicely(txn.assetId),
+                    )
+                }
+                val allocationsByClass = allocationEntries
+                    .groupBy { it.assetClass }
+                    .mapNotNull { (assetClass, entries) ->
+                        val sum = entries.fold(BigDecimal.ZERO) { acc, entry -> acc.add(entry.grossAmount) }
+                        if (sum > BigDecimal.ZERO) assetClass to sum else null
+                    }
+                    .sortedByDescending { it.second }
+                val totalAllocAmount = allocationsByClass.fold(BigDecimal.ZERO) { acc, (_, sum) -> acc.add(sum) }
+                val hundred = BigDecimal("100")
+                val allocations = if (totalAllocAmount > BigDecimal.ZERO) {
+                    allocationsByClass.map { (assetClass, sum) ->
+                        val pct = sum.multiply(hundred).divide(totalAllocAmount, 0, RoundingMode.HALF_UP).toInt()
+                        DashboardAllocation(
+                            label = assetClass.toDisplayName(),
+                            percentage = pct,
+                            amountBase = sum,
+                        )
+                    }.filter { it.percentage > 0 }
+                } else {
+                    emptyList()
+                }
+                DashboardData(
+                    netWorth = netWorth,
+                    totalAssets = fallbackAssetTotal,
+                    totalLiabilities = totalLiabilities,
+                    recentTransactions = recentTransactions,
+                    recentActivityItems = recentActivityItems,
+                    allocations = allocations,
+                    totalTransactions = totalCount,
+                    dailyDeltas = buildDailyDeltas(deltaEntries),
+                )
+            }
+        }
+
+        val assetEntitiesFlow = assetDao.getAll()
+        val allTransactionsFlow = transactionDao.getAll()
+        val valuationsFlow = assetValuationDao?.getAll() ?: flowOf(emptyList())
+        val fxRatesFlow = fxRateDao?.getAll() ?: flowOf(emptyList())
+        val baseCurrencyFlow = settingsRepository?.baseCurrencyFlow ?: flowOf("INR")
+
+        val engineInputsFlow = combine(
+            assetEntitiesFlow,
+            allTransactionsFlow,
+            valuationsFlow,
+            fxRatesFlow,
+            baseCurrencyFlow,
+        ) { assets, allTxns, valuations, fxRates, baseCurrency ->
+            EngineInputBundle(assets, allTxns, valuations, fxRates, baseCurrency)
+        }
 
         return combine(
-            combine(assetAmountsFlow, liabilities, totalCountFlow) { a, l, c -> Triple(a, l, c) },
+            engineInputsFlow,
+            totalCountFlow,
             recentTxnsFlow,
-            allocationEntriesFlow,
             deltaEntriesFlow,
-            assetEntitiesFlow,
-        ) { (fallbackAssetTotal, totalLiabilities, totalCount), recentTransactions, allocationEntries, deltaEntries, assetEntities ->
-            val totalAssets = if (assetDao != null) {
-                val activeHoldingsValuation = assetEntities
-                    .filter { it.status == AssetStatus.ACTIVE }
-                    .fold(BigDecimal.ZERO) { acc, asset ->
-                        val marketOrCost = asset.currentPrice
-                            ?.takeIf { it > BigDecimal.ZERO && asset.totalQuantity > BigDecimal.ZERO }
-                            ?.multiply(asset.totalQuantity)
-                            ?.setScale(2, RoundingMode.HALF_UP)
-                            ?: asset.totalInvested
-                        acc.add(marketOrCost)
-                    }
-                val totalRealizedPnL = assetEntities.fold(BigDecimal.ZERO) { acc, asset ->
-                    acc.add(asset.realizedPnL)
-                }
-                activeHoldingsValuation.add(totalRealizedPnL).max(BigDecimal.ZERO)
-            } else {
-                fallbackAssetTotal
-            }
-            val netWorth = totalAssets.subtract(totalLiabilities)
-            val assetsById = assetEntities.associateBy { it.id }
+        ) { bundle, totalCount, recentTransactions, deltaEntries ->
+            val engineAssets = bundle.assets.map { it.toEngineAsset() }
+            val engineTxnsByAsset = bundle.allTxns
+                .map { it.toEngineTransaction() }
+                .groupBy { it.assetId }
+            val engineValuationsByAsset = bundle.valuations
+                .map { it.toEngineValuationPoint() }
+                .groupBy { it.assetId }
+            val fxMap = bundle.fxRates.buildFxRateMap(bundle.baseCurrency)
 
+            val summary = PortfolioValuationEngine.evaluatePortfolio(
+                assets = engineAssets,
+                transactionsByAsset = engineTxnsByAsset,
+                valuationsByAsset = engineValuationsByAsset,
+                fxRatesToBase = fxMap,
+                baseCurrency = bundle.baseCurrency,
+            )
+
+            val assetsById = bundle.assets.associateBy { it.id }
             val recentActivityItems = recentTransactions.map { txn ->
                 val displayName = assetsById[txn.assetId]?.displayName
                     ?: formatAssetIdNicely(txn.assetId)
@@ -71,67 +143,65 @@ class GetDashboardDataUseCase @Inject constructor(
                 )
             }
 
-            val allocationsByClass = allocationEntries
-                .groupBy { it.assetClass }
-                .mapNotNull { (assetClass, entries) ->
-                    val sum = entries.fold(BigDecimal.ZERO) { acc, entry -> acc.add(entry.grossAmount) }
-                    if (sum > BigDecimal.ZERO) assetClass to sum else null
-                }
-                .sortedByDescending { it.second }
-
-            val totalAllocAmount = allocationsByClass.fold(BigDecimal.ZERO) { acc, (_, sum) -> acc.add(sum) }
-            val hundred = BigDecimal("100")
-            val allocations = if (totalAllocAmount > BigDecimal.ZERO) {
-                allocationsByClass.map { (assetClass, sum) ->
-                    val pct = sum.multiply(hundred)
-                        .divide(totalAllocAmount, 0, RoundingMode.HALF_UP)
-                        .toInt()
-                    DashboardAllocation(
-                        label = assetClass.toDisplayName(),
-                        percentage = pct,
-                    )
-                }.filter { it.percentage > 0 }
-            } else {
-                emptyList()
+            val allocations = summary.allocations.map { slice ->
+                DashboardAllocation(
+                    label = slice.label,
+                    percentage = slice.percentage,
+                    amountBase = slice.amountBase,
+                )
             }
 
-            val dailyDeltas = deltaEntries
-                .groupBy { it.tradeDate }
-                .toSortedMap()
-                .map { (tradeDate, entries) ->
-                    val delta = entries.fold(BigDecimal.ZERO) { acc, entry ->
-                        val signed = when (entry.type) {
-                            TransactionType.BUY,
-                            TransactionType.TRANSFER_IN,
-                            TransactionType.INTEREST,
-                            TransactionType.DIVIDEND,
-                            TransactionType.BONUS,
-                            -> entry.grossAmount
-                            TransactionType.SELL,
-                            TransactionType.TRANSFER_OUT,
-                            TransactionType.FEE,
-                            TransactionType.TAX,
-                            TransactionType.CHARGE,
-                            -> entry.grossAmount.negate()
-                            else -> BigDecimal.ZERO
-                        }
-                        acc.add(signed)
-                    }
-                    DailyNetWorthDelta(tradeDate = tradeDate, delta = delta)
-                }
-
             DashboardData(
-                netWorth = netWorth,
-                totalAssets = totalAssets,
-                totalLiabilities = totalLiabilities,
+                netWorth = summary.netWorth,
+                totalAssets = summary.totalAssets,
+                totalLiabilities = summary.totalLiabilities,
                 recentTransactions = recentTransactions,
                 recentActivityItems = recentActivityItems,
                 allocations = allocations,
                 totalTransactions = totalCount,
-                dailyDeltas = dailyDeltas,
+                dailyDeltas = buildDailyDeltas(deltaEntries),
+                baseCurrency = summary.baseCurrency,
+                totalInvested = summary.totalInvested,
+                totalUnrealizedPnL = summary.totalUnrealizedPnL,
+                totalUnrealizedPnLPercent = summary.totalUnrealizedPnLPercent,
+                totalRealizedPnL = summary.totalRealizedPnL,
+                totalIncome = summary.totalIncome,
+                totalCharges = summary.totalCharges,
+                netTotalReturn = summary.netTotalReturn,
+                dayChangeAmount = summary.dayChangeAmount,
+                dayChangePercent = summary.dayChangePercent,
+                portfolioXirrPercent = summary.portfolioXirrPercent,
+                portfolioSummary = summary,
             )
         }
     }
+
+    private fun buildDailyDeltas(deltaEntries: List<DailyDeltaEntryRow>): List<DailyNetWorthDelta> =
+        deltaEntries
+            .groupBy { it.tradeDate }
+            .toSortedMap()
+            .map { (tradeDate, entries) ->
+                val delta = entries.fold(BigDecimal.ZERO) { acc, entry ->
+                    val signed = when (entry.type) {
+                        TransactionType.BUY,
+                        TransactionType.TRANSFER_IN,
+                        TransactionType.REINVESTMENT,
+                        TransactionType.INTEREST,
+                        TransactionType.DIVIDEND,
+                        TransactionType.BONUS,
+                        -> entry.grossAmount
+                        TransactionType.SELL,
+                        TransactionType.TRANSFER_OUT,
+                        TransactionType.FEE,
+                        TransactionType.TAX,
+                        TransactionType.CHARGE,
+                        -> entry.grossAmount.negate()
+                        else -> BigDecimal.ZERO
+                    }
+                    acc.add(signed)
+                }
+                DailyNetWorthDelta(tradeDate = tradeDate, delta = delta)
+            }
 
     private fun formatAssetIdNicely(assetId: String): String {
         if (assetId.isBlank()) return assetId
@@ -144,17 +214,13 @@ class GetDashboardDataUseCase @Inject constructor(
             }
     }
 
-    private fun AssetClass.toDisplayName(): String = when (this) {
-        AssetClass.STOCK -> "Equity"
-        AssetClass.MUTUAL_FUND -> "Mutual funds"
-        AssetClass.BOND -> "Bonds"
-        AssetClass.SGB -> "SGB"
-        AssetClass.FD -> "Fixed deposits"
-        AssetClass.HOUSE, AssetClass.LAND -> "Real estate"
-        AssetClass.VEHICLE -> "Vehicles"
-        AssetClass.CRYPTO -> "Crypto"
-        AssetClass.GOLD -> "Gold"
-        AssetClass.CASH -> "Cash"
-        AssetClass.OTHER -> "Other"
-    }
+    private fun AssetClass.toDisplayName(): String = toEngineAssetClass().dashboardGroupLabel
+
+    private data class EngineInputBundle(
+        val assets: List<com.openfolio.core.data.local.entity.AssetEntity>,
+        val allTxns: List<com.openfolio.core.data.local.entity.TransactionEntity>,
+        val valuations: List<com.openfolio.core.data.local.entity.AssetValuationEntity>,
+        val fxRates: List<com.openfolio.core.data.local.entity.FxRateEntity>,
+        val baseCurrency: String,
+    )
 }

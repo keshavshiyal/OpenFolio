@@ -979,6 +979,8 @@ class AppBackupManagerImpl @Inject constructor(
             "draft_transactions",
             "lot",
             "txn",
+            "asset_valuation",
+            "fx_rate",
         )
         private val PREFERRED_DELETE_ORDER = PREFERRED_INSERT_ORDER.asReversed()
     }

@@ -30,4 +30,6 @@ data class LotEntity(
     val remainingQuantity: BigDecimal,
     val costPerUnit: BigDecimal,
     val sourceTransactionId: String,
+    val accountId: String = "default_account",
+    val lockedUntilDate: LocalDate? = null,
 )

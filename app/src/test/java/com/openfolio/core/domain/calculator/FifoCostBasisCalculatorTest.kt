@@ -268,7 +268,8 @@ class FifoCostBasisCalculatorTest {
         val result = FifoCostBasisCalculator.calculate("asset_rel", listOf(sell))
         assertEquals(0, BigDecimal.ZERO.compareTo(result.totalQuantity))
         assertEquals(0, BigDecimal.ZERO.compareTo(result.totalInvested))
-        assertEquals(0, BigDecimal("5000.00").compareTo(result.realizedPnL))
+        // Unmatched sells must not fabricate 100% pure-profit gains without a cost basis
+        assertEquals(0, BigDecimal.ZERO.compareTo(result.realizedPnL))
         assertTrue(result.hasUnknownCostBasis)
         assertEquals(0, BigDecimal("50").compareTo(result.unmatchedSellQuantity))
 

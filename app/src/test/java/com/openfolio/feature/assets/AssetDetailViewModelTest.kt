@@ -457,4 +457,49 @@ class AssetDetailViewModelTest {
         assertNull(viewModel.uiState.value.errorMessage)
         assertFalse(viewModel.uiState.value.isSaving)
     }
+
+    @Test
+    fun evaluatesLiveMarketValuationDayChangeAndDelegatesValuationUpdate() = runTest {
+        var recordedUnitPrice: BigDecimal? = null
+        val quotedAsset = sampleAsset.copy(
+            currentPrice = BigDecimal("2800.00"),
+            previousClosePrice = BigDecimal("2700.00"),
+            currentPriceSource = "NSE",
+        )
+        assetFlow.value = quotedAsset
+        val repoWithValuation = object : AssetRepository by fakeRepository {
+            override suspend fun recordAssetValuation(
+                assetId: String,
+                unitPrice: BigDecimal?,
+                totalValue: BigDecimal?,
+                previousClosePrice: BigDecimal?,
+                valuationDate: LocalDate,
+                source: String,
+                notes: String?,
+            ) {
+                recordedUnitPrice = unitPrice
+            }
+        }
+        val viewModel = AssetDetailViewModel(assetRepository = repoWithValuation)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        viewModel.loadAsset("asset_rel")
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(0, BigDecimal("280000.00").compareTo(state.currentValue!!))
+        assertEquals(0, BigDecimal("30000.00").compareTo(state.unrealizedPnL!!))
+        assertEquals(0, BigDecimal("10000.00").compareTo(state.valuationSummary?.dayChangeAmount!!))
+
+        viewModel.recordValuation(
+            unitPrice = BigDecimal("2900.00"),
+            totalValue = null,
+            previousClosePrice = BigDecimal("2800.00"),
+            valuationDate = LocalDate.now(),
+            notes = "Closing tick",
+        )
+        advanceUntilIdle()
+        assertEquals(0, BigDecimal("2900.00").compareTo(recordedUnitPrice!!))
+    }
 }

@@ -120,6 +120,7 @@ ksp {
 }
 
 dependencies {
+    implementation(project(":finance-engine"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.ui)

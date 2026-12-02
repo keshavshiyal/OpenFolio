@@ -65,13 +65,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.openfolio.core.data.local.AssetDetailsCodec
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.TransactionType
+import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.core.utils.AssetNameNormalizer
 import com.openfolio.core.utils.DateParser
 import com.openfolio.feature.assets.toDisplayTitle
+import com.openfolio.finance.model.AssetParameters
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
@@ -95,6 +98,9 @@ data class ManualTransactionInput(
     val broker: String? = null,
     val tickerOrIsin: String? = null,
     val selectedAssetId: String? = null,
+    val currency: String = "INR",
+    val fxRate: BigDecimal? = null,
+    val detailsJson: String? = null,
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -123,6 +129,12 @@ fun ManualEntryBottomSheet(
     var selectedType by rememberSaveable { mutableStateOf(TransactionType.BUY) }
     var typeDropdownExpanded by rememberSaveable { mutableStateOf(false) }
 
+    var selectedCurrency by rememberSaveable { mutableStateOf("INR") }
+    var fxRateText by rememberSaveable { mutableStateOf("") }
+    var annualRateText by rememberSaveable { mutableStateOf("") }
+    var tenureOrMonthsText by rememberSaveable { mutableStateOf("") }
+    var maturityOrStartDateText by rememberSaveable { mutableStateOf("") }
+
     val today = remember { LocalDate.now() }
     var tradeDateText by rememberSaveable { mutableStateOf(today.format(DateTimeFormatter.ISO_LOCAL_DATE)) }
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
@@ -148,24 +160,36 @@ fun ManualEntryBottomSheet(
     val amountBd = netAmountText.replace(",", "").trim().toBigDecimalOrNull()
     val feesBd = feesText.replace(",", "").trim().ifBlank { "0" }.toBigDecimalOrNull()
     val taxesBd = taxesText.replace(",", "").trim().ifBlank { "0" }.toBigDecimalOrNull()
+    val fxRateBd = fxRateText.replace(",", "").trim().takeIf(String::isNotBlank)?.toBigDecimalOrNull()
 
-    val isQuantityRequired = selectedType in setOf(
+    val effectiveClass = selectedExistingAsset?.assetClass ?: selectedClass
+    val isUnitizedClass = effectiveClass !in NON_UNITIZED_MANUAL_CLASSES
+
+    val isQuantityRequired = isUnitizedClass && selectedType in setOf(
         TransactionType.BUY,
         TransactionType.SELL,
+        TransactionType.REINVESTMENT,
         TransactionType.TRANSFER_IN,
         TransactionType.TRANSFER_OUT,
         TransactionType.BONUS,
         TransactionType.SPLIT,
+        TransactionType.UNIT_DEDUCTION,
     )
-    val isPriceRequired = selectedType == TransactionType.BUY || selectedType == TransactionType.SELL
-    val isCashAmountRequired = selectedType in setOf(
+    val isPriceRequired = isUnitizedClass &&
+        (selectedType == TransactionType.BUY || selectedType == TransactionType.SELL || selectedType == TransactionType.REINVESTMENT)
+    val isCashAmountRequired = !isUnitizedClass || selectedType in setOf(
         TransactionType.DIVIDEND,
         TransactionType.INTEREST,
         TransactionType.FEE,
         TransactionType.TAX,
         TransactionType.CHARGE,
+        TransactionType.REPAYMENT,
+        TransactionType.VALUATION,
+        TransactionType.RETURN_OF_CAPITAL,
     )
-    val isSellOrOut = selectedType == TransactionType.SELL || selectedType == TransactionType.TRANSFER_OUT
+    val isSellOrOut = isUnitizedClass &&
+        (selectedType == TransactionType.SELL || selectedType == TransactionType.TRANSFER_OUT || selectedType == TransactionType.UNIT_DEDUCTION)
+    val currencySymbol = currencySymbolFor(selectedCurrency)
 
     val cleanId = tickerOrIsinText.trim().uppercase()
     val isIsinCandidate = cleanId.length == 12 && cleanId.take(2).all { it.isLetter() }
@@ -200,14 +224,14 @@ fun ManualEntryBottomSheet(
         }
     }
 
-    val oversellError: String? = remember(isSellOrOut, selectedExistingAsset, nearMatchSuggestion, qtyBd, cleanName) {
+    val oversellError: String? = remember(isSellOrOut, selectedExistingAsset, nearMatchSuggestion, qtyBd, cleanName, isUnitizedClass) {
         if (!isSellOrOut) return@remember null
         val target = selectedExistingAsset ?: nearMatchSuggestion
         if (target == null) {
             if (cleanName.isNotBlank()) "Select an existing asset with holdings before recording ${selectedType.name}." else null
-        } else if (target.totalQuantity <= BigDecimal.ZERO) {
+        } else if (isUnitizedClass && target.totalQuantity <= BigDecimal.ZERO) {
             "${target.displayName} has 0 units held."
-        } else if (qtyBd != null && qtyBd > target.totalQuantity) {
+        } else if (isUnitizedClass && qtyBd != null && qtyBd > target.totalQuantity) {
             "Exceeds held quantity (${target.totalQuantity.stripTrailingZeros().toPlainString()} units available)."
         } else {
             null
@@ -232,6 +256,7 @@ fun ManualEntryBottomSheet(
     }
     val areChargesValid = (feesBd != null && feesBd >= BigDecimal.ZERO) &&
         (taxesBd != null && taxesBd >= BigDecimal.ZERO)
+    val isFxValid = selectedCurrency == "INR" || fxRateText.isBlank() || (fxRateBd != null && fxRateBd > BigDecimal.ZERO)
 
     val isFormValid = !isSaving &&
         isAssetNameValid &&
@@ -240,6 +265,7 @@ fun ManualEntryBottomSheet(
         isPriceValid &&
         isAmountValid &&
         areChargesValid &&
+        isFxValid &&
         isIsinOrTickerValid &&
         oversellError == null
 
@@ -247,6 +273,7 @@ fun ManualEntryBottomSheet(
         selectedExistingAssetId = asset.id
         assetName = asset.displayName
         selectedClass = asset.assetClass
+        selectedCurrency = asset.currency
         val ids = extractPreferredIdentifier(asset.identifiersJson)
         if (ids != null) {
             tickerOrIsinText = ids
@@ -706,7 +733,7 @@ fun ManualEntryBottomSheet(
                                 submitError = null
                                 recomputeNetAmount(newPrice = newPrice)
                             },
-                            label = { Text(if (isPriceRequired) "Unit Price (₹)" else "Price (₹)") },
+                            label = { Text(if (isPriceRequired) "Unit Price ($currencySymbol)" else "Price ($currencySymbol)") },
                             isError = unitPriceText.isNotBlank() && priceBd == null,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
@@ -753,7 +780,7 @@ fun ManualEntryBottomSheet(
                             unitPriceText = amt.divide(qty, 4, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
                         }
                     },
-                    label = { Text("Total / Net Amount (₹) *") },
+                    label = { Text("Total / Net Amount ($currencySymbol) *") },
                     isError = netAmountText.isNotBlank() && !isAmountValid,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -773,7 +800,7 @@ fun ManualEntryBottomSheet(
                             feesText = newFees
                             recomputeNetAmount(newFees = newFees)
                         },
-                        label = { Text("Fees (₹)") },
+                        label = { Text("Fees ($currencySymbol)") },
                         isError = feesBd == null || feesBd < BigDecimal.ZERO,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -787,7 +814,7 @@ fun ManualEntryBottomSheet(
                             taxesText = newTaxes
                             recomputeNetAmount(newTaxes = newTaxes)
                         },
-                        label = { Text("Taxes (₹)") },
+                        label = { Text("Taxes ($currencySymbol)") },
                         isError = taxesBd == null || taxesBd < BigDecimal.ZERO,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -795,6 +822,101 @@ fun ManualEntryBottomSheet(
                         shape = RoundedCornerShape(10.dp),
                         colors = fieldColors,
                     )
+                }
+
+                // Currency selector + optional FX rate to INR
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Currency",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.muted,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SettingsRepository.SUPPORTED_BASE_CURRENCIES.forEach { code ->
+                            val isSelected = selectedCurrency.equals(code, ignoreCase = true)
+                            androidx.compose.material3.FilterChip(
+                                selected = isSelected,
+                                onClick = { selectedCurrency = code },
+                                label = { Text(code, style = MaterialTheme.typography.labelSmall) },
+                            )
+                        }
+                    }
+                    if (!selectedCurrency.equals("INR", ignoreCase = true)) {
+                        OutlinedTextField(
+                            value = fxRateText,
+                            onValueChange = { fxRateText = it },
+                            label = { Text("FX Rate to INR (e.g., 85.0, optional)") },
+                            isError = !isFxValid,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = fieldColors,
+                        )
+                    }
+                }
+
+                // Optional class-specific terms for new fixed income / loans / property / vehicle / gold
+                val supportsClassTerms = selectedExistingAsset == null && effectiveClass in setOf(
+                    AssetClass.FD,
+                    AssetClass.RD,
+                    AssetClass.BOND,
+                    AssetClass.PPF,
+                    AssetClass.EPF,
+                    AssetClass.LOAN,
+                    AssetClass.VEHICLE,
+                    AssetClass.HOUSE,
+                    AssetClass.LAND,
+                    AssetClass.GOLD,
+                    AssetClass.COMMODITY,
+                )
+                if (supportsClassTerms) {
+                    val primaryTermLabel = when (effectiveClass) {
+                        AssetClass.HOUSE, AssetClass.LAND -> "Ownership Share % (default 100)"
+                        AssetClass.VEHICLE -> "Annual Depreciation % (default 15)"
+                        AssetClass.GOLD, AssetClass.COMMODITY -> "Purity Fraction (e.g., 0.916 for 22K)"
+                        else -> "Interest / Rate % p.a. (optional)"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = annualRateText,
+                            onValueChange = { annualRateText = it },
+                            label = { Text(primaryTermLabel) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = fieldColors,
+                        )
+                        if (effectiveClass == AssetClass.LOAN) {
+                            OutlinedTextField(
+                                value = tenureOrMonthsText,
+                                onValueChange = { tenureOrMonthsText = it },
+                                label = { Text("Tenure (months)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = fieldColors,
+                            )
+                        } else if (effectiveClass in setOf(AssetClass.FD, AssetClass.RD, AssetClass.BOND)) {
+                            OutlinedTextField(
+                                value = maturityOrStartDateText,
+                                onValueChange = { maturityOrStartDateText = it },
+                                label = { Text("Maturity (YYYY-MM-DD)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = fieldColors,
+                            )
+                        }
+                    }
                 }
 
                 // Ticker / ISIN & Broker
@@ -867,10 +989,51 @@ fun ManualEntryBottomSheet(
                         }
                         val cleanFees = feesBd ?: BigDecimal.ZERO
                         val cleanTaxes = taxesBd ?: BigDecimal.ZERO
+                        val cleanRate = annualRateText.replace(",", "").trim().toBigDecimalOrNull()
+                        val cleanTenure = tenureOrMonthsText.trim().toIntOrNull()
+                        val parsedMatDate = maturityOrStartDateText.trim().takeIf(String::isNotBlank)?.let {
+                            runCatching { LocalDate.parse(it) }.getOrNull()
+                        }
+                        val encodedDetails = if (selectedExistingAsset == null && (cleanRate != null || cleanTenure != null || parsedMatDate != null)) {
+                            val params: AssetParameters = when (effectiveClass) {
+                                AssetClass.FD, AssetClass.RD, AssetClass.BOND -> AssetParameters.FixedIncome(
+                                    principal = cleanAmount,
+                                    annualRatePct = cleanRate ?: BigDecimal.ZERO,
+                                    startDate = resolvedDate,
+                                    maturityDate = parsedMatDate,
+                                )
+                                AssetClass.PPF, AssetClass.EPF -> AssetParameters.ProvidentFund(
+                                    annualRatePct = cleanRate ?: if (effectiveClass == AssetClass.EPF) BigDecimal("8.25") else BigDecimal("7.1"),
+                                )
+                                AssetClass.HOUSE, AssetClass.LAND -> AssetParameters.RealEstate(
+                                    purchasePrice = cleanAmount,
+                                    ownershipPct = (cleanRate ?: BigDecimal("100")).coerceIn(BigDecimal.ZERO, BigDecimal("100")),
+                                )
+                                AssetClass.VEHICLE -> AssetParameters.Vehicle(
+                                    purchasePrice = cleanAmount,
+                                    purchaseDate = resolvedDate,
+                                    annualDepreciationRatePct = (cleanRate ?: BigDecimal("15")).coerceIn(BigDecimal.ZERO, BigDecimal("100")),
+                                )
+                                AssetClass.GOLD, AssetClass.COMMODITY -> AssetParameters.PreciousMetal(
+                                    purityFraction = (cleanRate ?: BigDecimal("0.999")).coerceIn(BigDecimal("0.001"), BigDecimal.ONE),
+                                )
+                                AssetClass.LOAN, AssetClass.CREDIT_CARD -> AssetParameters.Liability(
+                                    sanctionedPrincipal = cleanAmount,
+                                    annualRatePct = cleanRate ?: BigDecimal.ZERO,
+                                    tenureMonths = (cleanTenure ?: 0).coerceAtLeast(0),
+                                    startDate = resolvedDate,
+                                    isRevolving = effectiveClass == AssetClass.CREDIT_CARD,
+                                )
+                                else -> AssetParameters.None
+                            }
+                            AssetDetailsCodec.encode(params).takeIf { it != "{}" }
+                        } else {
+                            null
+                        }
 
                         val input = ManualTransactionInput(
                             assetName = selectedExistingAsset?.displayName ?: cleanName,
-                            assetClass = selectedExistingAsset?.assetClass ?: selectedClass,
+                            assetClass = effectiveClass,
                             type = selectedType,
                             tradeDate = resolvedDate,
                             quantity = cleanQty,
@@ -882,6 +1045,9 @@ fun ManualEntryBottomSheet(
                             broker = brokerText.trim().takeIf(String::isNotBlank),
                             tickerOrIsin = cleanId.takeIf(String::isNotBlank),
                             selectedAssetId = selectedExistingAsset?.id,
+                            currency = selectedCurrency,
+                            fxRate = if (selectedCurrency.equals("INR", ignoreCase = true)) null else fxRateBd,
+                            detailsJson = encodedDetails,
                         )
                         isSaving = true
                         submitError = null
@@ -968,11 +1134,27 @@ private fun extractPreferredIdentifier(identifiersJson: String): String? {
 }
 
 private val TICKER_PATTERN = Regex("^[A-Z0-9._-]{1,20}$")
+private val NON_UNITIZED_MANUAL_CLASSES = setOf(
+    AssetClass.FD,
+    AssetClass.RD,
+    AssetClass.PPF,
+    AssetClass.EPF,
+    AssetClass.HOUSE,
+    AssetClass.LAND,
+    AssetClass.VEHICLE,
+    AssetClass.CASH,
+    AssetClass.LOAN,
+    AssetClass.CREDIT_CARD,
+)
 private val MANUAL_TRANSACTION_TYPES = listOf(
     TransactionType.BUY,
     TransactionType.SELL,
+    TransactionType.REINVESTMENT,
     TransactionType.DIVIDEND,
     TransactionType.INTEREST,
+    TransactionType.REPAYMENT,
+    TransactionType.VALUATION,
+    TransactionType.RETURN_OF_CAPITAL,
     TransactionType.FEE,
     TransactionType.TAX,
     TransactionType.CHARGE,
@@ -980,4 +1162,6 @@ private val MANUAL_TRANSACTION_TYPES = listOf(
     TransactionType.TRANSFER_OUT,
     TransactionType.BONUS,
     TransactionType.SPLIT,
+    TransactionType.MERGER,
+    TransactionType.UNIT_DEDUCTION,
 )

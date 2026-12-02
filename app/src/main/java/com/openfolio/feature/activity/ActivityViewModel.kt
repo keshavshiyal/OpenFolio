@@ -102,14 +102,19 @@ class ActivityViewModel @Inject constructor(
     ) { rawTxns, allAssets, showValues, filters, dialogs ->
         val assetsById = allAssets.associateBy { it.id }
 
-        // Compute realized gains and unmatched cost basis flags across assets using FIFO
+        // Compute realized gains and unmatched cost basis flags across assets using Strategy + FIFO
         val txnsByAsset = rawTxns.groupBy { it.assetId }
         val allGainsMap = mutableMapOf<String, BigDecimal>()
         val unmatchedTxnIds = mutableSetOf<String>()
+        val selfTransferTxnIds = mutableSetOf<String>()
         for ((_, assetTxns) in txnsByAsset) {
-            val gainResult = FifoCostBasisCalculator.calculateTransactionGainsDetailed(assetTxns)
+            val gainResult = FifoCostBasisCalculator.calculateTransactionGainsDetailed(
+                transactions = assetTxns,
+                assetsById = assetsById,
+            )
             allGainsMap.putAll(gainResult.gainsByTransactionId)
             unmatchedTxnIds.addAll(gainResult.unmatchedSellTransactionIds)
+            selfTransferTxnIds.addAll(gainResult.selfTransferTransactionIds)
         }
 
         // Map raw transactions to rich UI items
@@ -117,7 +122,8 @@ class ActivityViewModel @Inject constructor(
             val asset = assetsById[tx.assetId]
             val displayName = asset?.displayName ?: formatAssetIdNicely(tx.assetId)
             val assetClass = asset?.assetClass ?: AssetClass.STOCK
-            val realizedPnL = if (tx.type == TransactionType.SELL || tx.type == TransactionType.TRANSFER_OUT) {
+            val isSelfTransfer = tx.id in selfTransferTxnIds
+            val realizedPnL = if ((tx.type == TransactionType.SELL || tx.type == TransactionType.TRANSFER_OUT) && !isSelfTransfer) {
                 allGainsMap[tx.id] ?: BigDecimal.ZERO
             } else null
 
@@ -138,7 +144,7 @@ class ActivityViewModel @Inject constructor(
 
         for (item in allItems) {
             when (item.transaction.type) {
-                TransactionType.BUY, TransactionType.TRANSFER_IN -> {
+                TransactionType.BUY, TransactionType.TRANSFER_IN, TransactionType.REINVESTMENT -> {
                     totalBuyVolume = totalBuyVolume.add(item.transaction.netAmount)
                 }
                 TransactionType.SELL, TransactionType.TRANSFER_OUT -> {

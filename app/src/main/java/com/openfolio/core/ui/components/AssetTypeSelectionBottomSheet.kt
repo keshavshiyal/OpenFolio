@@ -77,9 +77,27 @@ private val ASSET_TYPE_OPTIONS = listOf(
         icon = Icons.Filled.Shield,
     ),
     AssetTypeOption(
+        assetClass = AssetClass.PPF,
+        title = "PPF / EPF / NPS",
+        description = "Provident fund passbooks & retirement accounts",
+        icon = Icons.Filled.AccountBalance,
+    ),
+    AssetTypeOption(
+        assetClass = AssetClass.GOLD,
+        title = "Gold & Commodities",
+        description = "Physical gold, silver, digital bullion",
+        icon = Icons.Filled.Category,
+    ),
+    AssetTypeOption(
+        assetClass = AssetClass.LOAN,
+        title = "Loans & Credit Cards",
+        description = "Home, car, personal loans & card statements",
+        icon = Icons.Filled.AccountBalance,
+    ),
+    AssetTypeOption(
         assetClass = AssetClass.OTHER,
         title = "Other Assets",
-        description = "Real estate, gold, vehicles or custom assets",
+        description = "Real estate, vehicles, cash or custom assets",
         icon = Icons.Filled.Category,
     ),
 )

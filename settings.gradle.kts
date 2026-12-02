@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "OpenFolio"
 include(":app")
+include(":finance-engine")

@@ -480,4 +480,32 @@ class ActivityViewModelTest {
             java.util.Locale.setDefault(originalLocale)
         }
     }
+
+    @Test
+    fun transferOutDoesNotShowSyntheticRealizedGain() = runTest {
+        val transferOut = TransactionEntity(
+            id = "tx-transfer",
+            accountId = "acc-1",
+            assetId = "nmdc",
+            type = TransactionType.TRANSFER_OUT,
+            tradeDate = LocalDate.now(),
+            quantity = BigDecimal("5"),
+            unitPrice = BigDecimal("25.00"),
+            grossAmount = BigDecimal("125.00"),
+            netAmount = BigDecimal("125.00"),
+            currency = "INR",
+            fingerprint = "fp-tr-out",
+            status = TransactionStatus.CONFIRMED,
+        )
+        transactionsFlow.value = listOf(buyNmdc, transferOut)
+        val vm = createViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect {}
+        }
+        advanceUntilIdle()
+
+        val transferItem = vm.uiState.value.transactions.first { it.transaction.id == "tx-transfer" }
+        assertNull(transferItem.realizedPnL)
+        assertEquals(0, BigDecimal.ZERO.compareTo(vm.uiState.value.totalRealizedGain))
+    }
 }

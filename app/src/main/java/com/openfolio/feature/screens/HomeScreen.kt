@@ -84,7 +84,9 @@ import com.openfolio.core.ui.components.ManualEntryBottomSheet
 import com.openfolio.core.ui.components.ManualTransactionInput
 import com.openfolio.core.ui.components.MoneyText
 import com.openfolio.core.ui.components.MoneyTextStyle
+import com.openfolio.core.ui.components.formatCurrency
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
+import java.math.RoundingMode
 import com.openfolio.feature.home.AllocationColor
 import com.openfolio.feature.home.AssetAllocation
 import com.openfolio.feature.home.HomeUiState
@@ -297,11 +299,19 @@ fun HomeScreen(
                     item {
                         NetWorthSection(
                             netWorth = uiState.data.netWorth,
+                            baseCurrency = uiState.baseCurrency,
                             changePercent = uiState.changePercent,
                             isChangePositive = uiState.isChangePositive,
                             asOf = uiState.asOf,
                             showValues = uiState.showValues,
                             uniqueTransactionsCount = uiState.data.totalTransactions,
+                            totalInvested = uiState.totalInvested,
+                            unrealizedPnL = uiState.unrealizedPnL,
+                            unrealizedPnLPercent = uiState.unrealizedPnLPercent,
+                            dayChangeAmount = uiState.dayChangeAmount,
+                            dayChangePercent = uiState.dayChangePercent,
+                            portfolioXirrPercent = uiState.portfolioXirrPercent,
+                            realizedAndIncome = uiState.realizedAndIncome,
                         )
                     }
                     if (uiState.data.totalAssets > BigDecimal.ZERO) {
@@ -328,6 +338,7 @@ fun HomeScreen(
                         AssetLiabilityPair(
                             totalAssets = uiState.data.totalAssets,
                             totalLiabilities = uiState.data.totalLiabilities,
+                            baseCurrency = uiState.baseCurrency,
                             showValues = uiState.showValues,
                         )
                     }
@@ -444,15 +455,26 @@ private val DOCUMENT_MIME_TYPES = arrayOf(
 @Composable
 private fun NetWorthSection(
     netWorth: BigDecimal,
+    baseCurrency: String = "INR",
     changePercent: String,
     isChangePositive: Boolean,
     asOf: String,
     showValues: Boolean,
     uniqueTransactionsCount: Int,
+    totalInvested: BigDecimal = BigDecimal.ZERO,
+    unrealizedPnL: BigDecimal? = null,
+    unrealizedPnLPercent: BigDecimal? = null,
+    dayChangeAmount: BigDecimal? = null,
+    dayChangePercent: BigDecimal? = null,
+    portfolioXirrPercent: BigDecimal? = null,
+    realizedAndIncome: BigDecimal = BigDecimal.ZERO,
 ) {
     val colors = LocalOpenFolioColors.current
+    val trendStyle = MaterialTheme.typography.labelMedium.copy(
+        fontFeatureSettings = "tnum",
+    )
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             text = "Net worth",
             style = MaterialTheme.typography.titleMedium,
@@ -462,13 +484,11 @@ private fun NetWorthSection(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            val trendStyle = MaterialTheme.typography.labelMedium.copy(
-                fontFeatureSettings = "tnum",
-            )
             MoneyText(
                 amount = netWorth,
                 style = MoneyTextStyle.Display,
                 showValues = showValues,
+                currencyCode = baseCurrency,
                 modifier = Modifier.align(Alignment.CenterVertically),
             )
             Row(
@@ -488,18 +508,126 @@ private fun NetWorthSection(
                 )
             }
         }
+        if (dayChangeAmount != null) {
+            val isDayGain = dayChangeAmount >= BigDecimal.ZERO
+            val dayAbs = dayChangeAmount.abs()
+            val dayPctStr = dayChangePercent?.let {
+                val sign = if (it >= BigDecimal.ZERO) "+" else ""
+                " ($sign${it.setScale(2, RoundingMode.HALF_UP).toPlainString()}%)"
+            }.orEmpty()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "1D",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.muted,
+                )
+                Text(
+                    text = if (isDayGain) "▲" else "▼",
+                    style = trendStyle,
+                    color = if (isDayGain) colors.gainGlyph else colors.lossGlyph,
+                )
+                Text(
+                    text = if (showValues) "${formatCurrency(dayAbs, baseCurrency)}$dayPctStr" else "— — —",
+                    style = trendStyle,
+                    color = colors.content,
+                )
+            }
+        }
         Text(
-            text = asOf,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.muted,
-        )
-        Text(
-            text = "Based on $uniqueTransactionsCount unique transactions",
+            text = "$asOf • Based on $uniqueTransactionsCount unique transactions",
             style = MaterialTheme.typography.bodySmall.copy(
                 fontFeatureSettings = "tnum",
             ),
             color = colors.muted,
         )
+
+        if (totalInvested > BigDecimal.ZERO || unrealizedPnL != null || portfolioXirrPercent != null || realizedAndIncome.compareTo(BigDecimal.ZERO) != 0) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (totalInvested > BigDecimal.ZERO) {
+                    HomeTelemetryPill(
+                        label = "Invested",
+                        valueText = if (showValues) formatCurrency(totalInvested, baseCurrency) else "— —",
+                    )
+                }
+                if (unrealizedPnL != null) {
+                    val isGain = unrealizedPnL >= BigDecimal.ZERO
+                    val pctSuffix = unrealizedPnLPercent?.let {
+                        " (${it.abs().setScale(1, RoundingMode.HALF_UP).toPlainString()}%)"
+                    }.orEmpty()
+                    HomeTelemetryPill(
+                        label = "Unrealized",
+                        glyph = if (isGain) "▲" else "▼",
+                        isPositive = isGain,
+                        valueText = if (showValues) "${formatCurrency(unrealizedPnL.abs(), baseCurrency)}$pctSuffix" else "— —",
+                    )
+                }
+                if (portfolioXirrPercent != null) {
+                    val isPositiveXirr = portfolioXirrPercent >= BigDecimal.ZERO
+                    HomeTelemetryPill(
+                        label = "XIRR",
+                        glyph = if (isPositiveXirr) "▲" else "▼",
+                        isPositive = isPositiveXirr,
+                        valueText = if (showValues) "${portfolioXirrPercent.abs().setScale(1, RoundingMode.HALF_UP).toPlainString()}%" else "— —",
+                    )
+                }
+                if (realizedAndIncome.compareTo(BigDecimal.ZERO) != 0) {
+                    val isPos = realizedAndIncome >= BigDecimal.ZERO
+                    HomeTelemetryPill(
+                        label = "Realized + Income",
+                        glyph = if (isPos) "▲" else "▼",
+                        isPositive = isPos,
+                        valueText = if (showValues) formatCurrency(realizedAndIncome.abs(), baseCurrency) else "— —",
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeTelemetryPill(
+    label: String,
+    valueText: String,
+    glyph: String? = null,
+    isPositive: Boolean = true,
+) {
+    val colors = LocalOpenFolioColors.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surface,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.muted,
+            )
+            if (glyph != null) {
+                Text(
+                    text = glyph,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isPositive) colors.gainGlyph else colors.lossGlyph,
+                )
+            }
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFeatureSettings = "tnum",
+                ),
+                color = colors.content,
+            )
+        }
     }
 }
 
@@ -711,6 +839,7 @@ private fun TrajectoryChart(
 private fun AssetLiabilityPair(
     totalAssets: BigDecimal,
     totalLiabilities: BigDecimal,
+    baseCurrency: String = "INR",
     showValues: Boolean,
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -723,12 +852,14 @@ private fun AssetLiabilityPair(
                     modifier = Modifier.fillMaxWidth(),
                     label = "Assets",
                     amount = totalAssets,
+                    currencyCode = baseCurrency,
                     showValues = showValues,
                 )
                 StatCard(
                     modifier = Modifier.fillMaxWidth(),
                     label = "Liabilities",
                     amount = totalLiabilities,
+                    currencyCode = baseCurrency,
                     showValues = showValues,
                 )
             }
@@ -741,12 +872,14 @@ private fun AssetLiabilityPair(
                     modifier = Modifier.weight(1f),
                     label = "Assets",
                     amount = totalAssets,
+                    currencyCode = baseCurrency,
                     showValues = showValues,
                 )
                 StatCard(
                     modifier = Modifier.weight(1f),
                     label = "Liabilities",
                     amount = totalLiabilities,
+                    currencyCode = baseCurrency,
                     showValues = showValues,
                 )
             }
@@ -759,6 +892,7 @@ private fun StatCard(
     modifier: Modifier,
     label: String,
     amount: BigDecimal,
+    currencyCode: String = "INR",
     showValues: Boolean,
 ) {
     val colors = LocalOpenFolioColors.current
@@ -783,6 +917,7 @@ private fun StatCard(
                 amount = amount,
                 style = MoneyTextStyle.Title,
                 showValues = showValues,
+                currencyCode = currencyCode,
             )
         }
     }
@@ -889,7 +1024,13 @@ private fun RecentActivityRow(
 ) {
     val colors = LocalOpenFolioColors.current
     val icon = when (transaction.type) {
-        TransactionType.BUY, TransactionType.SELL -> Icons.AutoMirrored.Outlined.ShowChart
+        TransactionType.BUY,
+        TransactionType.SELL,
+        TransactionType.REINVESTMENT,
+        TransactionType.BONUS,
+        TransactionType.SPLIT,
+        TransactionType.MERGER,
+        -> Icons.AutoMirrored.Outlined.ShowChart
         else -> Icons.Filled.AccountBalanceWallet
     }
 
@@ -923,6 +1064,7 @@ private fun RecentActivityRow(
             amount = transaction.netAmount,
             style = MoneyTextStyle.Body,
             showValues = showValues,
+            currencyCode = transaction.currency,
         )
     }
 }

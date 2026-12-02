@@ -42,6 +42,7 @@ import javax.inject.Inject
 data class SettingsUiState(
     val apiKey: String = "",
     val modelName: String = SettingsRepository.DEFAULT_GEMINI_MODEL_NAME,
+    val baseCurrency: String = SettingsRepository.DEFAULT_BASE_CURRENCY,
     val isKeyVisible: Boolean = false,
     val isSaving: Boolean = false,
     val isExporting: Boolean = false,
@@ -127,6 +128,12 @@ class SettingsViewModel @Inject constructor(
                 _uiState.update { it.copy(apiKeyStorageError = error) }
             }
         }
+        viewModelScope.launch {
+            val currencyFlow: StateFlow<String>? = settingsRepository.baseCurrencyFlow
+            currencyFlow?.collect { currency ->
+                _uiState.update { it.copy(baseCurrency = currency) }
+            }
+        }
         loadDatabaseSummary()
     }
 
@@ -200,6 +207,14 @@ class SettingsViewModel @Inject constructor(
 
     fun onModelNameChange(newModelName: String) {
         _uiState.update { it.copy(modelName = newModelName) }
+    }
+
+    fun onBaseCurrencySelected(currencyCode: String) {
+        viewModelScope.launch {
+            settingsRepository.setBaseCurrency(currencyCode)
+            _uiState.update { it.copy(baseCurrency = currencyCode.trim().uppercase()) }
+            _events.emit(SettingsEvent.ShowSnackbar("Display currency set to ${currencyCode.trim().uppercase()}."))
+        }
     }
 
     fun toggleKeyVisibility() {

@@ -3,16 +3,26 @@ package com.openfolio.feature.assets
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.openfolio.core.data.local.AssetDetailsCodec
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
+import com.openfolio.core.data.local.entity.AssetValuationEntity
+import com.openfolio.core.data.local.entity.FxRateEntity
 import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionStatus
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.data.repository.SettingsRepository
+import com.openfolio.core.domain.calculator.buildFxRateMap
+import com.openfolio.core.domain.calculator.toEngineAsset
+import com.openfolio.core.domain.calculator.toEngineTransaction
+import com.openfolio.core.domain.calculator.toEngineValuationPoint
 import com.openfolio.core.domain.repository.AssetRepository
+import com.openfolio.finance.engine.PortfolioValuationEngine
+import com.openfolio.finance.model.AssetParameters
+import com.openfolio.finance.model.AssetValuationSummary
+import com.openfolio.finance.model.ValuationMethod
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.math.BigDecimal
-import java.math.RoundingMode
 import java.time.LocalDate
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -39,6 +49,10 @@ data class AssetDetailUiState(
     val isSaving: Boolean = false,
     val isDeleted: Boolean = false,
     val errorMessage: String? = null,
+    val valuations: List<AssetValuationEntity> = emptyList(),
+    val valuationSummary: AssetValuationSummary? = null,
+    val parameters: AssetParameters = AssetParameters.None,
+    val baseCurrency: String = "INR",
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -59,50 +73,92 @@ class AssetDetailViewModel @Inject constructor(
     private val _isDeleted = MutableStateFlow(false)
     private val _errorMessage = MutableStateFlow<String?>(null)
 
+    private data class DetailDataBundle(
+        val asset: AssetEntity?,
+        val transactions: List<TransactionEntity>,
+        val valuations: List<AssetValuationEntity>,
+        val fxRates: List<FxRateEntity>,
+        val baseCurrency: String,
+    )
+
+    private data class DetailActionBundle(
+        val showValues: Boolean,
+        val editing: TransactionEntity?,
+        val deleting: TransactionEntity?,
+        val isSaving: Boolean,
+        val isDeleted: Boolean,
+        val error: String?,
+    )
+
     val uiState: StateFlow<AssetDetailUiState> = _assetId.flatMapLatest { id ->
         if (id.isBlank()) {
             flowOf(AssetDetailUiState(isLoading = false))
         } else {
-            combine(
+            val dataFlow = combine(
                 assetRepository.getAssetById(id),
                 assetRepository.getTransactionsForAsset(id),
+                assetRepository.getValuationsForAsset(id),
+                assetRepository.getAllFxRates(),
+                settingsRepository?.baseCurrencyFlow ?: flowOf("INR"),
+            ) { asset, transactions, valuations, fxRates, baseCurrency ->
+                DetailDataBundle(asset, transactions, valuations, fxRates, baseCurrency)
+            }
+
+            val actionFlow = combine(
                 settingsRepository?.showValuesFlow ?: _localShowValues,
                 _editingTransaction,
                 _deletingTransaction,
                 _isSaving,
                 _isDeleted,
-                _errorMessage,
-            ) { values ->
-                val asset = values[0] as AssetEntity?
-                @Suppress("UNCHECKED_CAST")
-                val transactions = values[1] as List<TransactionEntity>
-                val showValues = values[2] as Boolean
-                val editing = values[3] as TransactionEntity?
-                val deleting = values[4] as TransactionEntity?
-                val isSaving = values[5] as Boolean
-                val isDeleted = values[6] as Boolean
-                val error = values[7] as String?
+            ) { showValues, editing, deleting, isSaving, isDeleted ->
+                DetailActionBundle(showValues, editing, deleting, isSaving, isDeleted, null)
+            }.combine(_errorMessage) { action, error ->
+                action.copy(error = error)
+            }
 
-                val currentValue = if (asset?.currentPrice != null) {
-                    asset.totalQuantity.multiply(asset.currentPrice).setScale(2, RoundingMode.HALF_UP)
-                } else null
-
-                val unrealizedPnL = if (currentValue != null && asset != null) {
-                    currentValue.subtract(asset.totalInvested)
-                } else null
+            combine(dataFlow, actionFlow) { data, action ->
+                val asset = data.asset
+                val fxMap = data.fxRates.buildFxRateMap(data.baseCurrency)
+                val summary = asset?.let {
+                    val fxRate = if (it.currency.equals(data.baseCurrency, ignoreCase = true)) {
+                        BigDecimal.ONE
+                    } else {
+                        fxMap[it.currency.uppercase()] ?: BigDecimal.ONE
+                    }
+                    PortfolioValuationEngine.evaluateAsset(
+                        asset = it.toEngineAsset(),
+                        transactions = data.transactions.map { tx -> tx.toEngineTransaction() },
+                        valuations = data.valuations.map { valPt -> valPt.toEngineValuationPoint() },
+                        fxRateToBase = fxRate,
+                    )
+                }
+                val currentValue = summary?.let { s ->
+                    if (s.hasMarketOrAppraisedValue || s.valuationMethod != ValuationMethod.COST_BASIS_FALLBACK) {
+                        s.currentValue
+                    } else {
+                        null
+                    }
+                }
+                val parameters = asset?.let {
+                    AssetDetailsCodec.decode(it.assetClass, it.detailsJson)
+                } ?: AssetParameters.None
 
                 AssetDetailUiState(
                     isLoading = false,
                     asset = asset,
-                    transactions = transactions,
-                    showValues = showValues,
+                    transactions = data.transactions,
+                    showValues = action.showValues,
                     currentValue = currentValue,
-                    unrealizedPnL = unrealizedPnL,
-                    editingTransaction = editing,
-                    deletingTransaction = deleting,
-                    isSaving = isSaving,
-                    isDeleted = isDeleted,
-                    errorMessage = error,
+                    unrealizedPnL = summary?.unrealizedPnL,
+                    editingTransaction = action.editing,
+                    deletingTransaction = action.deleting,
+                    isSaving = action.isSaving,
+                    isDeleted = action.isDeleted,
+                    errorMessage = action.error,
+                    valuations = data.valuations,
+                    valuationSummary = summary,
+                    parameters = parameters,
+                    baseCurrency = data.baseCurrency,
                 )
             }
         }
@@ -358,6 +414,63 @@ class AssetDetailViewModel @Inject constructor(
                 throw ce
             } catch (e: Exception) {
                 _errorMessage.value = e.message ?: "Failed to update asset metadata"
+            } finally {
+                _isSaving.value = false
+            }
+        }
+    }
+
+    fun recordValuation(
+        unitPrice: BigDecimal?,
+        totalValue: BigDecimal?,
+        previousClosePrice: BigDecimal? = null,
+        valuationDate: LocalDate = LocalDate.now(),
+        notes: String? = null,
+    ) {
+        val assetId = uiState.value.asset?.id ?: return
+        if (unitPrice == null && totalValue == null) {
+            _errorMessage.value = "Enter a valid unit price or valuation amount."
+            return
+        }
+        if (!_isSaving.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                assetRepository.recordAssetValuation(
+                    assetId = assetId,
+                    unitPrice = unitPrice,
+                    totalValue = totalValue,
+                    previousClosePrice = previousClosePrice,
+                    valuationDate = valuationDate,
+                    source = "MANUAL",
+                    notes = notes,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _errorMessage.value = e.message ?: "Failed to record valuation"
+            } finally {
+                _isSaving.value = false
+            }
+        }
+    }
+
+    fun updateParameters(
+        parameters: AssetParameters,
+        currency: String? = null,
+    ) {
+        val assetId = uiState.value.asset?.id ?: return
+        if (!_isSaving.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                assetRepository.updateAssetParameters(
+                    assetId = assetId,
+                    parameters = parameters,
+                    currency = currency,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _errorMessage.value = e.message ?: "Failed to update asset parameters"
             } finally {
                 _isSaving.value = false
             }

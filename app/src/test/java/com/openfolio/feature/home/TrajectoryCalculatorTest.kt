@@ -122,4 +122,47 @@ class TrajectoryCalculatorTest {
         assertEquals(0, BigDecimal("9999999999999.10").compareTo(result.minAmount))
         assertEquals(0, BigDecimal("9999999999999.35").compareTo(result.maxAmount))
     }
+
+    @Test
+    fun calculateFromEngineReflectsProfitableSaleWithoutDippingBelowCost() {
+        val asset = com.openfolio.finance.model.EngineAsset(
+            id = "tcs",
+            assetClass = com.openfolio.finance.model.EngineAssetClass.STOCK,
+            displayName = "TCS",
+            currentPrice = BigDecimal("150"),
+        )
+        val buyDate = LocalDate.of(2026, 9, 1)
+        val sellDate = LocalDate.of(2026, 10, 15)
+        val txns = listOf(
+            com.openfolio.finance.model.EngineTransaction(
+                id = "b1",
+                assetId = "tcs",
+                type = com.openfolio.finance.model.EngineTransactionType.BUY,
+                tradeDate = buyDate,
+                quantity = BigDecimal("10"),
+                unitPrice = BigDecimal("100"),
+                grossAmount = BigDecimal("1000"),
+                netAmount = BigDecimal("1000"),
+            ),
+            com.openfolio.finance.model.EngineTransaction(
+                id = "s1",
+                assetId = "tcs",
+                type = com.openfolio.finance.model.EngineTransactionType.SELL,
+                tradeDate = sellDate,
+                quantity = BigDecimal("5"),
+                unitPrice = BigDecimal("150"),
+                grossAmount = BigDecimal("750"),
+                netAmount = BigDecimal("750"),
+            ),
+        )
+        val result = TrajectoryCalculator.calculateFromEngine(
+            period = "6M",
+            assets = listOf(asset),
+            transactionsByAsset = mapOf("tcs" to txns),
+            asOfDate = LocalDate.of(2026, 11, 17),
+        )
+        // Before selling 5 shares on Oct 15, peak holding invested cost was 1000.00; today remaining 5 @ 150 = 750.00
+        assertTrue(result.points.size >= 2)
+        assertEquals(0, BigDecimal("1000.00").compareTo(result.maxAmount))
+    }
 }

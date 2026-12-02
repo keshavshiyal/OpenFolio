@@ -1,12 +1,16 @@
 package com.openfolio.core.domain.calculator
 
+import com.openfolio.core.data.local.entity.AssetClass
+import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
+import com.openfolio.core.data.local.entity.AssetValuationEntity
 import com.openfolio.core.data.local.entity.LotEntity
 import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionType
+import com.openfolio.finance.engine.PortfolioValuationEngine
+import com.openfolio.finance.model.AssetValuationSummary
 import java.math.BigDecimal
-import java.math.RoundingMode
-import java.util.UUID
+import java.time.LocalDate
 
 data class RecalculationResult(
     val assetId: String,
@@ -18,172 +22,57 @@ data class RecalculationResult(
     val lots: List<LotEntity>,
     val unmatchedSellQuantity: BigDecimal = BigDecimal.ZERO,
     val hasUnknownCostBasis: Boolean = false,
+    val summary: AssetValuationSummary? = null,
 )
 
 data class TransactionGainResult(
     val gainsByTransactionId: Map<String, BigDecimal>,
     val unmatchedSellTransactionIds: Set<String> = emptySet(),
+    val selfTransferTransactionIds: Set<String> = emptySet(),
 )
 
+/**
+ * Adapter over `:finance-engine` [PortfolioValuationEngine] for Room entities and legacy callers.
+ */
 object FifoCostBasisCalculator {
 
-    private data class MutableLot(
-        val id: String = UUID.randomUUID().toString(),
-        val assetId: String,
-        val acquiredDate: java.time.LocalDate,
-        val originalQuantity: BigDecimal,
-        var remainingQuantity: BigDecimal,
-        var costPerUnit: BigDecimal,
-        val sourceTransactionId: String,
-    ) {
-        fun toEntity(): LotEntity = LotEntity(
-            id = id,
-            assetId = assetId,
-            acquiredDate = acquiredDate,
-            originalQuantity = originalQuantity,
-            remainingQuantity = remainingQuantity,
-            costPerUnit = costPerUnit,
-            sourceTransactionId = sourceTransactionId,
-        )
-    }
-
-    private data class SimulationOutput(
-        val lots: List<MutableLot>,
-        val cumulativeRealizedPnL: BigDecimal,
-        val unmatchedSellQuantity: BigDecimal,
-        val gainsByTransactionId: Map<String, BigDecimal>,
-        val unmatchedSellTransactionIds: Set<String>,
-    )
-
-    private fun simulateFifo(
-        defaultAssetId: String?,
+    fun calculate(
+        asset: AssetEntity,
         transactions: List<TransactionEntity>,
-    ): SimulationOutput {
-        val sortedTxns = transactions.sortedWith(
-            compareBy<TransactionEntity> { it.tradeDate }
-                .thenBy { it.createdAt }
-                .thenBy { it.id },
-        )
-
-        val lots = mutableListOf<MutableLot>()
-        var cumulativeRealizedPnL = BigDecimal.ZERO
-        var unmatchedSellQuantity = BigDecimal.ZERO
-        val gainsMap = mutableMapOf<String, BigDecimal>()
-        val unmatchedSellTxnIds = mutableSetOf<String>()
-
-        for (tx in sortedTxns) {
-            val resolvedAssetId = defaultAssetId ?: tx.assetId
-            when (tx.type) {
-                TransactionType.BUY, TransactionType.TRANSFER_IN -> {
-                    val qty = tx.quantity ?: if (tx.unitPrice != null && tx.unitPrice > BigDecimal.ZERO) {
-                        tx.netAmount.divide(tx.unitPrice, 6, RoundingMode.HALF_UP)
-                    } else {
-                        BigDecimal.ZERO
-                    }
-                    val invested = tx.netAmount
-                    val costPerUnit = if (qty > BigDecimal.ZERO) {
-                        invested.divide(qty, 6, RoundingMode.HALF_UP)
-                    } else {
-                        BigDecimal.ZERO
-                    }
-
-                    if (qty > BigDecimal.ZERO) {
-                        lots.add(
-                            MutableLot(
-                                assetId = resolvedAssetId,
-                                acquiredDate = tx.tradeDate,
-                                originalQuantity = qty,
-                                remainingQuantity = qty,
-                                costPerUnit = costPerUnit,
-                                sourceTransactionId = tx.id,
-                            ),
-                        )
-                    }
-                }
-
-                TransactionType.BONUS -> {
-                    val qty = tx.quantity ?: BigDecimal.ZERO
-                    if (qty > BigDecimal.ZERO) {
-                        // Bonus shares are acquired at zero cost
-                        lots.add(
-                            MutableLot(
-                                assetId = resolvedAssetId,
-                                acquiredDate = tx.tradeDate,
-                                originalQuantity = qty,
-                                remainingQuantity = qty,
-                                costPerUnit = BigDecimal.ZERO,
-                                sourceTransactionId = tx.id,
-                            ),
-                        )
-                    }
-                }
-
-                TransactionType.SPLIT -> {
-                    val splitRatio = tx.quantity
-                    if (splitRatio != null && splitRatio > BigDecimal.ZERO && splitRatio != BigDecimal.ONE) {
-                        for (lot in lots) {
-                            if (lot.remainingQuantity > BigDecimal.ZERO) {
-                                lot.remainingQuantity = lot.remainingQuantity.multiply(splitRatio)
-                                lot.costPerUnit = lot.costPerUnit.divide(splitRatio, 6, RoundingMode.HALF_UP)
-                            }
-                        }
-                    }
-                }
-
-                TransactionType.SELL, TransactionType.TRANSFER_OUT -> {
-                    val sellQty = tx.quantity ?: if (tx.unitPrice != null && tx.unitPrice > BigDecimal.ZERO) {
-                        tx.netAmount.divide(tx.unitPrice, 6, RoundingMode.HALF_UP)
-                    } else {
-                        BigDecimal.ZERO
-                    }
-                    val proceeds = tx.netAmount
-                    if (sellQty > BigDecimal.ZERO) {
-                        var remainingToSell = sellQty
-                        var costOfSoldShares = BigDecimal.ZERO
-
-                        // FIFO lot matching: consume from earliest active lot
-                        for (lot in lots) {
-                            if (remainingToSell <= BigDecimal.ZERO) break
-                            if (lot.remainingQuantity <= BigDecimal.ZERO) continue
-
-                            val matchQty = lot.remainingQuantity.min(remainingToSell)
-                            val lotCost = matchQty.multiply(lot.costPerUnit)
-                            costOfSoldShares = costOfSoldShares.add(lotCost)
-
-                            lot.remainingQuantity = lot.remainingQuantity.subtract(matchQty)
-                            remainingToSell = remainingToSell.subtract(matchQty)
-                        }
-
-                        if (remainingToSell > BigDecimal.ZERO) {
-                            unmatchedSellQuantity = unmatchedSellQuantity.add(remainingToSell)
-                            unmatchedSellTxnIds.add(tx.id)
-                        }
-
-                        val saleGain = proceeds.subtract(costOfSoldShares)
-                        cumulativeRealizedPnL = cumulativeRealizedPnL.add(saleGain)
-                        gainsMap[tx.id] = saleGain.setScale(2, RoundingMode.HALF_UP)
-                    }
-                }
-
-                TransactionType.DIVIDEND,
-                TransactionType.INTEREST,
-                TransactionType.FEE,
-                TransactionType.TAX,
-                TransactionType.CHARGE,
-                TransactionType.MERGER,
-                TransactionType.VALUATION,
-                TransactionType.OTHER -> {
-                    // Non-holding-altering transactions
-                }
-            }
+        valuations: List<AssetValuationEntity> = emptyList(),
+        asOfDate: LocalDate = LocalDate.now(),
+        fxRateToBase: BigDecimal = BigDecimal.ONE,
+        allowSnapshotFallback: Boolean = true,
+    ): RecalculationResult {
+        val effectiveAsset = if (transactions.isEmpty() && !allowSnapshotFallback) {
+            asset.copy(
+                totalQuantity = BigDecimal.ZERO,
+                totalInvested = BigDecimal.ZERO,
+                averageCost = BigDecimal.ZERO,
+                realizedPnL = BigDecimal.ZERO,
+                status = AssetStatus.CLOSED,
+            )
+        } else {
+            asset
         }
-
-        return SimulationOutput(
-            lots = lots,
-            cumulativeRealizedPnL = cumulativeRealizedPnL,
-            unmatchedSellQuantity = unmatchedSellQuantity,
-            gainsByTransactionId = gainsMap,
-            unmatchedSellTransactionIds = unmatchedSellTxnIds,
+        val summary = PortfolioValuationEngine.evaluateAsset(
+            asset = effectiveAsset.toEngineAsset(),
+            transactions = transactions.map { it.toEngineTransaction() },
+            valuations = valuations.map { it.toEngineValuationPoint() },
+            asOfDate = asOfDate,
+            fxRateToBase = fxRateToBase,
+        )
+        return RecalculationResult(
+            assetId = asset.id,
+            totalQuantity = summary.totalQuantity,
+            totalInvested = summary.totalInvested,
+            averageCost = summary.averageCost,
+            realizedPnL = summary.realizedPnL,
+            status = summary.status.toAppStatus(),
+            lots = summary.lots.map { it.toLotEntity() },
+            unmatchedSellQuantity = summary.unmatchedSellQuantity,
+            hasUnknownCostBasis = summary.hasUnknownCostBasis,
+            summary = summary,
         )
     }
 
@@ -202,50 +91,53 @@ object FifoCostBasisCalculator {
                 lots = emptyList(),
             )
         }
-
-        val simulation = simulateFifo(defaultAssetId = assetId, transactions = transactions)
-        val activeLots = simulation.lots.filter { it.remainingQuantity > BigDecimal.ZERO }
-        val finalQuantity = activeLots.fold(BigDecimal.ZERO) { acc, lot -> acc.add(lot.remainingQuantity) }
-        val finalInvested = activeLots.fold(BigDecimal.ZERO) { acc, lot ->
-            acc.add(lot.remainingQuantity.multiply(lot.costPerUnit))
-        }.setScale(2, RoundingMode.HALF_UP)
-
-        val averageCost = if (finalQuantity > BigDecimal.ZERO) {
-            finalInvested.divide(finalQuantity, 4, RoundingMode.HALF_UP)
-        } else {
-            BigDecimal.ZERO
-        }
-
-        val finalRealizedPnL = simulation.cumulativeRealizedPnL.setScale(2, RoundingMode.HALF_UP)
-        val status = when {
-            finalQuantity > BigDecimal.ZERO -> AssetStatus.ACTIVE
-            transactions.isNotEmpty() -> AssetStatus.SOLD
-            else -> AssetStatus.CLOSED
-        }
-
-        return RecalculationResult(
-            assetId = assetId,
-            totalQuantity = finalQuantity,
-            totalInvested = finalInvested,
-            averageCost = averageCost,
-            realizedPnL = finalRealizedPnL,
-            status = status,
-            lots = simulation.lots.map { it.toEntity() },
-            unmatchedSellQuantity = simulation.unmatchedSellQuantity,
-            hasUnknownCostBasis = simulation.unmatchedSellQuantity > BigDecimal.ZERO,
+        val syntheticAsset = AssetEntity(
+            id = assetId,
+            assetClass = AssetClass.STOCK,
+            displayName = assetId,
         )
+        return calculate(syntheticAsset, transactions)
     }
 
     fun calculateTransactionGainsDetailed(
         transactions: List<TransactionEntity>,
+        assetsById: Map<String, AssetEntity> = emptyMap(),
     ): TransactionGainResult {
         if (transactions.isEmpty()) {
-            return TransactionGainResult(emptyMap(), emptySet())
+            return TransactionGainResult(emptyMap(), emptySet(), emptySet())
         }
-        val simulation = simulateFifo(defaultAssetId = null, transactions = transactions)
+        val gains = mutableMapOf<String, BigDecimal>()
+        val unmatched = mutableSetOf<String>()
+        val selfTransfers = mutableSetOf<String>()
+
+        for ((assetId, assetTxns) in transactions.groupBy { it.assetId }) {
+            val asset = assetsById[assetId] ?: AssetEntity(
+                id = assetId,
+                assetClass = AssetClass.STOCK,
+                displayName = assetId,
+            )
+            val summary = PortfolioValuationEngine.evaluateAsset(
+                asset = asset.toEngineAsset(),
+                transactions = assetTxns.map { it.toEngineTransaction() },
+            )
+            for ((txnId, detail) in summary.transactionGains) {
+                gains[txnId] = detail.realizedGain
+                if (detail.hasUnknownCostBasis) unmatched.add(txnId)
+                if (detail.isSelfTransfer) selfTransfers.add(txnId)
+            }
+            // Balance-ledger / Fixed-income / Real-estate / Depreciation sell transactions fallback
+            if (summary.transactionGains.isEmpty()) {
+                for (tx in assetTxns) {
+                    if (tx.type == TransactionType.SELL && summary.realizedPnL.compareTo(BigDecimal.ZERO) != 0) {
+                        gains[tx.id] = summary.realizedPnL
+                    }
+                }
+            }
+        }
         return TransactionGainResult(
-            gainsByTransactionId = simulation.gainsByTransactionId,
-            unmatchedSellTransactionIds = simulation.unmatchedSellTransactionIds,
+            gainsByTransactionId = gains,
+            unmatchedSellTransactionIds = unmatched,
+            selfTransferTransactionIds = selfTransfers,
         )
     }
 

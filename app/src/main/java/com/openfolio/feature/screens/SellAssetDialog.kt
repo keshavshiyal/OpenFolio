@@ -37,9 +37,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.openfolio.core.data.local.entity.AssetEntity
-import com.openfolio.core.ui.components.MoneyText
-import com.openfolio.core.ui.components.formatIndianRupees
+import com.openfolio.core.data.local.entity.TransactionEntity
+import com.openfolio.core.domain.calculator.toEngineAsset
+import com.openfolio.core.domain.calculator.toEngineTransaction
+import com.openfolio.core.ui.components.currencySymbolFor
+import com.openfolio.core.ui.components.formatCurrency
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
+import com.openfolio.finance.engine.PortfolioValuationEngine
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
@@ -48,6 +52,7 @@ import java.time.format.DateTimeFormatter
 @Composable
 fun SellAssetDialog(
     asset: AssetEntity,
+    transactions: List<TransactionEntity> = emptyList(),
     isSaving: Boolean = false,
     onDismiss: () -> Unit,
     onConfirmSell: (
@@ -60,24 +65,29 @@ fun SellAssetDialog(
     ) -> Unit,
 ) {
     val colors = LocalOpenFolioColors.current
+    val initialUnitPrice = asset.currentPrice?.takeIf { it > BigDecimal.ZERO } ?: asset.averageCost
     var isFullSell by rememberSaveable(asset.id) { mutableStateOf(true) }
-    var quantityText by rememberSaveable(asset.id) { mutableStateOf(asset.totalQuantity.toPlainString()) }
-    var unitPriceText by rememberSaveable(asset.id) { mutableStateOf(asset.averageCost.toPlainString()) }
+    var quantityText by rememberSaveable(asset.id) { mutableStateOf(asset.totalQuantity.stripTrailingZeros().toPlainString()) }
+    var unitPriceText by rememberSaveable(asset.id) { mutableStateOf(initialUnitPrice.stripTrailingZeros().toPlainString()) }
     var netAmountText by rememberSaveable(asset.id) {
-        mutableStateOf(asset.totalQuantity.multiply(asset.averageCost).setScale(2, RoundingMode.HALF_UP).toPlainString())
+        mutableStateOf(asset.totalQuantity.multiply(initialUnitPrice).setScale(2, RoundingMode.HALF_UP).toPlainString())
     }
     val todayStr = remember { LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE) }
     var tradeDateText by rememberSaveable(asset.id) { mutableStateOf(todayStr) }
     var feesText by rememberSaveable(asset.id) { mutableStateOf("0") }
     var taxesText by rememberSaveable(asset.id) { mutableStateOf("0") }
 
-    val isDateValid = remember(tradeDateText) {
-        runCatching { LocalDate.parse(tradeDateText.trim()) }.isSuccess
+    val parsedSellDate = remember(tradeDateText) {
+        runCatching { LocalDate.parse(tradeDateText.trim()) }.getOrNull()
     }
+    val isDateValid = parsedSellDate != null
 
     val qtyBigDecimal = quantityText.toBigDecimalOrNull()
     val priceBigDecimal = unitPriceText.toBigDecimalOrNull()
     val amountBigDecimal = netAmountText.toBigDecimalOrNull()
+    val feesBigDecimal = feesText.toBigDecimalOrNull() ?: BigDecimal.ZERO
+    val taxesBigDecimal = taxesText.toBigDecimalOrNull() ?: BigDecimal.ZERO
+    val effectiveNetProceeds = amountBigDecimal?.subtract(feesBigDecimal)?.subtract(taxesBigDecimal)
 
     val isQtyValid = qtyBigDecimal != null &&
         qtyBigDecimal > BigDecimal.ZERO &&
@@ -88,16 +98,21 @@ fun SellAssetDialog(
         priceBigDecimal != null && priceBigDecimal >= BigDecimal.ZERO &&
         amountBigDecimal != null && amountBigDecimal >= BigDecimal.ZERO
 
-    val estimatedCostBasis = remember(qtyBigDecimal, asset.averageCost) {
-        if (qtyBigDecimal != null && qtyBigDecimal > BigDecimal.ZERO) {
-            qtyBigDecimal.multiply(asset.averageCost)
-        } else BigDecimal.ZERO
+    val fifoPreview = remember(asset, transactions, qtyBigDecimal, effectiveNetProceeds, parsedSellDate) {
+        if (qtyBigDecimal != null && qtyBigDecimal > BigDecimal.ZERO && effectiveNetProceeds != null) {
+            PortfolioValuationEngine.estimateSellFifoPreview(
+                asset = asset.toEngineAsset(),
+                transactions = transactions.map { it.toEngineTransaction() },
+                sellQuantity = qtyBigDecimal,
+                sellProceeds = effectiveNetProceeds,
+                sellDate = parsedSellDate ?: LocalDate.now(),
+            )
+        } else {
+            null
+        }
     }
-    val estimatedPnL = remember(amountBigDecimal, estimatedCostBasis) {
-        if (amountBigDecimal != null) {
-            amountBigDecimal.subtract(estimatedCostBasis)
-        } else BigDecimal.ZERO
-    }
+    val estimatedPnL = fifoPreview?.estimatedRealizedPnL ?: BigDecimal.ZERO
+    val currencySymbol = currencySymbolFor(asset.currency)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -202,7 +217,7 @@ fun SellAssetDialog(
                                 netAmountText = qty.multiply(price).setScale(2, RoundingMode.HALF_UP).toPlainString()
                             }
                         },
-                        label = { Text("Sell Price (₹)") },
+                        label = { Text("Sell Price ($currencySymbol)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f),
@@ -227,7 +242,7 @@ fun SellAssetDialog(
                                 unitPriceText = amt.divide(qty, 4, RoundingMode.HALF_UP).toPlainString()
                             }
                         },
-                        label = { Text("Proceeds (₹)") },
+                        label = { Text("Proceeds ($currencySymbol)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f),
@@ -243,45 +258,64 @@ fun SellAssetDialog(
                     )
                 }
 
-                // Estimated Realized P&L Preview
+                // Estimated Realized P&L & STCG/LTCG Preview
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(8.dp),
                     color = if (estimatedPnL.signum() >= 0) colors.gainGlyph.copy(alpha = 0.1f) else colors.lossGlyph.copy(alpha = 0.1f),
                     border = BorderStroke(1.dp, if (estimatedPnL.signum() >= 0) colors.gainGlyph.copy(alpha = 0.3f) else colors.lossGlyph.copy(alpha = 0.3f)),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text(
-                            text = "Est. Realized P&L",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.content,
-                        )
-                        val isPositive = estimatedPnL.signum() >= 0
-                        val glyph = if (isPositive) "▲" else "▼"
-                        val glyphColor = if (isPositive) colors.gainGlyph else colors.lossGlyph
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = glyph,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = glyphColor,
-                            )
-                            Text(
-                                text = formatIndianRupees(estimatedPnL),
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum",
-                                ),
+                                text = "Est. Realized P&L (FIFO)",
+                                style = MaterialTheme.typography.labelMedium,
                                 color = colors.content,
                             )
+                            val isPositive = estimatedPnL.signum() >= 0
+                            val glyph = if (isPositive) "▲" else "▼"
+                            val glyphColor = if (isPositive) colors.gainGlyph else colors.lossGlyph
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = glyph,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = glyphColor,
+                                )
+                                Text(
+                                    text = formatCurrency(estimatedPnL.abs(), asset.currency),
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = colors.content,
+                                )
+                            }
+                        }
+                        if (fifoPreview != null) {
+                            Text(
+                                text = "FIFO Basis: ${formatCurrency(fifoPreview.matchedCostBasis, asset.currency)} • STCG: ${formatCurrency(fifoPreview.stcgEstimate, asset.currency)} • LTCG: ${formatCurrency(fifoPreview.ltcgEstimate, asset.currency)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.muted,
+                            )
+                            if (fifoPreview.hasUnknownCostBasis) {
+                                Text(
+                                    text = "Partial lots unmatched — missing historical BUY entries",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.lossGlyph,
+                                )
+                            }
                         }
                     }
                 }
@@ -313,7 +347,7 @@ fun SellAssetDialog(
                     OutlinedTextField(
                         value = feesText,
                         onValueChange = { feesText = it },
-                        label = { Text("Brokerage / Fees (₹)") },
+                        label = { Text("Brokerage / Fees ($currencySymbol)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f),
@@ -331,7 +365,7 @@ fun SellAssetDialog(
                     OutlinedTextField(
                         value = taxesText,
                         onValueChange = { taxesText = it },
-                        label = { Text("STT / Taxes (₹)") },
+                        label = { Text("STT / Taxes ($currencySymbol)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f),

@@ -486,7 +486,10 @@ private fun ActivityFilterSection(
             listOf(
                 TransactionType.BUY to "Buys",
                 TransactionType.SELL to "Sells",
+                TransactionType.REINVESTMENT to "Reinvest",
                 TransactionType.DIVIDEND to "Dividends",
+                TransactionType.INTEREST to "Interest",
+                TransactionType.REPAYMENT to "EMI / Repay",
             ).forEach { (type, label) ->
                 FilterChip(
                     selected = selectedTypeFilter == type,
@@ -509,6 +512,10 @@ private fun ActivityFilterSection(
                 AssetClass.MUTUAL_FUND to "Mutual Funds",
                 AssetClass.CRYPTO to "Crypto",
                 AssetClass.FD to "FD",
+                AssetClass.PPF to "PPF",
+                AssetClass.GOLD to "Gold",
+                AssetClass.LOAN to "Loans",
+                AssetClass.CASH to "Cash",
             ).forEach { (assetClass, label) ->
                 FilterChip(
                     selected = selectedAssetClassFilter == assetClass,
@@ -617,7 +624,7 @@ private fun ActivityTransactionRow(
 
                 if (tx.quantity != null && tx.unitPrice != null && tx.quantity > BigDecimal.ZERO) {
                     Text(
-                        text = "${tx.quantity.toPlainString()} units @ ₹${tx.unitPrice.toPlainString()}",
+                        text = "${tx.quantity.stripTrailingZeros().toPlainString()} units @ ${com.openfolio.core.ui.components.formatUnitPrice(tx.unitPrice, item.currency)}",
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.muted,
                     )
@@ -635,6 +642,7 @@ private fun ActivityTransactionRow(
                     amount = tx.netAmount,
                     style = MoneyTextStyle.Body,
                     showValues = showValues,
+                    currencyCode = item.currency,
                 )
 
                 if (item.realizedPnL != null) {
@@ -1019,11 +1027,11 @@ private fun getTransactionTypeIcon(
     colors: com.openfolio.core.ui.theme.OpenFolioColors,
 ): Pair<ImageVector, androidx.compose.ui.graphics.Color> {
     return when (type) {
-        TransactionType.BUY, TransactionType.TRANSFER_IN ->
+        TransactionType.BUY, TransactionType.TRANSFER_IN, TransactionType.REINVESTMENT ->
             Icons.Filled.ArrowDownward to colors.gainGlyph
-        TransactionType.SELL, TransactionType.TRANSFER_OUT ->
+        TransactionType.SELL, TransactionType.TRANSFER_OUT, TransactionType.REPAYMENT ->
             Icons.Filled.ArrowUpward to colors.lossGlyph
-        TransactionType.DIVIDEND, TransactionType.INTEREST ->
+        TransactionType.DIVIDEND, TransactionType.INTEREST, TransactionType.RETURN_OF_CAPITAL ->
             Icons.Filled.Paid to colors.gainGlyph
         TransactionType.SPLIT ->
             Icons.AutoMirrored.Filled.CallSplit to colors.chartPalette[1]

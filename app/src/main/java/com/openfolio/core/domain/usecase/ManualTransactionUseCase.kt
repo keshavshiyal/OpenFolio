@@ -14,21 +14,42 @@ class ManualTransactionUseCase @Inject constructor(
     private val assetRepository: AssetRepository,
 ) {
     suspend operator fun invoke(input: ManualTransactionInput): Result<Unit> = runSuspendCatching {
-        assetRepository.recordManualTransaction(
-            assetName = input.assetName,
-            assetClass = input.assetClass,
-            type = input.type,
-            tradeDate = input.tradeDate,
-            quantity = input.quantity,
-            unitPrice = input.unitPrice,
-            netAmount = input.netAmount,
-            fees = input.fees,
-            taxes = input.taxes,
-            notes = input.notes,
-            broker = input.broker,
-            tickerOrIsin = input.tickerOrIsin,
-            selectedAssetId = input.selectedAssetId,
-        )
+        if (input.currency == "INR" && input.fxRate == null && input.detailsJson == null) {
+            assetRepository.recordManualTransaction(
+                assetName = input.assetName,
+                assetClass = input.assetClass,
+                type = input.type,
+                tradeDate = input.tradeDate,
+                quantity = input.quantity,
+                unitPrice = input.unitPrice,
+                netAmount = input.netAmount,
+                fees = input.fees,
+                taxes = input.taxes,
+                notes = input.notes,
+                broker = input.broker,
+                tickerOrIsin = input.tickerOrIsin,
+                selectedAssetId = input.selectedAssetId,
+            )
+        } else {
+            assetRepository.recordManualTransactionWithDetails(
+                assetName = input.assetName,
+                assetClass = input.assetClass,
+                type = input.type,
+                tradeDate = input.tradeDate,
+                quantity = input.quantity,
+                unitPrice = input.unitPrice,
+                netAmount = input.netAmount,
+                fees = input.fees,
+                taxes = input.taxes,
+                notes = input.notes,
+                broker = input.broker,
+                tickerOrIsin = input.tickerOrIsin,
+                selectedAssetId = input.selectedAssetId,
+                currency = input.currency,
+                fxRate = input.fxRate,
+                detailsJson = input.detailsJson,
+            )
+        }
         Unit
     }
 }

@@ -297,7 +297,7 @@ class GetDashboardDataUseCaseTest {
             assets = null,
             liabilities = BigDecimal("125.50"),
             recentTransactions = listOf(largeTxn),
-            allTransactions = listOf(largeTxn),
+            allTransactions = emptyList(),
         )
         val assetDao = FakeAssetDao(
             assets = listOf(
@@ -320,8 +320,67 @@ class GetDashboardDataUseCaseTest {
             ),
         )
         val result = GetDashboardDataUseCase(dao, assetDao)().first()
-        // activeHoldingsValuation = 10 * 100000000000.02 = 1000000000000.20; + realizedPnL 750.25 = 1000000000750.45
-        assertEquals(0, BigDecimal("1000000000750.45").compareTo(result.totalAssets))
-        assertEquals(0, BigDecimal("1000000000624.95").compareTo(result.netWorth))
+        // PortfolioValuationEngine values active holdings cleanly without double-counting historical realized P&L
+        // or classifying trade FEE/TAX/CHARGE outflows as ongoing Liabilities.
+        assertEquals(0, BigDecimal("1000000000000.20").compareTo(result.totalAssets))
+        assertEquals(0, BigDecimal.ZERO.compareTo(result.totalLiabilities))
+        assertEquals(0, BigDecimal("1000000000000.20").compareTo(result.netWorth))
+        assertEquals(0, BigDecimal("750.25").compareTo(result.totalRealizedPnL))
+    }
+
+    @Test
+    fun subtractsLoanLiabilityAndExcludesBrokerageFeesFromLiabilities() = runTest {
+        val stockBuy = TransactionEntity(
+            id = "b1",
+            accountId = "acc-1",
+            assetId = "tcs",
+            type = TransactionType.BUY,
+            tradeDate = LocalDate.now().minusMonths(1),
+            quantity = BigDecimal("100"),
+            unitPrice = BigDecimal("1000"),
+            grossAmount = BigDecimal("100000"),
+            fees = BigDecimal("250"),
+            netAmount = BigDecimal("100250"),
+            currency = "INR",
+            fingerprint = "fp-b1",
+            status = TransactionStatus.CONFIRMED,
+        )
+        val loanDraw = TransactionEntity(
+            id = "l1",
+            accountId = "acc-1",
+            assetId = "home_loan",
+            type = TransactionType.BUY,
+            tradeDate = LocalDate.now().minusMonths(1),
+            grossAmount = BigDecimal("40000"),
+            netAmount = BigDecimal("40000"),
+            currency = "INR",
+            fingerprint = "fp-l1",
+            status = TransactionStatus.CONFIRMED,
+        )
+        val dao = FakeTransactionDao(
+            assets = null,
+            liabilities = BigDecimal("250"),
+            recentTransactions = listOf(stockBuy, loanDraw),
+            allTransactions = listOf(stockBuy, loanDraw),
+        )
+        val assetDao = FakeAssetDao(
+            assets = listOf(
+                com.openfolio.core.data.local.entity.AssetEntity(
+                    id = "tcs",
+                    displayName = "TCS",
+                    assetClass = com.openfolio.core.data.local.entity.AssetClass.STOCK,
+                    currentPrice = BigDecimal("1100"),
+                ),
+                com.openfolio.core.data.local.entity.AssetEntity(
+                    id = "home_loan",
+                    displayName = "Home Loan",
+                    assetClass = com.openfolio.core.data.local.entity.AssetClass.LOAN,
+                ),
+            ),
+        )
+        val result = GetDashboardDataUseCase(dao, assetDao)().first()
+        assertEquals(0, BigDecimal("110000.00").compareTo(result.totalAssets))
+        assertEquals(0, BigDecimal("40000.00").compareTo(result.totalLiabilities))
+        assertEquals(0, BigDecimal("70000.00").compareTo(result.netWorth))
     }
 }

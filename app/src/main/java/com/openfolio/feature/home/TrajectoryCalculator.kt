@@ -1,6 +1,10 @@
 package com.openfolio.feature.home
 
 import com.openfolio.core.data.local.dao.DailyNetWorthDelta
+import com.openfolio.finance.engine.PortfolioValuationEngine
+import com.openfolio.finance.model.EngineAsset
+import com.openfolio.finance.model.EngineTransaction
+import com.openfolio.finance.model.EngineValuationPoint
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
@@ -146,6 +150,36 @@ object TrajectoryCalculator {
             maxAmount = maxAmount,
             startLabel = startLabel,
             endLabel = endLabel,
+        )
+    }
+
+    fun calculateFromEngine(
+        period: String,
+        assets: List<EngineAsset>,
+        transactionsByAsset: Map<String, List<EngineTransaction>>,
+        valuationsByAsset: Map<String, List<EngineValuationPoint>> = emptyMap(),
+        fxRatesToBase: Map<String, BigDecimal> = emptyMap(),
+        baseCurrency: String = "INR",
+        asOfDate: LocalDate = LocalDate.now(),
+    ): TrajectoryResult {
+        val result = PortfolioValuationEngine.calculateTrajectory(
+            period = period,
+            assets = assets,
+            transactionsByAsset = transactionsByAsset,
+            valuationsByAsset = valuationsByAsset,
+            fxRatesToBase = fxRatesToBase,
+            baseCurrency = baseCurrency,
+            asOfDate = asOfDate,
+        )
+        return TrajectoryResult(
+            points = result.points,
+            changePercent = result.changePercent,
+            isPositive = result.isPositive,
+            asOf = result.asOf,
+            minAmount = result.minAmount,
+            maxAmount = result.maxAmount,
+            startLabel = result.startLabel,
+            endLabel = result.endLabel,
         )
     }
 }

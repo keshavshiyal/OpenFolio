@@ -5,8 +5,14 @@ import com.openfolio.core.data.local.entity.AccountEntity
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.DocumentEntity
-import com.openfolio.core.ui.components.formatIndianRupees
+import com.openfolio.core.domain.calculator.buildFxRateMap
+import com.openfolio.core.domain.calculator.toEngineAsset
+import com.openfolio.core.domain.calculator.toEngineTransaction
+import com.openfolio.core.domain.calculator.toEngineValuationPoint
+import com.openfolio.core.ui.components.formatCurrency
+import com.openfolio.core.ui.components.formatUnitPrice
 import com.openfolio.feature.assets.toDisplayTitle
+import com.openfolio.finance.engine.PortfolioValuationEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -30,6 +36,16 @@ class LegalDossierGenerator @Inject constructor(
         val assets = database.assetDao().getAllOnce()
         val accounts = database.accountDao().getAllOnce()
         val documents = database.documentDao().getAllDocumentsOnce()
+        val transactions = runCatching { database.transactionDao().getAllOnce() }.getOrDefault(emptyList())
+        val valuations = runCatching { database.assetValuationDao().getAllOnce() }.getOrDefault(emptyList())
+        val fxRates = runCatching { database.fxRateDao().getAllOnce() }.getOrDefault(emptyList())
+        val portfolio = PortfolioValuationEngine.evaluatePortfolio(
+            assets = assets.map { it.toEngineAsset() },
+            transactionsByAsset = transactions.map { it.toEngineTransaction() }.groupBy { it.assetId },
+            valuationsByAsset = valuations.map { it.toEngineValuationPoint() }.groupBy { it.assetId },
+            fxRatesToBase = fxRates.buildFxRateMap("INR"),
+            baseCurrency = "INR",
+        )
         val timestamp = dateFormatter.format(Instant.now())
 
         buildString {
@@ -42,12 +58,14 @@ class LegalDossierGenerator @Inject constructor(
             appendLine()
 
             // 1. Executive Estate Summary
-            val totalInvested = assets.fold(BigDecimal.ZERO) { acc, a -> acc.add(a.totalInvested) }
             val activeAssets = assets.filter { it.status.name == "ACTIVE" }
             appendLine("## 1. Executive Summary of Wealth")
             appendLine("- **Total Recorded Assets:** ${assets.size}")
             appendLine("- **Active Holdings:** ${activeAssets.size}")
-            appendLine("- **Total Book Value (Invested Capital):** ${formatIndianRupees(totalInvested)}")
+            appendLine("- **Total Book Value (Invested Capital):** ${formatCurrency(portfolio.totalInvested, portfolio.baseCurrency)}")
+            appendLine("- **Estimated Gross Asset Value:** ${formatCurrency(portfolio.totalAssets, portfolio.baseCurrency)}")
+            appendLine("- **Outstanding Liabilities:** ${formatCurrency(portfolio.totalLiabilities, portfolio.baseCurrency)}")
+            appendLine("- **Estimated Net Estate Worth:** ${formatCurrency(portfolio.netWorth, portfolio.baseCurrency)}")
             appendLine()
 
             // 2. Accounts & Financial Institutions
@@ -71,14 +89,16 @@ class LegalDossierGenerator @Inject constructor(
                 val classAssets = groupedAssets[assetClass].orEmpty()
                 if (classAssets.isNotEmpty()) {
                     appendLine("### ${assetClass.toDisplayTitle()} (${classAssets.size})")
-                    appendLine("| Asset Name | Units / Quantity | Avg Cost | Total Invested | Identifiers & Folios | Status |")
-                    appendLine("| :--- | :--- | :--- | :--- | :--- | :--- |")
+                    appendLine("| Asset Name | Units / Quantity | Avg Cost | Book / Principal | Current / Appraised Value | Identifiers & Folios | Status |")
+                    appendLine("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
                     classAssets.forEach { asset ->
+                        val summary = portfolio.assetSummaries[asset.id]
                         val identifiers = formatIdentifiersSummary(asset)
-                        val qty = asset.totalQuantity.toPlainString()
-                        val avgCost = formatIndianRupees(asset.averageCost)
-                        val invested = formatIndianRupees(asset.totalInvested)
-                        appendLine("| ${asset.displayName} | $qty | $avgCost | $invested | $identifiers | ${asset.status.name} |")
+                        val qty = (summary?.totalQuantity ?: asset.totalQuantity).stripTrailingZeros().toPlainString()
+                        val avgCost = formatUnitPrice(summary?.averageCost ?: asset.averageCost, asset.currency)
+                        val invested = formatCurrency(summary?.totalInvested ?: asset.totalInvested, asset.currency)
+                        val currentVal = formatCurrency(summary?.currentValue ?: asset.totalInvested, asset.currency)
+                        appendLine("| ${asset.displayName} | $qty | $avgCost | $invested | $currentVal | $identifiers | ${asset.status.name} |")
                     }
                     appendLine()
                 }

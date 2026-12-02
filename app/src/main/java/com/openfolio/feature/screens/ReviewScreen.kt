@@ -1513,10 +1513,10 @@ private fun ManualDraftForm(
                 )
             },
             enabled = asset.isNotBlank() &&
-                type in setOf("BUY", "SELL", "DIVIDEND", "INTEREST", "FEE", "TAX") &&
-                quantity.toBigDecimalOrNull()?.let { it.signum() > 0 } == true &&
-                price.toBigDecimalOrNull()?.let { it.signum() >= 0 } == true &&
-                amount.toBigDecimalOrNull()?.let { it.signum() >= 0 } == true,
+                com.openfolio.core.data.local.entity.TransactionType.entries.any { it.name == type.trim().uppercase() } &&
+                (quantity.isBlank() || quantity.toBigDecimalOrNull()?.let { it.signum() >= 0 } == true) &&
+                (price.isBlank() || price.toBigDecimalOrNull()?.let { it.signum() >= 0 } == true) &&
+                amount.toBigDecimalOrNull()?.let { it.signum() > 0 } == true,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("Save Record")

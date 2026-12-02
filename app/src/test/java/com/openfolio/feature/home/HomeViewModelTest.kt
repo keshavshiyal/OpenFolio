@@ -561,4 +561,41 @@ class HomeViewModelTest {
         )
         assertEquals(IngestionState.Success("stmt.pdf"), vm.ingestionState.value)
     }
+
+    @Test
+    fun mapsPortfolioTelemetryDayChangeAndXirrIntoHomeUiStateSuccess() = runTest {
+        val dashboardData = com.openfolio.core.domain.model.DashboardData(
+            netWorth = BigDecimal("500000.00"),
+            totalAssets = BigDecimal("700000.00"),
+            totalLiabilities = BigDecimal("200000.00"),
+            recentTransactions = listOf(sampleTxn),
+            baseCurrency = "USD",
+            totalInvested = BigDecimal("600000.00"),
+            totalUnrealizedPnL = BigDecimal("100000.00"),
+            totalUnrealizedPnLPercent = BigDecimal("16.67"),
+            totalRealizedPnL = BigDecimal("15000.00"),
+            totalIncome = BigDecimal("5000.00"),
+            dayChangeAmount = BigDecimal("4200.00"),
+            dayChangePercent = BigDecimal("0.85"),
+            portfolioXirrPercent = BigDecimal("14.25"),
+        )
+        val mockUseCase = mock<GetDashboardDataUseCase>()
+        whenever(mockUseCase.invoke()).thenReturn(flowOf(dashboardData))
+
+        val vm = HomeViewModel(
+            context = mock(),
+            documentRepository = FakeDocumentRepository(),
+            getDashboardDataUseCase = mockUseCase,
+            defaultDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        collectUiState(vm)
+
+        val state = vm.uiState.value as HomeUiState.Success
+        assertEquals("USD", state.baseCurrency)
+        assertEquals(0, BigDecimal("600000.00").compareTo(state.totalInvested))
+        assertEquals(0, BigDecimal("100000.00").compareTo(state.unrealizedPnL!!))
+        assertEquals(0, BigDecimal("4200.00").compareTo(state.dayChangeAmount!!))
+        assertEquals(0, BigDecimal("14.25").compareTo(state.portfolioXirrPercent!!))
+        assertEquals(0, BigDecimal("20000.00").compareTo(state.realizedAndIncome))
+    }
 }

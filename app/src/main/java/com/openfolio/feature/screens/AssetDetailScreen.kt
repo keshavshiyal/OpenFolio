@@ -82,17 +82,28 @@ import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.ui.components.MoneyText
 import com.openfolio.core.ui.components.MoneyTextStyle
+import com.openfolio.core.ui.components.currencySymbolFor
+import com.openfolio.core.ui.components.formatCurrency
+import com.openfolio.core.ui.components.formatUnitPrice
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.core.utils.AssetNameNormalizer
 import com.openfolio.core.utils.DateParser
 import com.openfolio.feature.assets.AssetDetailUiState
 import com.openfolio.feature.assets.AssetDetailViewModel
 import com.openfolio.feature.assets.toDisplayTitle
+import com.openfolio.finance.model.AssetParameters
+import com.openfolio.finance.model.AssetValuationSummary
+import com.openfolio.finance.model.CompoundingFrequency
+import com.openfolio.finance.model.CustomValuationMode
+import com.openfolio.finance.model.DepreciationMethod
+import com.openfolio.finance.model.ValuationMethod
+import com.openfolio.finance.model.WeightUnit
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
+import java.time.temporal.ChronoUnit
 
 private val DISPLAY_DATE_FORMATTER = DateTimeFormatter.ofPattern("dd MMM yyyy")
 
@@ -112,6 +123,8 @@ fun AssetDetailScreen(
     var showRenameDialog by rememberSaveable { mutableStateOf(false) }
     var showSellDialog by rememberSaveable { mutableStateOf(false) }
     var showChangeAssetClassDialog by rememberSaveable { mutableStateOf(false) }
+    var showValuationDialog by rememberSaveable { mutableStateOf(false) }
+    var showParametersDialog by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(uiState.isDeleted) {
         if (uiState.isDeleted) {
@@ -214,6 +227,30 @@ fun AssetDetailScreen(
                             DropdownMenuItem(
                                 text = {
                                     Text(
+                                        text = "Update Price / Valuation",
+                                        color = colors.content,
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    showValuationDialog = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Configure Parameters",
+                                        color = colors.content,
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    showParametersDialog = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
                                         text = "Change Asset Class",
                                         color = colors.content,
                                     )
@@ -274,6 +311,8 @@ fun AssetDetailScreen(
                 onDeleteTransaction = viewModel::startDeleteTransaction,
                 onDeleteAsset = { showDeleteAssetConfirm = true },
                 onSellClick = { showSellDialog = true },
+                onUpdateValuationClick = { showValuationDialog = true },
+                onEditParametersClick = { showParametersDialog = true },
                 onBack = onBack,
                 modifier = Modifier
                     .fillMaxSize()
@@ -285,10 +324,39 @@ fun AssetDetailScreen(
         if (showSellDialog && uiState.asset != null) {
             SellAssetDialog(
                 asset = uiState.asset!!,
+                transactions = uiState.transactions,
                 isSaving = uiState.isSaving,
                 onDismiss = { showSellDialog = false },
                 onConfirmSell = { qty, price, proceeds, date, fees, taxes ->
                     viewModel.recordSell(qty, price, proceeds, date, fees, taxes)
+                },
+            )
+        }
+
+        // Update Price / Valuation Dialog
+        if (showValuationDialog && uiState.asset != null) {
+            UpdateValuationDialog(
+                asset = uiState.asset!!,
+                summary = uiState.valuationSummary,
+                isSaving = uiState.isSaving,
+                onDismiss = { showValuationDialog = false },
+                onSave = { unitPrice, totalVal, prevClose, valDate, notes ->
+                    showValuationDialog = false
+                    viewModel.recordValuation(unitPrice, totalVal, prevClose, valDate, notes)
+                },
+            )
+        }
+
+        // Configure Asset Parameters Dialog
+        if (showParametersDialog && uiState.asset != null) {
+            EditAssetParametersDialog(
+                asset = uiState.asset!!,
+                currentParams = uiState.parameters,
+                isSaving = uiState.isSaving,
+                onDismiss = { showParametersDialog = false },
+                onSave = { params ->
+                    showParametersDialog = false
+                    viewModel.updateParameters(params)
                 },
             )
         }
@@ -396,11 +464,14 @@ private fun AssetDetailContent(
     onDeleteTransaction: (TransactionEntity) -> Unit,
     onDeleteAsset: () -> Unit,
     onSellClick: () -> Unit,
+    onUpdateValuationClick: () -> Unit,
+    onEditParametersClick: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalOpenFolioColors.current
     val asset = uiState.asset
+    val summary = uiState.valuationSummary
 
     LazyColumn(
         modifier = modifier,
@@ -412,10 +483,26 @@ private fun AssetDetailContent(
             item(key = "asset_summary_card") {
                 AssetSummaryCard(
                     asset = asset,
+                    summary = summary,
+                    parameters = uiState.parameters,
                     currentValue = uiState.currentValue,
                     unrealizedPnL = uiState.unrealizedPnL,
                     showValues = uiState.showValues,
                     onSellClick = onSellClick,
+                    onUpdateValuationClick = onUpdateValuationClick,
+                    onEditParametersClick = onEditParametersClick,
+                )
+            }
+        }
+
+        // Active FIFO Tax Lots (for lot-tracked holdings)
+        val activeLots = summary?.lots?.filter { it.remainingQuantity > BigDecimal.ZERO }.orEmpty()
+        if (activeLots.isNotEmpty() && asset != null) {
+            item(key = "fifo_lots_section") {
+                FifoLotsCard(
+                    lots = activeLots,
+                    currencyCode = asset.currency,
+                    showValues = uiState.showValues,
                 )
             }
         }
@@ -536,6 +623,7 @@ private fun AssetDetailContent(
             ) { txn ->
                 TransactionLedgerRow(
                     transaction = txn,
+                    gainDetail = summary?.transactionGains?.get(txn.id),
                     showValues = uiState.showValues,
                     onEdit = { onEditTransaction(txn) },
                     onDelete = { onDeleteTransaction(txn) },
@@ -545,17 +633,29 @@ private fun AssetDetailContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AssetSummaryCard(
     asset: AssetEntity,
+    summary: AssetValuationSummary?,
+    parameters: AssetParameters,
     currentValue: BigDecimal?,
     unrealizedPnL: BigDecimal?,
     showValues: Boolean,
     onSellClick: () -> Unit,
+    onUpdateValuationClick: () -> Unit,
+    onEditParametersClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalOpenFolioColors.current
     val typography = MaterialTheme.typography
+    val isLiability = summary?.isLiability == true || asset.assetClass == AssetClass.LOAN || asset.assetClass == AssetClass.CREDIT_CARD
+    val isFixedIncome = asset.assetClass in setOf(AssetClass.FD, AssetClass.RD, AssetClass.BOND, AssetClass.PPF, AssetClass.EPF)
+    val isNonUnitized = asset.assetClass in setOf(
+        AssetClass.FD, AssetClass.RD, AssetClass.PPF, AssetClass.EPF,
+        AssetClass.HOUSE, AssetClass.LAND, AssetClass.VEHICLE,
+        AssetClass.CASH, AssetClass.LOAN, AssetClass.CREDIT_CARD,
+    )
 
     Surface(
         modifier = modifier
@@ -571,25 +671,33 @@ private fun AssetSummaryCard(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Top: Holding Status & Average Cost
+            // Top: Holdings / Principal Status & Average Buy Price / Rate
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "HOLDINGS",
+                        text = when {
+                            isLiability -> "OUTSTANDING"
+                            asset.assetClass == AssetClass.CASH -> "BALANCE"
+                            isNonUnitized -> "PRINCIPAL"
+                            else -> "HOLDINGS"
+                        },
                         style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                         color = colors.muted,
                     )
                     Spacer(modifier = Modifier.height(2.dp))
+                    val heroValue = if (!showValues) {
+                        "— — —"
+                    } else if (isLiability || isNonUnitized) {
+                        formatCurrency(currentValue ?: asset.totalInvested, asset.currency)
+                    } else {
+                        "${formatQuantityDisplay(summary?.totalQuantity ?: asset.totalQuantity)} units"
+                    }
                     Text(
-                        text = if (showValues) {
-                            "${formatQuantityDisplay(asset.totalQuantity)} units"
-                        } else {
-                            "— — —"
-                        },
+                        text = heroValue,
                         style = typography.headlineSmall.copy(
                             fontWeight = FontWeight.Bold,
                             fontFeatureSettings = "tnum",
@@ -600,16 +708,44 @@ private fun AssetSummaryCard(
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "AVG BUY PRICE",
+                        text = when {
+                            asset.assetClass == AssetClass.LOAN -> "MONTHLY EMI"
+                            isFixedIncome -> "RATE P.A."
+                            else -> "AVG BUY PRICE"
+                        },
                         style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                         color = colors.muted,
                     )
                     Spacer(modifier = Modifier.height(2.dp))
-                    MoneyText(
-                        amount = asset.averageCost,
-                        showValues = showValues,
-                        style = MoneyTextStyle.Title,
-                    )
+                    when {
+                        asset.assetClass == AssetClass.FD || asset.assetClass == AssetClass.RD || asset.assetClass == AssetClass.BOND -> {
+                            val rate = (parameters as? AssetParameters.FixedIncome)?.annualRatePct ?: BigDecimal.ZERO
+                            Text(
+                                text = "${rate.stripTrailingZeros().toPlainString()}%",
+                                style = typography.titleLarge.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.SemiBold),
+                                color = colors.content,
+                            )
+                        }
+                        asset.assetClass == AssetClass.PPF || asset.assetClass == AssetClass.EPF -> {
+                            val rate = (parameters as? AssetParameters.ProvidentFund)?.annualRatePct ?: BigDecimal.ZERO
+                            Text(
+                                text = "${rate.stripTrailingZeros().toPlainString()}%",
+                                style = typography.titleLarge.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.SemiBold),
+                                color = colors.content,
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = if (showValues) {
+                                    formatUnitPrice(summary?.averageCost ?: asset.averageCost, asset.currency)
+                                } else {
+                                    "— — —"
+                                },
+                                style = typography.titleLarge.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.SemiBold),
+                                color = colors.content,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -626,120 +762,281 @@ private fun AssetSummaryCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                // Metric 1: Total Invested
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "TOTAL INVESTED",
+                        text = if (isLiability) "SANCTIONED / DRAWN" else "TOTAL INVESTED",
                         style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                         color = colors.muted,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     MoneyText(
-                        amount = asset.totalInvested,
+                        amount = summary?.totalInvested ?: asset.totalInvested,
                         showValues = showValues,
                         style = MoneyTextStyle.Title,
+                        currencyCode = asset.currency,
                     )
                 }
 
-                // Metric 2: Realized P&L
                 Column(
                     modifier = Modifier.weight(1f),
                     horizontalAlignment = Alignment.End,
                 ) {
                     Text(
-                        text = "REALIZED P&L",
+                        text = when {
+                            isLiability -> "INTEREST / CHARGES"
+                            summary?.totalIncome != null && summary.totalIncome > BigDecimal.ZERO && (summary.realizedPnL.compareTo(BigDecimal.ZERO) == 0) -> "INCOME EARNED"
+                            else -> "REALIZED P&L"
+                        },
                         style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                         color = colors.muted,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
+                    val rightMetricAmount = when {
+                        isLiability -> summary?.totalCharges ?: BigDecimal.ZERO
+                        summary?.totalIncome != null && summary.totalIncome > BigDecimal.ZERO && (summary.realizedPnL.compareTo(BigDecimal.ZERO) == 0) -> summary.totalIncome
+                        else -> summary?.realizedPnL ?: asset.realizedPnL
+                    }
                     RealizedPnLDisplay(
-                        realizedPnL = asset.realizedPnL,
+                        realizedPnL = rightMetricAmount,
                         showValues = showValues,
+                        currencyCode = asset.currency,
                     )
                 }
             }
 
-            // Metric 3 & 4: Future-Proofing Placeholders (Current Value & Unrealized P&L)
+            // Metric 3 & 4: Current Value, Unrealized P&L & Update Price/Valuation trigger
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = colors.background,
                 shape = RoundedCornerShape(10.dp),
             ) {
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val stackMetrics = maxWidth < 360.dp
-                    if (stackMetrics) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            ValuationPlaceholderBlock(
-                                title = "CURRENT VALUE",
-                                amount = currentValue,
-                                showValues = showValues,
-                                fallbackText = "₹ — — —",
-                                isPnL = false,
-                                alignEnd = false,
-                            )
-                            ValuationPlaceholderBlock(
-                                title = "UNREALIZED P&L",
-                                amount = unrealizedPnL,
-                                showValues = showValues,
-                                fallbackText = "— — —",
-                                isPnL = true,
-                                alignEnd = false,
-                            )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val stackMetrics = maxWidth < 360.dp
+                        if (stackMetrics) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ValuationPlaceholderBlock(
+                                    title = if (isLiability) "REMAINING PRINCIPAL" else "CURRENT VALUE",
+                                    amount = currentValue,
+                                    currencyCode = asset.currency,
+                                    showValues = showValues,
+                                    fallbackText = "No price yet",
+                                    badgeText = summary?.valuationMethod?.name?.replace("_", " ")
+                                        ?.takeIf { summary.valuationMethod != ValuationMethod.COST_BASIS_FALLBACK },
+                                    isPnL = false,
+                                    alignEnd = false,
+                                )
+                                ValuationPlaceholderBlock(
+                                    title = "UNREALIZED P&L",
+                                    amount = unrealizedPnL,
+                                    currencyCode = asset.currency,
+                                    percent = summary?.unrealizedPnLPercent,
+                                    showValues = showValues,
+                                    fallbackText = "— — —",
+                                    isPnL = true,
+                                    alignEnd = false,
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ValuationPlaceholderBlock(
+                                    title = if (isLiability) "REMAINING PRINCIPAL" else "CURRENT VALUE",
+                                    amount = currentValue,
+                                    currencyCode = asset.currency,
+                                    showValues = showValues,
+                                    fallbackText = "No price yet",
+                                    badgeText = summary?.valuationMethod?.name?.replace("_", " ")
+                                        ?.takeIf { summary.valuationMethod != ValuationMethod.COST_BASIS_FALLBACK },
+                                    isPnL = false,
+                                    alignEnd = false,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                ValuationPlaceholderBlock(
+                                    title = "UNREALIZED P&L",
+                                    amount = unrealizedPnL,
+                                    currencyCode = asset.currency,
+                                    percent = summary?.unrealizedPnLPercent,
+                                    showValues = showValues,
+                                    fallbackText = "— — —",
+                                    isPnL = true,
+                                    alignEnd = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    }
+
+                    // 1D Change & Update Price / Valuation Action Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val dayChangeAmt = summary?.dayChangeAmount
+                        val dayChangePct = summary?.dayChangePercent
+                        Column {
+                            if (showValues && dayChangeAmt != null && dayChangePct != null) {
+                                val dayUp = dayChangeAmt >= BigDecimal.ZERO
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = "1D",
+                                        style = typography.labelSmall,
+                                        color = colors.muted,
+                                    )
+                                    Text(
+                                        text = if (dayUp) "▲" else "▼",
+                                        style = typography.labelSmall,
+                                        color = if (dayUp) colors.gainGlyph else colors.lossGlyph,
+                                    )
+                                    Text(
+                                        text = "${formatCurrency(dayChangeAmt.abs(), asset.currency)} (${dayChangePct.abs().setScale(2, RoundingMode.HALF_UP).toPlainString()}%)",
+                                        style = typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = colors.content,
+                                    )
+                                }
+                            } else if (summary?.isPriceStale == true) {
+                                Text(
+                                    text = "Quote older than 24h",
+                                    style = typography.labelSmall,
+                                    color = colors.muted,
+                                )
+                            } else {
+                                Text(
+                                    text = summary?.priceSource?.let { "Source: $it" } ?: "Tap Update Price to mark to market",
+                                    style = typography.labelSmall,
+                                    color = colors.muted,
+                                )
+                            }
+                        }
+
+                        TextButton(
+                            onClick = onUpdateValuationClick,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         ) {
-                            ValuationPlaceholderBlock(
-                                title = "CURRENT VALUE",
-                                amount = currentValue,
-                                showValues = showValues,
-                                fallbackText = "₹ — — —",
-                                isPnL = false,
-                                alignEnd = false,
-                                modifier = Modifier.weight(1f),
-                            )
-                            ValuationPlaceholderBlock(
-                                title = "UNREALIZED P&L",
-                                amount = unrealizedPnL,
-                                showValues = showValues,
-                                fallbackText = "— — —",
-                                isPnL = true,
-                                alignEnd = true,
-                                modifier = Modifier.weight(1f),
+                            Text(
+                                text = "Update Valuation",
+                                style = typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.brand,
                             )
                         }
                     }
                 }
             }
 
-            // Identifiers Summary (ISIN, Ticker, Folio, Certificate)
-            val idSummary = remember(asset.identifiersJson) {
-                runCatching {
-                    val obj = org.json.JSONObject(asset.identifiersJson)
-                    val keys = obj.keys()
-                    keys.asSequence().map { "$it: ${obj.getString(it)}" }.joinToString(" • ")
-                }.getOrNull().orEmpty()
+            // Return, Tax & Maturity Analytics Strip
+            if (summary != null) {
+                val hasAnalytics = summary.xirrPercent != null ||
+                    summary.cagrPercent != null ||
+                    summary.stcgRealized.compareTo(BigDecimal.ZERO) != 0 ||
+                    summary.ltcgRealized.compareTo(BigDecimal.ZERO) != 0 ||
+                    summary.accruedInterest > BigDecimal.ZERO ||
+                    summary.projectedMaturityValue != null ||
+                    summary.totalIncome > BigDecimal.ZERO ||
+                    summary.fxDecomposition != null
+                if (hasAnalytics) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        summary.xirrPercent?.let { xirr ->
+                            AnalyticsChip(
+                                label = "XIRR",
+                                value = if (showValues) "${xirr.setScale(1, RoundingMode.HALF_UP).toPlainString()}%" else "— —",
+                            )
+                        }
+                        summary.cagrPercent?.let { cagr ->
+                            AnalyticsChip(
+                                label = "CAGR",
+                                value = if (showValues) "${cagr.setScale(1, RoundingMode.HALF_UP).toPlainString()}%" else "— —",
+                            )
+                        }
+                        if (summary.stcgRealized.compareTo(BigDecimal.ZERO) != 0) {
+                            AnalyticsChip(
+                                label = "STCG",
+                                value = if (showValues) formatCurrency(summary.stcgRealized, asset.currency) else "— —",
+                            )
+                        }
+                        if (summary.ltcgRealized.compareTo(BigDecimal.ZERO) != 0) {
+                            AnalyticsChip(
+                                label = "LTCG",
+                                value = if (showValues) formatCurrency(summary.ltcgRealized, asset.currency) else "— —",
+                            )
+                        }
+                        if (summary.totalIncome > BigDecimal.ZERO) {
+                            AnalyticsChip(
+                                label = "Income",
+                                value = if (showValues) formatCurrency(summary.totalIncome, asset.currency) else "— —",
+                            )
+                        }
+                        if (summary.accruedInterest > BigDecimal.ZERO) {
+                            AnalyticsChip(
+                                label = "Accrued Int.",
+                                value = if (showValues) formatCurrency(summary.accruedInterest, asset.currency) else "— —",
+                            )
+                        }
+                        summary.projectedMaturityValue?.let { mat ->
+                            AnalyticsChip(
+                                label = "Maturity Est.",
+                                value = if (showValues) formatCurrency(mat, asset.currency) else "— —",
+                            )
+                        }
+                        summary.fxDecomposition?.let { fx ->
+                            AnalyticsChip(
+                                label = "FX Impact",
+                                value = if (showValues) formatCurrency(fx.fxGainBase, summary.currency) else "— —",
+                            )
+                        }
+                    }
+                }
             }
-            if (idSummary.isNotBlank()) {
+
+            // Parameters Action Link + Identifiers Summary
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val idSummary = remember(asset.identifiersJson) {
+                    runCatching {
+                        val obj = org.json.JSONObject(asset.identifiersJson)
+                        obj.keys().asSequence().map { "$it: ${obj.getString(it)}" }.joinToString(" • ")
+                    }.getOrNull().orEmpty()
+                }
                 Text(
-                    text = idSummary,
+                    text = idSummary.ifBlank { "Parameters: ${describeParametersShort(asset.assetClass, parameters)}" },
                     style = typography.bodySmall,
                     color = colors.muted,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                TextButton(
+                    onClick = onEditParametersClick,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "Configure",
+                        style = typography.labelMedium,
+                        color = colors.brand,
+                    )
+                }
             }
 
             // Sell / Exit Asset Button
-            if (asset.totalQuantity > BigDecimal.ZERO) {
+            if (asset.totalQuantity > BigDecimal.ZERO && !isLiability) {
                 Button(
                     onClick = onSellClick,
                     modifier = Modifier.fillMaxWidth(),
@@ -757,8 +1054,136 @@ private fun AssetSummaryCard(
 }
 
 @Composable
+private fun AnalyticsChip(
+    label: String,
+    value: String,
+) {
+    val colors = LocalOpenFolioColors.current
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = colors.background,
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.muted,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = colors.content,
+            )
+        }
+    }
+}
+
+private fun describeParametersShort(assetClass: AssetClass, params: AssetParameters): String = when (params) {
+    is AssetParameters.FixedIncome ->
+        "${params.annualRatePct}% (${params.compounding.name.lowercase()}) • Mat: ${params.maturityDate ?: "N/A"}"
+    is AssetParameters.ProvidentFund ->
+        "${params.annualRatePct}% p.a. • FY start month ${params.fiscalYearStartMonth}"
+    is AssetParameters.MutualFund ->
+        buildString {
+            append(if (params.isDebtOrHybrid) "Debt/Hybrid" else "Equity")
+            if (params.lockInDays > 0) append(" • Lock-in ${params.lockInDays}d")
+        }
+    is AssetParameters.SovereignGoldBond ->
+        "Coupon ${params.couponRatePct}% • Mat: ${params.maturityDate ?: "8Y"}"
+    is AssetParameters.RealEstate ->
+        "Ownership ${params.ownershipPct}% • Extras ${params.stampDutyAndReg.add(params.improvementCapex)}"
+    is AssetParameters.Vehicle ->
+        "${params.depreciationMethod.name} • ${params.annualDepreciationRatePct}%/yr"
+    is AssetParameters.PreciousMetal ->
+        "${params.weightUnit.name} • Purity ${params.purityFraction}"
+    is AssetParameters.Liability ->
+        "${params.annualRatePct}% • Tenure ${params.tenureMonths}m"
+    is AssetParameters.Custom ->
+        params.valuationMode.name
+    AssetParameters.None -> "${assetClass.toDisplayTitle()} defaults"
+}
+
+@Composable
+private fun FifoLotsCard(
+    lots: List<com.openfolio.finance.model.CalculatedLot>,
+    currencyCode: String,
+    showValues: Boolean,
+) {
+    val colors = LocalOpenFolioColors.current
+    val today = remember { LocalDate.now() }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Active Cost Lots (${lots.size})",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = colors.content,
+            )
+            lots.take(8).forEach { lot ->
+                val holdingDays = ChronoUnit.DAYS.between(lot.acquiredDate, today).coerceAtLeast(0L)
+                val isLocked = lot.lockedUntilDate != null && lot.lockedUntilDate!!.isAfter(today)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${lot.acquiredDate} • ${holdingDays}d held${if (isLocked) " • Locked until ${lot.lockedUntilDate}" else ""}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.muted,
+                        )
+                        Text(
+                            text = if (showValues) {
+                                "${lot.remainingQuantity.stripTrailingZeros().toPlainString()} units @ ${formatUnitPrice(lot.costPerUnit, currencyCode)}"
+                            } else {
+                                "— — —"
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = colors.content,
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = colors.brandSubtle,
+                    ) {
+                        Text(
+                            text = if (holdingDays >= 365L) "LTCG" else "STCG",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.brand,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TransactionLedgerRow(
     transaction: TransactionEntity,
+    gainDetail: com.openfolio.finance.model.TransactionGainDetail? = null,
     showValues: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -798,10 +1223,8 @@ private fun TransactionLedgerRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Type Badge
                     TransactionTypeBadge(type = transaction.type)
 
-                    // Trade Date
                     Text(
                         text = formattedDate,
                         style = typography.bodySmall.copy(
@@ -814,12 +1237,33 @@ private fun TransactionLedgerRow(
                     )
                 }
 
-                // Net Amount
-                MoneyText(
-                    amount = transaction.netAmount,
-                    showValues = showValues,
-                    style = MoneyTextStyle.Title,
-                )
+                Column(horizontalAlignment = Alignment.End) {
+                    MoneyText(
+                        amount = transaction.netAmount,
+                        showValues = showValues,
+                        style = MoneyTextStyle.Title,
+                        currencyCode = transaction.currency,
+                    )
+                    if (showValues && gainDetail != null && !gainDetail.isSelfTransfer && gainDetail.realizedGain.compareTo(BigDecimal.ZERO) != 0) {
+                        val isGain = gainDetail.realizedGain >= BigDecimal.ZERO
+                        val tag = if (gainDetail.ltcgGain.abs() >= gainDetail.stcgGain.abs()) "LTCG" else "STCG"
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = if (isGain) "▲" else "▼",
+                                style = typography.labelSmall,
+                                color = if (isGain) colors.gainGlyph else colors.lossGlyph,
+                            )
+                            Text(
+                                text = "$tag ${formatCurrency(gainDetail.realizedGain.abs(), transaction.currency)}",
+                                style = typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.muted,
+                            )
+                        }
+                    }
+                }
             }
 
             // Middle: Quantity & Price
@@ -829,7 +1273,7 @@ private fun TransactionLedgerRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val qtyStr = transaction.quantity?.let { formatQuantityDisplay(it) } ?: "—"
-                val unitPriceStr = transaction.unitPrice?.let { "₹ ${formatQuantityDisplay(it)}" } ?: "—"
+                val unitPriceStr = transaction.unitPrice?.let { formatUnitPrice(it, transaction.currency) } ?: "—"
 
                 Text(
                     text = if (showValues) {
@@ -843,7 +1287,6 @@ private fun TransactionLedgerRow(
                     color = colors.content,
                 )
 
-                // Provenance chip
                 val provenanceText = if (transaction.documentId != null) {
                     val conf = transaction.confidence?.let { " (${(it * 100).toInt()}%)" } ?: ""
                     "Statement$conf"
@@ -930,10 +1373,14 @@ private fun TransactionLedgerRow(
 private fun TransactionTypeBadge(type: TransactionType) {
     val colors = LocalOpenFolioColors.current
     val (bgColor, textColor) = when (type) {
-        TransactionType.BUY, TransactionType.TRANSFER_IN -> colors.brandSubtle to colors.brand
-        TransactionType.SELL, TransactionType.TRANSFER_OUT -> colors.border to colors.lossGlyph
-        TransactionType.DIVIDEND, TransactionType.INTEREST -> colors.brandSubtle to colors.gainGlyph
-        TransactionType.BONUS, TransactionType.SPLIT -> colors.surface to colors.brand
+        TransactionType.BUY, TransactionType.TRANSFER_IN, TransactionType.REINVESTMENT ->
+            colors.brandSubtle to colors.brand
+        TransactionType.SELL, TransactionType.TRANSFER_OUT, TransactionType.UNIT_DEDUCTION ->
+            colors.border to colors.lossGlyph
+        TransactionType.DIVIDEND, TransactionType.INTEREST, TransactionType.RETURN_OF_CAPITAL ->
+            colors.brandSubtle to colors.gainGlyph
+        TransactionType.BONUS, TransactionType.SPLIT, TransactionType.MERGER, TransactionType.VALUATION ->
+            colors.surface to colors.brand
         else -> colors.border to colors.muted
     }
 
@@ -1029,20 +1476,9 @@ private fun EditTransactionDialog(
                         onDismissRequest = { typeDropdownExpanded = false },
                         modifier = Modifier.background(colors.surface),
                     ) {
-                        listOf(
-                            TransactionType.BUY,
-                            TransactionType.SELL,
-                            TransactionType.DIVIDEND,
-                            TransactionType.INTEREST,
-                            TransactionType.BONUS,
-                            TransactionType.SPLIT,
-                            TransactionType.TRANSFER_IN,
-                            TransactionType.TRANSFER_OUT,
-                            TransactionType.FEE,
-                            TransactionType.TAX,
-                        ).forEach { type ->
+                        TransactionType.entries.forEach { type ->
                             DropdownMenuItem(
-                                text = { Text(type.name, color = colors.content) },
+                                text = { Text(type.name.replace("_", " "), color = colors.content) },
                                 onClick = {
                                     selectedType = type
                                     typeDropdownExpanded = false
@@ -1606,6 +2042,9 @@ fun EditAssetDetailsDialog(
 private fun ValuationPlaceholderBlock(
     title: String,
     amount: BigDecimal?,
+    currencyCode: String = "INR",
+    percent: BigDecimal? = null,
+    badgeText: String? = null,
     showValues: Boolean,
     fallbackText: String,
     isPnL: Boolean,
@@ -1629,7 +2068,7 @@ private fun ValuationPlaceholderBlock(
                 color = colors.muted,
                 modifier = Modifier.align(Alignment.CenterVertically),
             )
-            if (amount == null) {
+            if (amount == null || badgeText != null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterVertically)
@@ -1638,7 +2077,7 @@ private fun ValuationPlaceholderBlock(
                         .padding(horizontal = 6.dp, vertical = 1.dp),
                 ) {
                     Text(
-                        text = "Live price soon",
+                        text = badgeText ?: "Unquoted",
                         style = typography.labelSmall.copy(fontSize = typography.labelSmall.fontSize * 0.85f),
                         color = colors.muted,
                     )
@@ -1651,12 +2090,15 @@ private fun ValuationPlaceholderBlock(
                 RealizedPnLDisplay(
                     realizedPnL = amount,
                     showValues = showValues,
+                    currencyCode = currencyCode,
+                    percent = percent,
                 )
             } else {
                 MoneyText(
                     amount = amount,
                     showValues = showValues,
                     style = MoneyTextStyle.Body,
+                    currencyCode = currencyCode,
                 )
             }
         } else {
@@ -1670,4 +2112,443 @@ private fun ValuationPlaceholderBlock(
             )
         }
     }
+}
+
+@Composable
+private fun UpdateValuationDialog(
+    asset: AssetEntity,
+    summary: AssetValuationSummary?,
+    isSaving: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (
+        unitPrice: BigDecimal?,
+        totalValue: BigDecimal?,
+        previousClosePrice: BigDecimal?,
+        valuationDate: LocalDate,
+        notes: String?,
+    ) -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+    val hasQty = (summary?.totalQuantity ?: asset.totalQuantity) > BigDecimal.ZERO
+    var isUnitMode by rememberSaveable(asset.id) { mutableStateOf(hasQty) }
+    var valueText by rememberSaveable(asset.id) {
+        val initial = if (isUnitMode) {
+            summary?.currentUnitPrice ?: asset.currentPrice ?: asset.averageCost
+        } else {
+            summary?.currentValue ?: asset.totalInvested
+        }
+        mutableStateOf(
+            initial.takeIf { it > BigDecimal.ZERO }?.stripTrailingZeros()?.toPlainString().orEmpty(),
+        )
+    }
+    var prevCloseText by rememberSaveable(asset.id) {
+        mutableStateOf(
+            asset.previousClosePrice?.takeIf { it > BigDecimal.ZERO }?.stripTrailingZeros()?.toPlainString().orEmpty(),
+        )
+    }
+    var dateText by rememberSaveable(asset.id) {
+        mutableStateOf(LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE))
+    }
+    var notesText by rememberSaveable(asset.id) { mutableStateOf("") }
+
+    val parsedAmount = valueText.replace(",", "").trim().toBigDecimalOrNull()
+    val parsedPrevClose = prevCloseText.replace(",", "").trim().takeIf(String::isNotBlank)?.toBigDecimalOrNull()
+    val parsedDate = remember(dateText) { DateParser.parseToLocalDate(dateText.trim()) }
+    val currencySymbol = currencySymbolFor(asset.currency)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(
+                    text = "Update Valuation",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = colors.content,
+                )
+                Text(
+                    text = asset.displayName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (hasQty) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { isUnitMode = true },
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, if (isUnitMode) colors.brand else colors.border),
+                        ) {
+                            Text("Per Unit Price", color = if (isUnitMode) colors.brand else colors.muted)
+                        }
+                        OutlinedButton(
+                            onClick = { isUnitMode = false },
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, if (!isUnitMode) colors.brand else colors.border),
+                        ) {
+                            Text("Total Value", color = if (!isUnitMode) colors.brand else colors.muted)
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = valueText,
+                    onValueChange = { valueText = it },
+                    label = {
+                        Text(if (isUnitMode) "Current Unit Price / NAV ($currencySymbol)" else "Current Total Value ($currencySymbol)")
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.brand,
+                        unfocusedBorderColor = colors.border,
+                        focusedTextColor = colors.content,
+                        unfocusedTextColor = colors.content,
+                    ),
+                )
+
+                if (isUnitMode) {
+                    OutlinedTextField(
+                        value = prevCloseText,
+                        onValueChange = { prevCloseText = it },
+                        label = { Text("Previous Close Price ($currencySymbol, optional)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.brand,
+                            unfocusedBorderColor = colors.border,
+                            focusedTextColor = colors.content,
+                            unfocusedTextColor = colors.content,
+                        ),
+                    )
+                }
+
+                OutlinedTextField(
+                    value = dateText,
+                    onValueChange = { dateText = it },
+                    label = { Text("Valuation Date (YYYY-MM-DD)") },
+                    isError = parsedDate == null,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.brand,
+                        unfocusedBorderColor = colors.border,
+                        focusedTextColor = colors.content,
+                        unfocusedTextColor = colors.content,
+                    ),
+                )
+
+                OutlinedTextField(
+                    value = notesText,
+                    onValueChange = { notesText = it },
+                    label = { Text("Notes / Source (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.brand,
+                        unfocusedBorderColor = colors.border,
+                        focusedTextColor = colors.content,
+                        unfocusedTextColor = colors.content,
+                    ),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val amt = parsedAmount ?: return@Button
+                    val d = parsedDate ?: LocalDate.now()
+                    if (isUnitMode) {
+                        onSave(amt, null, parsedPrevClose, d, notesText.takeIf(String::isNotBlank))
+                    } else {
+                        onSave(null, amt, parsedPrevClose, d, notesText.takeIf(String::isNotBlank))
+                    }
+                },
+                enabled = !isSaving && parsedAmount != null && parsedAmount >= BigDecimal.ZERO && parsedDate != null,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brand,
+                    contentColor = colors.onAccent,
+                ),
+            ) {
+                Text("Save Valuation")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = colors.muted)
+            }
+        },
+        containerColor = colors.surface,
+    )
+}
+
+@Composable
+private fun EditAssetParametersDialog(
+    asset: AssetEntity,
+    currentParams: AssetParameters,
+    isSaving: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (AssetParameters) -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+    var rateText by rememberSaveable(asset.id) {
+        val initial = when (currentParams) {
+            is AssetParameters.FixedIncome -> currentParams.annualRatePct.toPlainString()
+            is AssetParameters.ProvidentFund -> currentParams.annualRatePct.toPlainString()
+            is AssetParameters.SovereignGoldBond -> currentParams.couponRatePct.toPlainString()
+            is AssetParameters.Vehicle -> currentParams.annualDepreciationRatePct.toPlainString()
+            is AssetParameters.Liability -> currentParams.annualRatePct.toPlainString()
+            is AssetParameters.RealEstate -> currentParams.ownershipPct.toPlainString()
+            is AssetParameters.PreciousMetal -> currentParams.purityFraction.toPlainString()
+            is AssetParameters.Custom -> currentParams.annualRatePct.toPlainString()
+            else -> "0"
+        }
+        mutableStateOf(initial)
+    }
+    var secondaryNumberText by rememberSaveable(asset.id) {
+        val initial = when (currentParams) {
+            is AssetParameters.MutualFund -> currentParams.lockInDays.toString()
+            is AssetParameters.Liability -> currentParams.tenureMonths.toString()
+            is AssetParameters.RealEstate -> currentParams.stampDutyAndReg.toPlainString()
+            is AssetParameters.Vehicle -> currentParams.salvageFloorPct.toPlainString()
+            is AssetParameters.PreciousMetal -> currentParams.makingCharges.toPlainString()
+            is AssetParameters.FixedIncome -> currentParams.tdsDeducted.toPlainString()
+            else -> "0"
+        }
+        mutableStateOf(initial)
+    }
+    var dateText by rememberSaveable(asset.id) {
+        val initial = when (currentParams) {
+            is AssetParameters.FixedIncome -> currentParams.maturityDate?.toString().orEmpty()
+            is AssetParameters.SovereignGoldBond -> currentParams.maturityDate?.toString().orEmpty()
+            is AssetParameters.Vehicle -> currentParams.purchaseDate?.toString().orEmpty()
+            is AssetParameters.Liability -> currentParams.startDate?.toString().orEmpty()
+            else -> ""
+        }
+        mutableStateOf(initial)
+    }
+    var flagValue by rememberSaveable(asset.id) {
+        val initial = when (currentParams) {
+            is AssetParameters.FixedIncome -> currentParams.isCumulative
+            is AssetParameters.MutualFund -> currentParams.isDebtOrHybrid
+            is AssetParameters.Liability -> currentParams.isRevolving
+            else -> false
+        }
+        mutableStateOf(initial)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(
+                    text = "Configure Parameters",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = colors.content,
+                )
+                Text(
+                    text = "${asset.displayName} (${asset.assetClass.toDisplayTitle()})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val primaryLabel = when (asset.assetClass) {
+                    AssetClass.HOUSE, AssetClass.LAND -> "Ownership Share (%)"
+                    AssetClass.VEHICLE -> "Annual Depreciation Rate (%)"
+                    AssetClass.GOLD, AssetClass.COMMODITY -> "Purity Fraction (e.g., 0.916 for 22K)"
+                    AssetClass.MUTUAL_FUND, AssetClass.NPS -> "Long-Term Threshold Override (days, 0 = auto)"
+                    else -> "Annual Interest / Coupon / Return Rate (%)"
+                }
+                OutlinedTextField(
+                    value = rateText,
+                    onValueChange = { rateText = it },
+                    label = { Text(primaryLabel) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.brand,
+                        unfocusedBorderColor = colors.border,
+                        focusedTextColor = colors.content,
+                        unfocusedTextColor = colors.content,
+                    ),
+                )
+
+                val secondaryLabel = when (asset.assetClass) {
+                    AssetClass.MUTUAL_FUND, AssetClass.NPS -> "Lock-In Days (1095 = 3Y ELSS)"
+                    AssetClass.LOAN, AssetClass.CREDIT_CARD -> "Tenure (months)"
+                    AssetClass.HOUSE, AssetClass.LAND -> "Stamp Duty & Registration"
+                    AssetClass.VEHICLE -> "Salvage Floor (%)"
+                    AssetClass.GOLD, AssetClass.COMMODITY -> "Making Charges"
+                    AssetClass.FD, AssetClass.RD, AssetClass.BOND -> "TDS Deducted"
+                    else -> "Additional Metric (0)"
+                }
+                OutlinedTextField(
+                    value = secondaryNumberText,
+                    onValueChange = { secondaryNumberText = it },
+                    label = { Text(secondaryLabel) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.brand,
+                        unfocusedBorderColor = colors.border,
+                        focusedTextColor = colors.content,
+                        unfocusedTextColor = colors.content,
+                    ),
+                )
+
+                val showDateField = asset.assetClass in setOf(
+                    AssetClass.FD, AssetClass.RD, AssetClass.BOND, AssetClass.SGB, AssetClass.VEHICLE, AssetClass.LOAN,
+                )
+                if (showDateField) {
+                    val dateLabel = when (asset.assetClass) {
+                        AssetClass.VEHICLE -> "Purchase Date (YYYY-MM-DD)"
+                        AssetClass.LOAN -> "Loan Start Date (YYYY-MM-DD)"
+                        else -> "Maturity Date (YYYY-MM-DD, optional)"
+                    }
+                    OutlinedTextField(
+                        value = dateText,
+                        onValueChange = { dateText = it },
+                        label = { Text(dateLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.brand,
+                            unfocusedBorderColor = colors.border,
+                            focusedTextColor = colors.content,
+                            unfocusedTextColor = colors.content,
+                        ),
+                    )
+                }
+
+                if (asset.assetClass in setOf(AssetClass.FD, AssetClass.RD, AssetClass.BOND, AssetClass.MUTUAL_FUND)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (asset.assetClass == AssetClass.MUTUAL_FUND) "Debt / Hybrid Category (>65% debt)" else "Cumulative Compounding",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.content,
+                            modifier = Modifier.weight(1f),
+                        )
+                        androidx.compose.material3.Switch(
+                            checked = flagValue,
+                            onCheckedChange = { flagValue = it },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val primaryBd = rateText.replace(",", "").trim().toBigDecimalOrNull() ?: BigDecimal.ZERO
+                    val secondaryBd = secondaryNumberText.replace(",", "").trim().toBigDecimalOrNull() ?: BigDecimal.ZERO
+                    val parsedDate = dateText.trim().takeIf(String::isNotBlank)?.let {
+                        runCatching { LocalDate.parse(it) }.getOrNull()
+                    }
+                    val updated: AssetParameters = when (asset.assetClass) {
+                        AssetClass.FD, AssetClass.RD, AssetClass.BOND -> {
+                            val prev = currentParams as? AssetParameters.FixedIncome ?: AssetParameters.FixedIncome()
+                            prev.copy(
+                                annualRatePct = primaryBd.max(BigDecimal.ZERO),
+                                tdsDeducted = secondaryBd.max(BigDecimal.ZERO),
+                                maturityDate = parsedDate ?: prev.maturityDate,
+                                isCumulative = flagValue,
+                            )
+                        }
+                        AssetClass.PPF, AssetClass.EPF -> {
+                            val prev = currentParams as? AssetParameters.ProvidentFund ?: AssetParameters.ProvidentFund()
+                            prev.copy(annualRatePct = primaryBd.max(BigDecimal.ZERO))
+                        }
+                        AssetClass.MUTUAL_FUND, AssetClass.NPS -> {
+                            val prev = currentParams as? AssetParameters.MutualFund ?: AssetParameters.MutualFund()
+                            prev.copy(
+                                isDebtOrHybrid = flagValue,
+                                lockInDays = secondaryBd.toLong().coerceAtLeast(0L),
+                                longTermHoldingDaysOverride = primaryBd.toLong().takeIf { it > 0L },
+                            )
+                        }
+                        AssetClass.SGB -> {
+                            val prev = currentParams as? AssetParameters.SovereignGoldBond ?: AssetParameters.SovereignGoldBond()
+                            prev.copy(
+                                couponRatePct = primaryBd.max(BigDecimal.ZERO),
+                                maturityDate = parsedDate ?: prev.maturityDate,
+                            )
+                        }
+                        AssetClass.HOUSE, AssetClass.LAND -> {
+                            val prev = currentParams as? AssetParameters.RealEstate ?: AssetParameters.RealEstate()
+                            prev.copy(
+                                ownershipPct = primaryBd.coerceIn(BigDecimal.ZERO, BigDecimal("100")),
+                                stampDutyAndReg = secondaryBd.max(BigDecimal.ZERO),
+                            )
+                        }
+                        AssetClass.VEHICLE -> {
+                            val prev = currentParams as? AssetParameters.Vehicle ?: AssetParameters.Vehicle()
+                            prev.copy(
+                                annualDepreciationRatePct = primaryBd.coerceIn(BigDecimal.ZERO, BigDecimal("100")),
+                                salvageFloorPct = secondaryBd.coerceIn(BigDecimal.ZERO, BigDecimal("100")),
+                                purchaseDate = parsedDate ?: prev.purchaseDate,
+                            )
+                        }
+                        AssetClass.GOLD, AssetClass.COMMODITY -> {
+                            val prev = currentParams as? AssetParameters.PreciousMetal ?: AssetParameters.PreciousMetal()
+                            prev.copy(
+                                purityFraction = primaryBd.coerceIn(BigDecimal("0.001"), BigDecimal.ONE),
+                                makingCharges = secondaryBd.max(BigDecimal.ZERO),
+                            )
+                        }
+                        AssetClass.LOAN, AssetClass.CREDIT_CARD -> {
+                            val prev = currentParams as? AssetParameters.Liability ?: AssetParameters.Liability()
+                            prev.copy(
+                                annualRatePct = primaryBd.max(BigDecimal.ZERO),
+                                tenureMonths = secondaryBd.toInt().coerceAtLeast(0),
+                                startDate = parsedDate ?: prev.startDate,
+                                isRevolving = flagValue || asset.assetClass == AssetClass.CREDIT_CARD,
+                            )
+                        }
+                        AssetClass.OTHER -> {
+                            val prev = currentParams as? AssetParameters.Custom ?: AssetParameters.Custom()
+                            prev.copy(annualRatePct = primaryBd.max(BigDecimal.ZERO))
+                        }
+                        else -> currentParams
+                    }
+                    onSave(updated)
+                },
+                enabled = !isSaving,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brand,
+                    contentColor = colors.onAccent,
+                ),
+            ) {
+                Text("Save Parameters")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = colors.muted)
+            }
+        },
+        containerColor = colors.surface,
+    )
 }

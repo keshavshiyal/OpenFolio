@@ -40,4 +40,13 @@ class MoneyTextTest {
             formatIndianRupees(BigDecimal("-123456.78")),
         )
     }
+
+    @Test
+    fun formatsMultiCurrencyAndSubCentCryptoUnitPrices() {
+        assertEquals("$ 12,34,567.89".replace("12,34,567.89", "1,234,567.89"), formatCurrency(BigDecimal("1234567.89"), "USD"))
+        assertEquals("€ 98,765.40", formatCurrency(BigDecimal("98765.40"), "EUR"))
+        assertEquals("£ 1,250.00", formatCurrency(BigDecimal("1250"), "GBP"))
+        assertEquals("₹ 0.00015", formatUnitPrice(BigDecimal("0.00015"), "INR"))
+        assertEquals("$ 0.0000042", formatUnitPrice(BigDecimal("0.0000042"), "USD"))
+    }
 }

@@ -78,7 +78,10 @@ import com.openfolio.core.ui.components.ManualEntryBottomSheet
 import com.openfolio.core.ui.components.ManualTransactionInput
 import com.openfolio.core.ui.components.MoneyText
 import com.openfolio.core.ui.components.MoneyTextStyle
+import com.openfolio.core.ui.components.formatCurrency
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
+import com.openfolio.finance.model.ValuationMethod
+import java.math.RoundingMode
 import com.openfolio.feature.assets.AssetGroup
 import com.openfolio.feature.assets.AssetSortOption
 import com.openfolio.feature.assets.AssetUiModel
@@ -520,22 +523,37 @@ private fun AssetGroupHeader(
             }
         }
 
-        // Subtotal invested
+        // Subtotal value & invested
         Row(
             modifier = Modifier.align(Alignment.CenterVertically),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "Invested:",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.muted,
-            )
-            MoneyText(
-                amount = group.totalInvested,
-                showValues = showValues,
-                style = MoneyTextStyle.Body,
-            )
+            if (group.totalUnrealizedPnL != null || group.totalCurrentValue.compareTo(group.totalInvested) != 0) {
+                Text(
+                    text = "Value:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted,
+                )
+                MoneyText(
+                    amount = group.totalCurrentValue,
+                    showValues = showValues,
+                    style = MoneyTextStyle.Body,
+                    currencyCode = group.baseCurrency,
+                )
+            } else {
+                Text(
+                    text = "Invested:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted,
+                )
+                MoneyText(
+                    amount = group.totalInvested,
+                    showValues = showValues,
+                    style = MoneyTextStyle.Body,
+                    currencyCode = group.baseCurrency,
+                )
+            }
         }
     }
 }
@@ -549,6 +567,7 @@ private fun AssetCard(
 ) {
     val colors = LocalOpenFolioColors.current
     val typography = MaterialTheme.typography
+    val isNonUnitized = asset.assetClass in NON_UNITIZED_CLASSES
 
     Surface(
         modifier = modifier
@@ -580,14 +599,28 @@ private fun AssetCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(modifier = Modifier.height(2.dp))
+                    val methodTag = when (asset.valuationMethod) {
+                        ValuationMethod.FIXED_INCOME_ACCRUAL -> " • Accrued"
+                        ValuationMethod.DEPRECIATION_MODEL -> " • IDV"
+                        ValuationMethod.LIABILITY_AMORTIZATION -> " • Liability"
+                        ValuationMethod.APPRAISAL -> " • Appraised"
+                        ValuationMethod.BALANCE_LEDGER -> " • Balance"
+                        else -> ""
+                    }
                     Text(
-                        text = asset.assetClass.toDisplayTitle(),
+                        text = "${asset.assetClass.toDisplayTitle()}$methodTag",
                         style = typography.labelSmall,
                         color = colors.muted,
                     )
                 }
 
-                if (asset.status == AssetStatus.SOLD || asset.totalQuantity.compareTo(BigDecimal.ZERO) == 0) {
+                val statusBadgeText = when {
+                    asset.status == AssetStatus.SOLD || (!isNonUnitized && asset.totalQuantity.compareTo(BigDecimal.ZERO) == 0 && asset.totalInvested.compareTo(BigDecimal.ZERO) == 0) -> "Sold Out"
+                    asset.status == AssetStatus.MATURED -> "Matured"
+                    asset.status == AssetStatus.CLOSED -> "Closed"
+                    else -> null
+                }
+                if (statusBadgeText != null) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
@@ -595,7 +628,7 @@ private fun AssetCard(
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {
                         Text(
-                            text = "Sold Out",
+                            text = statusBadgeText,
                             style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                             color = colors.muted,
                         )
@@ -603,7 +636,33 @@ private fun AssetCard(
                 }
             }
 
-            // Row 2: Metrics Grid (Quantity, Total Invested, Realized Gain/Loss)
+            // Row 2: Metrics Grid
+            val firstColLabel = when {
+                asset.isLiability -> "OUTSTANDING"
+                asset.assetClass == AssetClass.CASH -> "BALANCE"
+                isNonUnitized -> "PRINCIPAL"
+                else -> "HOLDINGS"
+            }
+            val firstColValueText = if (!showValues) {
+                "— — —"
+            } else if (asset.isLiability || isNonUnitized) {
+                formatCurrency(asset.currentValue ?: asset.totalInvested, asset.currency)
+            } else {
+                formatQuantityDisplay(asset.totalQuantity)
+            }
+            val secondColLabel = if (asset.isLiability) "SANCTIONED" else "INVESTED"
+            val thirdColLabel = when {
+                asset.isLiability -> "INTEREST PAID"
+                asset.valuationMethod == ValuationMethod.FIXED_INCOME_ACCRUAL -> "INCOME"
+                else -> "REALIZED P&L"
+            }
+            val thirdColAmount = when {
+                asset.isLiability -> asset.realizedPnL
+                asset.valuationMethod == ValuationMethod.FIXED_INCOME_ACCRUAL ->
+                    asset.totalIncome.add(asset.realizedPnL)
+                else -> asset.realizedPnL
+            }
+
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 if (maxWidth < 300.dp) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -613,18 +672,14 @@ private fun AssetCard(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "HOLDINGS",
+                                    text = firstColLabel,
                                     style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                     color = colors.muted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = if (showValues) {
-                                        formatQuantityDisplay(asset.totalQuantity)
-                                    } else {
-                                        "— — —"
-                                    },
+                                    text = firstColValueText,
                                     style = typography.bodyMedium.copy(
                                         fontWeight = FontWeight.SemiBold,
                                         fontFeatureSettings = "tnum",
@@ -637,7 +692,7 @@ private fun AssetCard(
                                 horizontalAlignment = Alignment.End,
                             ) {
                                 Text(
-                                    text = "INVESTED",
+                                    text = secondColLabel,
                                     style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                     color = colors.muted,
                                     maxLines = 1,
@@ -647,20 +702,22 @@ private fun AssetCard(
                                     amount = asset.totalInvested,
                                     showValues = showValues,
                                     style = MoneyTextStyle.Body,
+                                    currencyCode = asset.currency,
                                 )
                             }
                         }
                         Column {
                             Text(
-                                text = "REALIZED P&L",
+                                text = thirdColLabel,
                                 style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 color = colors.muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             RealizedPnLDisplay(
-                                realizedPnL = asset.realizedPnL,
+                                realizedPnL = thirdColAmount,
                                 showValues = showValues,
+                                currencyCode = asset.currency,
                             )
                         }
                     }
@@ -669,10 +726,9 @@ private fun AssetCard(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        // Quantity Held
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "HOLDINGS",
+                                text = firstColLabel,
                                 style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 color = colors.muted,
                                 maxLines = 1,
@@ -680,11 +736,7 @@ private fun AssetCard(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = if (showValues) {
-                                    formatQuantityDisplay(asset.totalQuantity)
-                                } else {
-                                    "— — —"
-                                },
+                                text = firstColValueText,
                                 style = typography.bodyMedium.copy(
                                     fontWeight = FontWeight.SemiBold,
                                     fontFeatureSettings = "tnum",
@@ -693,10 +745,9 @@ private fun AssetCard(
                             )
                         }
 
-                        // Total Invested
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "INVESTED",
+                                text = secondColLabel,
                                 style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 color = colors.muted,
                                 maxLines = 1,
@@ -707,16 +758,16 @@ private fun AssetCard(
                                 amount = asset.totalInvested,
                                 showValues = showValues,
                                 style = MoneyTextStyle.Body,
+                                currencyCode = asset.currency,
                             )
                         }
 
-                        // Realized P&L
                         Column(
                             modifier = Modifier.weight(1f),
                             horizontalAlignment = Alignment.End,
                         ) {
                             Text(
-                                text = "REALIZED P&L",
+                                text = thirdColLabel,
                                 style = typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 color = colors.muted,
                                 maxLines = 1,
@@ -724,15 +775,16 @@ private fun AssetCard(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             RealizedPnLDisplay(
-                                realizedPnL = asset.realizedPnL,
+                                realizedPnL = thirdColAmount,
                                 showValues = showValues,
+                                currencyCode = asset.currency,
                             )
                         }
                     }
                 }
             }
 
-            // Row 3: Future Compatibility Placeholders (Current Value & Unrealized PnL)
+            // Row 3: Live Current Value / Accrued Value, Unrealized P&L & XIRR
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = colors.background,
@@ -745,10 +797,9 @@ private fun AssetCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Current Value Placeholder
                     Column {
                         Text(
-                            text = "CURRENT VALUE",
+                            text = if (asset.isLiability) "REMAINING DEBT" else "CURRENT VALUE",
                             style = typography.labelSmall.copy(fontSize = typography.labelSmall.fontSize * 0.9f),
                             color = colors.muted,
                         )
@@ -757,10 +808,29 @@ private fun AssetCard(
                                 amount = asset.currentValue,
                                 showValues = showValues,
                                 style = MoneyTextStyle.Body,
+                                currencyCode = asset.currency,
                             )
+                            if (showValues && asset.dayChangePercent != null) {
+                                val isDayUp = asset.dayChangePercent >= BigDecimal.ZERO
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "1D ${if (isDayUp) "▲" else "▼"}",
+                                        style = typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = if (isDayUp) colors.gainGlyph else colors.lossGlyph,
+                                    )
+                                    Text(
+                                        text = "${asset.dayChangePercent.abs().setScale(2, RoundingMode.HALF_UP).toPlainString()}%",
+                                        style = typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = colors.content,
+                                    )
+                                }
+                            }
                         } else {
                             Text(
-                                text = "₹ — — —",
+                                text = "Unquoted (Tap to update)",
                                 style = typography.bodySmall.copy(
                                     fontFeatureSettings = "tnum",
                                     fontWeight = FontWeight.Medium,
@@ -770,10 +840,9 @@ private fun AssetCard(
                         }
                     }
 
-                    // Unrealized PnL Placeholder
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = "UNREALIZED P&L",
+                            text = if (asset.xirrPercent != null) "UNREALIZED • XIRR" else "UNREALIZED P&L",
                             style = typography.labelSmall.copy(fontSize = typography.labelSmall.fontSize * 0.9f),
                             color = colors.muted,
                         )
@@ -781,6 +850,8 @@ private fun AssetCard(
                             RealizedPnLDisplay(
                                 realizedPnL = asset.unrealizedPnL,
                                 showValues = showValues,
+                                currencyCode = asset.currency,
+                                percent = asset.unrealizedPnLPercent,
                             )
                         } else {
                             Text(
@@ -792,6 +863,24 @@ private fun AssetCard(
                                 color = colors.muted,
                             )
                         }
+                        if (showValues && asset.xirrPercent != null) {
+                            val xirrPos = asset.xirrPercent >= BigDecimal.ZERO
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = if (xirrPos) "▲" else "▼",
+                                    style = typography.labelSmall,
+                                    color = if (xirrPos) colors.gainGlyph else colors.lossGlyph,
+                                )
+                                Text(
+                                    text = "XIRR ${asset.xirrPercent.abs().setScale(1, RoundingMode.HALF_UP).toPlainString()}%",
+                                    style = typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = colors.content,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -799,11 +888,26 @@ private fun AssetCard(
     }
 }
 
+private val NON_UNITIZED_CLASSES = setOf(
+    AssetClass.FD,
+    AssetClass.RD,
+    AssetClass.PPF,
+    AssetClass.EPF,
+    AssetClass.HOUSE,
+    AssetClass.LAND,
+    AssetClass.VEHICLE,
+    AssetClass.CASH,
+    AssetClass.LOAN,
+    AssetClass.CREDIT_CARD,
+)
+
 @Composable
 fun RealizedPnLDisplay(
     realizedPnL: BigDecimal,
     showValues: Boolean,
     modifier: Modifier = Modifier,
+    currencyCode: String = "INR",
+    percent: BigDecimal? = null,
 ) {
     val colors = LocalOpenFolioColors.current
     val typography = MaterialTheme.typography
@@ -826,7 +930,15 @@ fun RealizedPnLDisplay(
             amount = realizedPnL.abs(),
             showValues = showValues,
             style = MoneyTextStyle.Body,
+            currencyCode = currencyCode,
         )
+        if (showValues && percent != null) {
+            Text(
+                text = "(${percent.abs().setScale(1, RoundingMode.HALF_UP).toPlainString()}%)",
+                style = typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = colors.muted,
+            )
+        }
     }
 }
 

@@ -7,10 +7,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
+import com.openfolio.core.data.local.entity.AssetValuationEntity
 import com.openfolio.core.data.local.entity.DocumentEntity
+import com.openfolio.core.data.local.entity.FxRateEntity
+import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.di.DefaultDispatcher
+import com.openfolio.core.domain.calculator.buildFxRateMap
+import com.openfolio.core.domain.calculator.toEngineAsset
+import com.openfolio.core.domain.calculator.toEngineTransaction
+import com.openfolio.core.domain.calculator.toEngineValuationPoint
 import com.openfolio.core.domain.model.DashboardData
 import com.openfolio.core.domain.repository.AssetRepository
 import com.openfolio.core.domain.repository.DocumentRepository
@@ -75,6 +82,13 @@ class HomeViewModel @Inject constructor(
             initialValue = emptyList(),
         )
 
+    private data class TrajectoryInputs(
+        val assets: List<AssetEntity> = emptyList(),
+        val transactions: List<TransactionEntity> = emptyList(),
+        val valuations: List<AssetValuationEntity> = emptyList(),
+        val fxRates: List<FxRateEntity> = emptyList(),
+    )
+
     val existingAssets: StateFlow<List<AssetEntity>> =
         (assetRepository?.getAllAssets() ?: flowOf(emptyList()))
             .stateIn(
@@ -83,12 +97,22 @@ class HomeViewModel @Inject constructor(
                 initialValue = emptyList(),
             )
 
+    private val trajectoryInputs = combine(
+        assetRepository?.getAllAssets() ?: flowOf(emptyList()),
+        assetRepository?.getAllTransactions() ?: flowOf(emptyList()),
+        assetRepository?.getAllValuations() ?: flowOf(emptyList()),
+        assetRepository?.getAllFxRates() ?: flowOf(emptyList()),
+    ) { assets, txns, valuations, fxRates ->
+        TrajectoryInputs(assets, txns, valuations, fxRates)
+    }
+
     val uiState: StateFlow<HomeUiState> = combine(
         getDashboardDataUseCase(),
         settingsRepository?.showValuesFlow ?: _localShowValues,
         _selectedPeriod,
-    ) { data, showValues, period ->
-        mapToUiState(data, showValues, period)
+        trajectoryInputs,
+    ) { data, showValues, period, inputs ->
+        mapToUiState(data, showValues, period, inputs)
     }.flowOn(defaultDispatcher)
         .stateIn(
             scope = viewModelScope,
@@ -120,6 +144,7 @@ class HomeViewModel @Inject constructor(
         data: DashboardData,
         showValues: Boolean,
         period: String,
+        trajectoryInputs: TrajectoryInputs,
     ): HomeUiState {
         return if ((data.totalAssets == BigDecimal.ZERO || data.totalAssets.compareTo(BigDecimal.ZERO) == 0) &&
             (data.totalLiabilities == BigDecimal.ZERO || data.totalLiabilities.compareTo(BigDecimal.ZERO) == 0) &&
@@ -135,11 +160,22 @@ class HomeViewModel @Inject constructor(
                     color = color,
                 )
             }
-            val trajectoryResult = TrajectoryCalculator.calculate(
-                period = period,
-                dailyDeltas = data.dailyDeltas,
-                currentNetWorth = data.netWorth,
-            )
+            val trajectoryResult = if (data.portfolioSummary != null && trajectoryInputs.assets.isNotEmpty()) {
+                TrajectoryCalculator.calculateFromEngine(
+                    period = period,
+                    assets = trajectoryInputs.assets.map { it.toEngineAsset() },
+                    transactionsByAsset = trajectoryInputs.transactions.map { it.toEngineTransaction() }.groupBy { it.assetId },
+                    valuationsByAsset = trajectoryInputs.valuations.map { it.toEngineValuationPoint() }.groupBy { it.assetId },
+                    fxRatesToBase = trajectoryInputs.fxRates.buildFxRateMap(data.baseCurrency),
+                    baseCurrency = data.baseCurrency,
+                )
+            } else {
+                TrajectoryCalculator.calculate(
+                    period = period,
+                    dailyDeltas = data.dailyDeltas,
+                    currentNetWorth = data.netWorth,
+                )
+            }
             HomeUiState.Success(
                 data = data,
                 showValues = showValues,
@@ -153,6 +189,15 @@ class HomeViewModel @Inject constructor(
                 trajectoryMaxAmount = trajectoryResult.maxAmount,
                 trajectoryStartLabel = trajectoryResult.startLabel,
                 trajectoryEndLabel = trajectoryResult.endLabel,
+                baseCurrency = data.baseCurrency,
+                totalInvested = data.totalInvested,
+                unrealizedPnL = data.totalUnrealizedPnL,
+                unrealizedPnLPercent = data.totalUnrealizedPnLPercent,
+                realizedAndIncome = data.totalRealizedPnL.add(data.totalIncome),
+                totalCharges = data.totalCharges,
+                dayChangeAmount = data.dayChangeAmount,
+                dayChangePercent = data.dayChangePercent,
+                portfolioXirrPercent = data.portfolioXirrPercent,
             )
         }
     }
@@ -193,21 +238,42 @@ class HomeViewModel @Inject constructor(
                 val repo = assetRepository
                     ?: return Result.failure(IllegalStateException("Asset repository is unavailable."))
                 runSuspendCatching {
-                    repo.recordManualTransaction(
-                        assetName = input.assetName,
-                        assetClass = input.assetClass,
-                        type = input.type,
-                        tradeDate = input.tradeDate,
-                        quantity = input.quantity,
-                        unitPrice = input.unitPrice,
-                        netAmount = input.netAmount,
-                        fees = input.fees,
-                        taxes = input.taxes,
-                        notes = input.notes,
-                        broker = input.broker,
-                        tickerOrIsin = input.tickerOrIsin,
-                        selectedAssetId = input.selectedAssetId,
-                    )
+                    if (input.currency == "INR" && input.fxRate == null && input.detailsJson == null) {
+                        repo.recordManualTransaction(
+                            assetName = input.assetName,
+                            assetClass = input.assetClass,
+                            type = input.type,
+                            tradeDate = input.tradeDate,
+                            quantity = input.quantity,
+                            unitPrice = input.unitPrice,
+                            netAmount = input.netAmount,
+                            fees = input.fees,
+                            taxes = input.taxes,
+                            notes = input.notes,
+                            broker = input.broker,
+                            tickerOrIsin = input.tickerOrIsin,
+                            selectedAssetId = input.selectedAssetId,
+                        )
+                    } else {
+                        repo.recordManualTransactionWithDetails(
+                            assetName = input.assetName,
+                            assetClass = input.assetClass,
+                            type = input.type,
+                            tradeDate = input.tradeDate,
+                            quantity = input.quantity,
+                            unitPrice = input.unitPrice,
+                            netAmount = input.netAmount,
+                            fees = input.fees,
+                            taxes = input.taxes,
+                            notes = input.notes,
+                            broker = input.broker,
+                            tickerOrIsin = input.tickerOrIsin,
+                            selectedAssetId = input.selectedAssetId,
+                            currency = input.currency,
+                            fxRate = input.fxRate,
+                            detailsJson = input.detailsJson,
+                        )
+                    }
                     Unit
                 }
             }

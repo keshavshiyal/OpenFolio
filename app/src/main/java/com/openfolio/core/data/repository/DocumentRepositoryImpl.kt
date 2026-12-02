@@ -33,6 +33,8 @@ import com.openfolio.core.data.remote.ai.ContextualAiProvider
 import com.openfolio.core.data.remote.ai.TruncationAwareAiProvider
 import com.openfolio.core.di.ApplicationScope
 import com.openfolio.core.domain.calculator.FifoCostBasisCalculator
+import com.openfolio.core.domain.calculator.toEngineAssetClass
+import com.openfolio.core.domain.calculator.toEngineTransactionType
 import com.openfolio.core.domain.repository.AiBatchProcessResult
 import com.openfolio.core.domain.repository.AiBatchStopReason
 import com.openfolio.core.domain.repository.AiExtractionException
@@ -414,29 +416,18 @@ class DocumentRepositoryImpl @Inject constructor(
                 }
             }
 
-            // Recalculate cost basis and aggregates on FIFO basis for all touched assets
+            // Recalculate cost basis and aggregates via :finance-engine for all touched assets
             val lotDao = runCatching { database.lotDao() }.getOrNull()
+            val valuationDao = runCatching { database.assetValuationDao() }.getOrNull()
             for (assetId in touchedAssetIds) {
-                val allTxns = transactionDao.getByAssetIdOnce(assetId)
-                val fifoResult = FifoCostBasisCalculator.calculate(assetId, allTxns)
-
-                lotDao?.deleteByAssetId(assetId)
-                if (fifoResult.lots.isNotEmpty()) {
-                    lotDao?.insertAll(fifoResult.lots)
-                }
-
-                database.assetDao().updateAggregates(
+                com.openfolio.core.domain.calculator.AssetLedgerSynchronizer.recalculateAndPersist(
                     assetId = assetId,
-                    qty = fifoResult.totalQuantity,
-                    invested = fifoResult.totalInvested,
-                    avgCost = fifoResult.averageCost,
-                    realizedPnL = fifoResult.realizedPnL,
-                    timestamp = System.currentTimeMillis(),
+                    assetDao = database.assetDao(),
+                    transactionDao = transactionDao,
+                    lotDao = lotDao,
+                    assetValuationDao = valuationDao,
+                    preferUpdateAggregates = true,
                 )
-                val currentAsset = database.assetDao().getById(assetId)
-                if (currentAsset != null && currentAsset.status != fifoResult.status) {
-                    database.assetDao().update(currentAsset.copy(status = fifoResult.status))
-                }
             }
 
             draftTransactionDao.deleteByDocumentId(documentId)
@@ -652,32 +643,23 @@ class DocumentRepositoryImpl @Inject constructor(
             }
 
             val lotDao = runCatching { database.lotDao() }.getOrNull()
+            val valuationDao = runCatching { database.assetValuationDao() }.getOrNull()
             for (assetId in affectedAssetIds) {
                 val remainingTxns = transactionDao.getByAssetIdOnce(assetId)
                 if (isManualDocument && remainingTxns.isEmpty()) {
                     lotDao?.deleteByAssetId(assetId)
+                    valuationDao?.deleteByAssetId(assetId)
                     database.assetDao().deleteById(assetId)
                     continue
                 }
-                val fifoResult = FifoCostBasisCalculator.calculate(assetId, remainingTxns)
-
-                lotDao?.deleteByAssetId(assetId)
-                if (fifoResult.lots.isNotEmpty()) {
-                    lotDao?.insertAll(fifoResult.lots)
-                }
-
-                database.assetDao().updateAggregates(
+                com.openfolio.core.domain.calculator.AssetLedgerSynchronizer.recalculateAndPersist(
                     assetId = assetId,
-                    qty = fifoResult.totalQuantity,
-                    invested = fifoResult.totalInvested,
-                    avgCost = fifoResult.averageCost,
-                    realizedPnL = fifoResult.realizedPnL,
-                    timestamp = System.currentTimeMillis(),
+                    assetDao = database.assetDao(),
+                    transactionDao = transactionDao,
+                    lotDao = lotDao,
+                    assetValuationDao = valuationDao,
+                    preferUpdateAggregates = true,
                 )
-                val currentAsset = database.assetDao().getById(assetId)
-                if (currentAsset != null && currentAsset.status != fifoResult.status) {
-                    database.assetDao().update(currentAsset.copy(status = fifoResult.status))
-                }
             }
 
             draftTransactionDao.deleteByDocumentId(documentId)
@@ -1958,14 +1940,11 @@ class DocumentRepositoryImpl @Inject constructor(
     }
 
     private fun normalizeTransactionType(value: String): String {
-        val normalized = when (value.trim().uppercase()) {
-            "PURCHASE", "BOUGHT" -> "BUY"
-            "SALE", "SOLD" -> "SELL"
-            "DIV" -> "DIVIDEND"
-            else -> value.trim().uppercase()
+        val (resolved, recognized) = TransactionType.normalizeOrOther(value)
+        if (!recognized) {
+            throw IllegalArgumentException("Unsupported transaction type: $value")
         }
-        return TransactionType.entries.firstOrNull { it.name == normalized }?.name
-            ?: throw IllegalArgumentException("Unsupported transaction type: $value")
+        return resolved.name
     }
 
     private fun normalizeNumber(value: String, field: String): String {
@@ -2194,24 +2173,17 @@ class DocumentRepositoryImpl @Inject constructor(
         draft.confidence < LOW_CONFIDENCE_REVIEW_THRESHOLD || hasMathMismatch(draft)
 
     internal fun hasMathMismatch(draft: DraftTransactionEntity): Boolean {
-        val type = draft.transactionType.trim().uppercase()
-        if (type !in setOf("BUY", "SELL", "TRANSFER_IN", "TRANSFER_OUT")) return false
-        val qty = parseCleanBigDecimal(draft.quantity)?.abs() ?: return true
-        val price = parseCleanBigDecimal(draft.price)?.abs() ?: return true
-        val net = parseCleanBigDecimal(draft.netAmount)?.abs() ?: return true
-        if (qty.compareTo(BigDecimal.ZERO) <= 0 ||
-            price.compareTo(BigDecimal.ZERO) <= 0 ||
-            net.compareTo(BigDecimal.ZERO) <= 0
-        ) {
-            return false
-        }
-        val expected = qty.multiply(price)
-        val diff = expected.subtract(net).abs()
-        val tolerance = maxOf(
-            BigDecimal("1.00"),
-            expected.multiply(BigDecimal("0.05")),
+        val assetClass = runCatching {
+            AssetClass.valueOf(draft.assetClass.trim().uppercase())
+        }.getOrDefault(AssetClass.STOCK)
+        val (txType, _) = TransactionType.normalizeOrOther(draft.transactionType)
+        return com.openfolio.finance.math.DraftMathValidator.hasMathMismatch(
+            assetClass = assetClass.toEngineAssetClass(),
+            transactionType = txType.toEngineTransactionType(),
+            quantityRaw = draft.quantity,
+            priceRaw = draft.price,
+            netAmountRaw = draft.netAmount,
         )
-        return diff > tolerance
     }
 
     private fun parseCleanBigDecimal(raw: String): BigDecimal? = FinancialNumberParser.parseOrNull(raw)

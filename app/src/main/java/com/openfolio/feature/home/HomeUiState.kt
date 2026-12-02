@@ -27,6 +27,15 @@ sealed interface HomeUiState {
         val trajectoryMaxAmount: BigDecimal? = null,
         val trajectoryStartLabel: String? = null,
         val trajectoryEndLabel: String? = null,
+        val baseCurrency: String = data.baseCurrency,
+        val totalInvested: BigDecimal = data.totalInvested,
+        val unrealizedPnL: BigDecimal? = data.totalUnrealizedPnL,
+        val unrealizedPnLPercent: BigDecimal? = data.totalUnrealizedPnLPercent,
+        val realizedAndIncome: BigDecimal = data.totalRealizedPnL.add(data.totalIncome),
+        val totalCharges: BigDecimal = data.totalCharges,
+        val dayChangeAmount: BigDecimal? = data.dayChangeAmount,
+        val dayChangePercent: BigDecimal? = data.dayChangePercent,
+        val portfolioXirrPercent: BigDecimal? = data.portfolioXirrPercent,
     ) : HomeUiState {
         companion object {
             val DEFAULT_TRAJECTORY_POINTS: List<Float> = listOf(

@@ -265,4 +265,20 @@ class AssetsViewModelTest {
         assertFalse(viewModel.uiState.value.isLoading)
         assertEquals(1, viewModel.uiState.value.groupedAssets.size)
     }
+
+    @Test
+    fun evaluatesCurrentValueAndUnrealizedPnlWhenMarketQuotesPresent() = runTest {
+        assetsFlow.value = listOf(
+            stock1.copy(currentPrice = BigDecimal("2800.00"), previousClosePrice = BigDecimal("2750.00")),
+            bond1,
+        )
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        val stockModel = state.groupedAssets.first { it.assetClass == AssetClass.STOCK }.assets.single()
+        assertEquals(0, BigDecimal("280000.00").compareTo(stockModel.currentValue!!))
+        assertEquals(0, BigDecimal("30000.00").compareTo(stockModel.unrealizedPnL!!))
+        assertEquals(0, BigDecimal("5000.00").compareTo(stockModel.dayChangeAmount!!))
+    }
 }

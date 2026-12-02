@@ -164,11 +164,12 @@ class CsvReportExporterTest {
         val tcsRow = rows[1]
         assertEquals("TCS Ltd", tcsRow[1])
         assertEquals("10", tcsRow[5])
-        assertEquals("3500.00", tcsRow[6])
-        assertEquals("35000.00", tcsRow[7])
+        // Buy netAmount 52537.50 (52500 + 25 fees + 12.50 taxes) across 15 units -> 3502.50/unit
+        assertEquals("3502.50", tcsRow[6])
+        assertEquals("35025.00", tcsRow[7])
         assertEquals("4000.00", tcsRow[8])
         assertEquals("40000.00", tcsRow[9])
-        assertEquals("5000.00", tcsRow[10])
+        assertEquals("4975.00", tcsRow[10])
     }
 
     @Test

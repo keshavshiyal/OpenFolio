@@ -7,9 +7,11 @@ import com.openfolio.core.data.local.LocalFileCrypto
 import com.openfolio.core.data.local.OpenFolioDatabase
 import com.openfolio.core.data.local.dao.AccountDao
 import com.openfolio.core.data.local.dao.AssetDao
+import com.openfolio.core.data.local.dao.AssetValuationDao
 import com.openfolio.core.data.local.dao.ColumnMappingDao
 import com.openfolio.core.data.local.dao.DocumentDao
 import com.openfolio.core.data.local.dao.DraftTransactionDao
+import com.openfolio.core.data.local.dao.FxRateDao
 import com.openfolio.core.data.local.dao.LotDao
 import com.openfolio.core.data.local.dao.TransactionDao
 import com.openfolio.core.data.local.export.AppBackupManager
@@ -79,6 +81,14 @@ object DatabaseModule {
         database.lotDao()
 
     @Provides
+    fun provideAssetValuationDao(database: OpenFolioDatabase): AssetValuationDao =
+        database.assetValuationDao()
+
+    @Provides
+    fun provideFxRateDao(database: OpenFolioDatabase): FxRateDao =
+        database.fxRateDao()
+
+    @Provides
     @Singleton
     fun provideDatabaseExporter(database: OpenFolioDatabase): DatabaseExporter =
         DatabaseExporterImpl(database)
@@ -106,6 +116,15 @@ object DatabaseModule {
         assetDao: AssetDao,
         transactionDao: TransactionDao,
         lotDao: LotDao,
+        assetValuationDao: AssetValuationDao,
+        fxRateDao: FxRateDao,
     ): AssetRepository =
-        AssetRepositoryImpl(database, assetDao, transactionDao, lotDao)
+        AssetRepositoryImpl(
+            database = database,
+            assetDao = assetDao,
+            transactionDao = transactionDao,
+            lotDao = lotDao,
+            assetValuationDao = assetValuationDao,
+            fxRateDao = fxRateDao,
+        )
 }

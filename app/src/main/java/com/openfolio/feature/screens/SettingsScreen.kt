@@ -205,6 +205,51 @@ fun SettingsScreen(
                 )
             }
 
+            // Portfolio Display Currency Section
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surface,
+                shadowElevation = 0.dp,
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Portfolio Base Currency",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.content,
+                    )
+                    Text(
+                        text = "Primary currency used for dashboard totals, allocations, and XIRR",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.muted,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SettingsRepository.SUPPORTED_BASE_CURRENCIES.forEach { code ->
+                            FilterChip(
+                                selected = uiState.baseCurrency.equals(code, ignoreCase = true),
+                                onClick = { viewModel.onBaseCurrencySelected(code) },
+                                label = {
+                                    Text(
+                                        text = "${com.openfolio.core.ui.components.currencySymbolFor(code)} $code",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colors.brandSubtle,
+                                    selectedLabelColor = colors.brand,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+
             // Gemini API Key Section
             Surface(
                 modifier = Modifier.fillMaxWidth(),

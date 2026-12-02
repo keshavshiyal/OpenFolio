@@ -64,6 +64,9 @@ class SettingsRepository internal constructor(
     private val _showValues = MutableStateFlow(true)
     val showValuesFlow: StateFlow<Boolean> = _showValues.asStateFlow()
 
+    private val _baseCurrency = MutableStateFlow(DEFAULT_BASE_CURRENCY)
+    val baseCurrencyFlow: StateFlow<String> = _baseCurrency.asStateFlow()
+
     private val _apiKeyStorageError = MutableStateFlow<String?>(null)
     val apiKeyStorageError: StateFlow<String?> = _apiKeyStorageError.asStateFlow()
 
@@ -90,6 +93,7 @@ class SettingsRepository internal constructor(
             _geminiApiKey.value = readEncryptedApiKeyLocked()
             _geminiModelName.value = readModelNameLocked()
             _showValues.value = readShowValuesLocked()
+            _baseCurrency.value = readBaseCurrencyLocked()
             initializedFromStorage = true
         }
     }
@@ -194,6 +198,25 @@ class SettingsRepository internal constructor(
         setShowValues(next)
     }
 
+    fun getBaseCurrency(): String {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readBaseCurrencyLocked()
+            _baseCurrency.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setBaseCurrency(currencyCode: String) = withContext(ioDispatcher) {
+        ensureInitialized()
+        val resolved = currencyCode.trim().uppercase().takeIf { it in SUPPORTED_BASE_CURRENCIES }
+            ?: DEFAULT_BASE_CURRENCY
+        synchronized(lock) {
+            uiPrefs.edit().putString(KEY_BASE_CURRENCY, resolved).commit()
+            _baseCurrency.value = resolved
+        }
+    }
+
     private fun readEncryptedApiKeyLocked(): String {
         val ivStr = securePrefs.getString(KEY_GEMINI_API_KEY_IV, null)
         val ctStr = securePrefs.getString(KEY_GEMINI_API_KEY_CIPHERTEXT, null)
@@ -239,6 +262,13 @@ class SettingsRepository internal constructor(
     }
 
     private fun readShowValuesLocked(): Boolean = uiPrefs.getBoolean(KEY_SHOW_VALUES, true)
+
+    private fun readBaseCurrencyLocked(): String =
+        uiPrefs.getString(KEY_BASE_CURRENCY, DEFAULT_BASE_CURRENCY)
+            ?.trim()
+            ?.uppercase()
+            ?.takeIf { it in SUPPORTED_BASE_CURRENCIES }
+            ?: DEFAULT_BASE_CURRENCY
 
     private fun migrateLegacyFallbackIfPresent() {
         val fallback = legacyFallbackPrefs ?: return
@@ -297,6 +327,9 @@ class SettingsRepository internal constructor(
         const val KEY_GEMINI_MODEL_NAME = "gemini_model_name"
         const val DEFAULT_GEMINI_MODEL_NAME = "gemini-3.8-flash"
         const val KEY_SHOW_VALUES = "show_values"
+        const val KEY_BASE_CURRENCY = "base_currency"
+        const val DEFAULT_BASE_CURRENCY = "INR"
+        val SUPPORTED_BASE_CURRENCIES = listOf("INR", "USD", "EUR", "GBP", "AED", "SGD")
         val SUPPORTED_GEMINI_MODELS = listOf(
             "gemini-3.8-flash",
             "gemini-4-hydrogen",
