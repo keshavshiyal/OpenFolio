@@ -116,6 +116,7 @@ fun SellAssetDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(20.dp),
         title = {
             Column {
                 Text(
@@ -261,8 +262,8 @@ fun SellAssetDialog(
                 // Estimated Realized P&L & STCG/LTCG Preview
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (estimatedPnL.signum() >= 0) colors.gainGlyph.copy(alpha = 0.1f) else colors.lossGlyph.copy(alpha = 0.1f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (estimatedPnL.signum() >= 0) colors.gainSubtle else colors.lossSubtle,
                     border = BorderStroke(1.dp, if (estimatedPnL.signum() >= 0) colors.gainGlyph.copy(alpha = 0.3f) else colors.lossGlyph.copy(alpha = 0.3f)),
                 ) {
                     Column(

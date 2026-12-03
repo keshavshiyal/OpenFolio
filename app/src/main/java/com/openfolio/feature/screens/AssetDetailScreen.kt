@@ -660,10 +660,10 @@ private fun AssetSummaryCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .border(1.dp, colors.border, RoundedCornerShape(16.dp)),
+            .clip(RoundedCornerShape(20.dp))
+            .border(1.dp, colors.border, RoundedCornerShape(20.dp)),
         color = colors.surface,
-        tonalElevation = 2.dp,
+        tonalElevation = 0.dp,
     ) {
         Column(
             modifier = Modifier
@@ -807,8 +807,8 @@ private fun AssetSummaryCard(
             // Metric 3 & 4: Current Value, Unrealized P&L & Update Price/Valuation trigger
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = colors.background,
-                shape = RoundedCornerShape(10.dp),
+                color = colors.surfaceSubtle,
+                shape = RoundedCornerShape(12.dp),
             ) {
                 Column(
                     modifier = Modifier
@@ -1060,8 +1060,8 @@ private fun AnalyticsChip(
 ) {
     val colors = LocalOpenFolioColors.current
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = colors.background,
+        shape = RoundedCornerShape(10.dp),
+        color = colors.surfaceSubtle,
         border = BorderStroke(1.dp, colors.border),
     ) {
         Row(
@@ -1121,7 +1121,7 @@ private fun FifoLotsCard(
     val today = remember { LocalDate.now() }
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(18.dp),
         color = colors.surface,
         border = BorderStroke(1.dp, colors.border),
     ) {
@@ -1202,8 +1202,8 @@ private fun TransactionLedgerRow(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, colors.border, RoundedCornerShape(12.dp)),
+            .clip(RoundedCornerShape(16.dp))
+            .border(1.dp, colors.border, RoundedCornerShape(16.dp)),
         color = colors.surface,
     ) {
         Column(

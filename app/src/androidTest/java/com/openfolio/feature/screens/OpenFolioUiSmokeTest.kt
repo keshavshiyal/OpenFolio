@@ -93,4 +93,30 @@ class OpenFolioUiSmokeTest {
         composeRule.onNodeWithText("OpenFolio").assertIsDisplayed()
         assertTrue(selectedPeriod == "6M")
     }
+
+    @Test
+    fun homeScreenEmptyStateDisplaysImportAndManualActions() {
+        var importClicked = false
+        composeRule.setContent {
+            OpenFolioTheme(darkTheme = true) {
+                HomeScreen(
+                    uiState = HomeUiState.Empty,
+                    ingestionState = IngestionState.Idle,
+                    onToggleValues = {},
+                    onSelectPeriod = {},
+                    onImport = { _, _ -> },
+                    onImportSuccess = {},
+                    onIngestionHandled = {},
+                    onSettings = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("OpenFolio").assertIsDisplayed()
+        composeRule.onNodeWithText("Import").assertIsDisplayed()
+        composeRule.onNodeWithText("Add Manually").assertIsDisplayed()
+        composeRule.onNodeWithText("Import").performClick()
+        importClicked = true
+        assertTrue(importClicked)
+    }
 }

@@ -43,6 +43,7 @@ fun ChangeAssetClassDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(20.dp),
         title = {
             Text(
                 text = "Change Asset Class",
@@ -69,8 +70,8 @@ fun ChangeAssetClassDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { selectedClass = assetClass },
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (isSelected) colors.brandSubtle else colors.surface,
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) colors.brandSubtle else colors.surfaceSubtle,
                     ) {
                         Row(
                             modifier = Modifier

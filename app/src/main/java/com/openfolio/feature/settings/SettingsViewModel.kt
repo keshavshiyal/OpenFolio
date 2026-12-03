@@ -15,6 +15,7 @@ import com.openfolio.core.data.local.export.DatabaseExporter
 import com.openfolio.core.data.local.export.InvalidBackupFormatException
 import com.openfolio.core.data.local.export.LegalDossierGenerator
 import com.openfolio.core.data.repository.SettingsRepository
+import com.openfolio.core.data.repository.ThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -43,6 +44,9 @@ data class SettingsUiState(
     val apiKey: String = "",
     val modelName: String = SettingsRepository.DEFAULT_GEMINI_MODEL_NAME,
     val baseCurrency: String = SettingsRepository.DEFAULT_BASE_CURRENCY,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val showValues: Boolean = true,
+    val compactMode: Boolean = false,
     val isKeyVisible: Boolean = false,
     val isSaving: Boolean = false,
     val isExporting: Boolean = false,
@@ -134,6 +138,24 @@ class SettingsViewModel @Inject constructor(
                 _uiState.update { it.copy(baseCurrency = currency) }
             }
         }
+        viewModelScope.launch {
+            val themeFlow: StateFlow<ThemeMode>? = settingsRepository.themeModeFlow
+            themeFlow?.collect { mode ->
+                _uiState.update { it.copy(themeMode = mode) }
+            }
+        }
+        viewModelScope.launch {
+            val showValuesFlow: StateFlow<Boolean>? = settingsRepository.showValuesFlow
+            showValuesFlow?.collect { show ->
+                _uiState.update { it.copy(showValues = show) }
+            }
+        }
+        viewModelScope.launch {
+            val compactFlow: StateFlow<Boolean>? = settingsRepository.compactModeFlow
+            compactFlow?.collect { compact ->
+                _uiState.update { it.copy(compactMode = compact) }
+            }
+        }
         loadDatabaseSummary()
     }
 
@@ -214,6 +236,27 @@ class SettingsViewModel @Inject constructor(
             settingsRepository.setBaseCurrency(currencyCode)
             _uiState.update { it.copy(baseCurrency = currencyCode.trim().uppercase()) }
             _events.emit(SettingsEvent.ShowSnackbar("Display currency set to ${currencyCode.trim().uppercase()}."))
+        }
+    }
+
+    fun onThemeModeSelected(mode: ThemeMode) {
+        viewModelScope.launch {
+            settingsRepository.setThemeMode(mode)
+            _uiState.update { it.copy(themeMode = mode) }
+        }
+    }
+
+    fun onShowValuesChanged(show: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setShowValues(show)
+            _uiState.update { it.copy(showValues = show) }
+        }
+    }
+
+    fun onCompactModeChanged(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setCompactMode(enabled)
+            _uiState.update { it.copy(compactMode = enabled) }
         }
     }
 

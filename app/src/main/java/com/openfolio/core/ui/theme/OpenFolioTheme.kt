@@ -11,6 +11,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import com.openfolio.R
 
 private val InterFontFamily = FontFamily(
@@ -22,21 +23,25 @@ private val InterFontFamily = FontFamily(
 
 private val OpenFolioTypography = Typography().let { base ->
     Typography(
-        displayLarge = base.displayLarge.withInter(),
-        displayMedium = base.displayMedium.withInter(),
-        displaySmall = base.displaySmall.withInter(),
-        headlineLarge = base.headlineLarge.withInter(),
-        headlineMedium = base.headlineMedium.withInter(),
-        headlineSmall = base.headlineSmall.withInter(),
-        titleLarge = base.titleLarge.withInter(),
-        titleMedium = base.titleMedium.withInter(),
-        titleSmall = base.titleSmall.withInter(),
-        bodyLarge = base.bodyLarge.withInter(),
-        bodyMedium = base.bodyMedium.withInter(),
-        bodySmall = base.bodySmall.withInter(),
-        labelLarge = base.labelLarge.withInter(),
-        labelMedium = base.labelMedium.withInter(),
-        labelSmall = base.labelSmall.withInter(),
+        displayLarge = base.displayLarge.withInter().copy(letterSpacing = (-0.5).sp),
+        displayMedium = base.displayMedium.withInter().copy(letterSpacing = (-0.4).sp),
+        displaySmall = base.displaySmall.withInter().copy(
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.4).sp,
+            lineHeight = 40.sp,
+        ),
+        headlineLarge = base.headlineLarge.withInter().copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
+        headlineMedium = base.headlineMedium.withInter().copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.25).sp),
+        headlineSmall = base.headlineSmall.withInter().copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+        titleLarge = base.titleLarge.withInter().copy(fontWeight = FontWeight.SemiBold),
+        titleMedium = base.titleMedium.withInter().copy(fontWeight = FontWeight.SemiBold),
+        titleSmall = base.titleSmall.withInter().copy(fontWeight = FontWeight.SemiBold),
+        bodyLarge = base.bodyLarge.withInter().copy(lineHeight = 22.sp),
+        bodyMedium = base.bodyMedium.withInter().copy(lineHeight = 20.sp),
+        bodySmall = base.bodySmall.withInter().copy(lineHeight = 16.sp),
+        labelLarge = base.labelLarge.withInter().copy(fontWeight = FontWeight.SemiBold),
+        labelMedium = base.labelMedium.withInter().copy(fontWeight = FontWeight.Medium),
+        labelSmall = base.labelSmall.withInter().copy(fontWeight = FontWeight.Medium),
     )
 }
 
@@ -54,19 +59,35 @@ fun OpenFolioTheme(
         darkColorScheme(
             primary = openFolioColors.brand,
             onPrimary = openFolioColors.onAccent,
+            primaryContainer = openFolioColors.brandSubtle,
+            onPrimaryContainer = openFolioColors.brand,
             background = openFolioColors.background,
             onBackground = openFolioColors.content,
             surface = openFolioColors.surface,
             onSurface = openFolioColors.content,
+            surfaceVariant = openFolioColors.surfaceSubtle,
+            onSurfaceVariant = openFolioColors.muted,
+            outline = openFolioColors.border,
+            outlineVariant = openFolioColors.divider,
+            error = openFolioColors.lossGlyph,
+            onError = openFolioColors.onAccent,
         )
     } else {
         lightColorScheme(
             primary = openFolioColors.brand,
             onPrimary = openFolioColors.onAccent,
+            primaryContainer = openFolioColors.brandSubtle,
+            onPrimaryContainer = openFolioColors.brand,
             background = openFolioColors.background,
             onBackground = openFolioColors.content,
             surface = openFolioColors.surface,
             onSurface = openFolioColors.content,
+            surfaceVariant = openFolioColors.surfaceSubtle,
+            onSurfaceVariant = openFolioColors.muted,
+            outline = openFolioColors.border,
+            outlineVariant = openFolioColors.divider,
+            error = openFolioColors.lossGlyph,
+            onError = openFolioColors.onAccent,
         )
     }
 

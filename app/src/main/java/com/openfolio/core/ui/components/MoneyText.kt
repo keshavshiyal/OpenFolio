@@ -4,7 +4,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -21,9 +23,13 @@ fun MoneyText(
     style: MoneyTextStyle = MoneyTextStyle.Body,
     showValues: Boolean = true,
     currencyCode: String = "INR",
+    color: Color = Color.Unspecified,
+    textStyleOverride: TextStyle? = null,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
 ) {
     val typography = MaterialTheme.typography
-    val textStyle = when (style) {
+    val textStyle = textStyleOverride ?: when (style) {
         MoneyTextStyle.Display -> typography.displaySmall
         MoneyTextStyle.Title -> typography.titleLarge
         MoneyTextStyle.Body -> typography.bodyLarge
@@ -32,7 +38,10 @@ fun MoneyText(
     Text(
         text = if (showValues) formatCurrency(amount, currencyCode) else "— — —",
         modifier = modifier,
+        color = color,
         style = textStyle.withTabularFigures(),
+        maxLines = maxLines,
+        overflow = overflow,
     )
 }
 
@@ -59,6 +68,46 @@ fun formatCurrency(
     val sign = if (rounded.signum() < 0) "-" else ""
     val prefix = currencySymbolFor(code)
     return "$sign$prefix $groupedInteger.$fractionPart"
+}
+
+/**
+ * Compact currency formatter for chart Y-axis ticks and dense summary indicators
+ * (e.g., ₹ 5.2L, ₹ 1.4Cr for INR; $ 12.5K, $ 1.2M for international currencies).
+ */
+fun formatCompactCurrency(
+    amount: BigDecimal,
+    currencyCode: String = "INR",
+): String {
+    val code = currencyCode.trim().uppercase().ifBlank { "INR" }
+    val sign = if (amount.signum() < 0) "-" else ""
+    val absAmount = amount.abs()
+    val symbol = currencySymbolFor(code)
+
+    val (divisor, suffix) = if (code == "INR") {
+        when {
+            absAmount >= BigDecimal("10000000") -> BigDecimal("10000000") to "Cr"
+            absAmount >= BigDecimal("100000") -> BigDecimal("100000") to "L"
+            absAmount >= BigDecimal("1000") -> BigDecimal("1000") to "K"
+            else -> BigDecimal.ONE to ""
+        }
+    } else {
+        when {
+            absAmount >= BigDecimal("1000000000") -> BigDecimal("1000000000") to "B"
+            absAmount >= BigDecimal("1000000") -> BigDecimal("1000000") to "M"
+            absAmount >= BigDecimal("1000") -> BigDecimal("1000") to "K"
+            else -> BigDecimal.ONE to ""
+        }
+    }
+
+    if (suffix.isEmpty()) {
+        val rounded = absAmount.setScale(0, RoundingMode.HALF_UP).toPlainString()
+        return "$sign$symbol$rounded"
+    }
+
+    val scaled = absAmount.divide(divisor, 1, RoundingMode.HALF_UP)
+        .stripTrailingZeros()
+        .toPlainString()
+    return "$sign$symbol$scaled$suffix"
 }
 
 /**
@@ -117,5 +166,5 @@ private fun groupIndianDigits(digits: String): String {
     return groups.joinToString(",")
 }
 
-private fun TextStyle.withTabularFigures(): TextStyle =
+fun TextStyle.withTabularFigures(): TextStyle =
     copy(fontFeatureSettings = "tnum")

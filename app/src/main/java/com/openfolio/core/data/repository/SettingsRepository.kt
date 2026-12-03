@@ -25,6 +25,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class ThemeMode {
+    SYSTEM,
+    LIGHT,
+    DARK,
+}
+
 @Singleton
 class SettingsRepository internal constructor(
     private val securePrefs: SharedPreferences,
@@ -67,6 +73,12 @@ class SettingsRepository internal constructor(
     private val _baseCurrency = MutableStateFlow(DEFAULT_BASE_CURRENCY)
     val baseCurrencyFlow: StateFlow<String> = _baseCurrency.asStateFlow()
 
+    private val _themeMode = MutableStateFlow(ThemeMode.SYSTEM)
+    val themeModeFlow: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
+    private val _compactMode = MutableStateFlow(false)
+    val compactModeFlow: StateFlow<Boolean> = _compactMode.asStateFlow()
+
     private val _apiKeyStorageError = MutableStateFlow<String?>(null)
     val apiKeyStorageError: StateFlow<String?> = _apiKeyStorageError.asStateFlow()
 
@@ -94,6 +106,8 @@ class SettingsRepository internal constructor(
             _geminiModelName.value = readModelNameLocked()
             _showValues.value = readShowValuesLocked()
             _baseCurrency.value = readBaseCurrencyLocked()
+            _themeMode.value = readThemeModeLocked()
+            _compactMode.value = readCompactModeLocked()
             initializedFromStorage = true
         }
     }
@@ -217,6 +231,40 @@ class SettingsRepository internal constructor(
         }
     }
 
+    fun getThemeMode(): ThemeMode {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readThemeModeLocked()
+            _themeMode.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) = withContext(ioDispatcher) {
+        ensureInitialized()
+        synchronized(lock) {
+            uiPrefs.edit().putString(KEY_THEME_MODE, mode.name).commit()
+            _themeMode.value = mode
+        }
+    }
+
+    fun getCompactMode(): Boolean {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readCompactModeLocked()
+            _compactMode.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setCompactMode(enabled: Boolean) = withContext(ioDispatcher) {
+        ensureInitialized()
+        synchronized(lock) {
+            uiPrefs.edit().putBoolean(KEY_COMPACT_MODE, enabled).commit()
+            _compactMode.value = enabled
+        }
+    }
+
     private fun readEncryptedApiKeyLocked(): String {
         val ivStr = securePrefs.getString(KEY_GEMINI_API_KEY_IV, null)
         val ctStr = securePrefs.getString(KEY_GEMINI_API_KEY_CIPHERTEXT, null)
@@ -269,6 +317,13 @@ class SettingsRepository internal constructor(
             ?.uppercase()
             ?.takeIf { it in SUPPORTED_BASE_CURRENCIES }
             ?: DEFAULT_BASE_CURRENCY
+
+    private fun readThemeModeLocked(): ThemeMode =
+        uiPrefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
+            ?.let { raw -> runCatching { ThemeMode.valueOf(raw.trim().uppercase()) }.getOrNull() }
+            ?: ThemeMode.SYSTEM
+
+    private fun readCompactModeLocked(): Boolean = uiPrefs.getBoolean(KEY_COMPACT_MODE, false)
 
     private fun migrateLegacyFallbackIfPresent() {
         val fallback = legacyFallbackPrefs ?: return
@@ -328,6 +383,8 @@ class SettingsRepository internal constructor(
         const val DEFAULT_GEMINI_MODEL_NAME = "gemini-3.8-flash"
         const val KEY_SHOW_VALUES = "show_values"
         const val KEY_BASE_CURRENCY = "base_currency"
+        const val KEY_THEME_MODE = "theme_mode"
+        const val KEY_COMPACT_MODE = "compact_mode"
         const val DEFAULT_BASE_CURRENCY = "INR"
         val SUPPORTED_BASE_CURRENCIES = listOf("INR", "USD", "EUR", "GBP", "AED", "SGD")
         val SUPPORTED_GEMINI_MODELS = listOf(

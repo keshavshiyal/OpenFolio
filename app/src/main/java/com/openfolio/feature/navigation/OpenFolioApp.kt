@@ -11,7 +11,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -27,7 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -38,12 +42,14 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.openfolio.core.ui.components.withTabularFigures
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.activity.ActivityViewModel
 import com.openfolio.feature.assets.AssetDetailViewModel
 import com.openfolio.feature.assets.AssetsViewModel
 import com.openfolio.feature.home.HomeViewModel
 import com.openfolio.feature.inbox.InboxViewModel
+import com.openfolio.feature.review.ReviewViewModel
 import com.openfolio.feature.screens.ActivityScreen
 import com.openfolio.feature.screens.AssetDetailScreen
 import com.openfolio.feature.screens.AssetsScreen
@@ -52,11 +58,14 @@ import com.openfolio.feature.screens.InboxScreen
 import com.openfolio.feature.screens.ReviewScreen
 import com.openfolio.feature.screens.SettingsScreen
 import com.openfolio.feature.settings.SettingsViewModel
-import com.openfolio.feature.review.ReviewViewModel
 
 @Composable
 fun OpenFolioApp() {
     val navController = rememberNavController()
+    val chromeViewModel: NavigationChromeViewModel = hiltViewModel()
+    val pendingInboxCount by chromeViewModel.pendingInboxCount.collectAsStateWithLifecycle()
+    val compactMode by chromeViewModel.compactMode.collectAsStateWithLifecycle()
+
     val colors = LocalOpenFolioColors.current
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -89,35 +98,46 @@ fun OpenFolioApp() {
                 if (showNavigationChrome && !useNavRail) {
                     NavigationBar(
                         modifier = Modifier.drawBehind {
-                            val strokeWidth = 1.dp.toPx()
                             drawLine(
                                 color = colors.border,
                                 start = Offset(0f, 0f),
                                 end = Offset(size.width, 0f),
-                                strokeWidth = strokeWidth,
+                                strokeWidth = 1.dp.toPx(),
                             )
                         },
-                        containerColor = colors.background,
+                        containerColor = colors.surface,
                         contentColor = colors.content,
+                        tonalElevation = 0.dp,
                     ) {
                         AppDestination.entries.forEach { destination ->
+                            val selected = currentRoute == destination.route
                             NavigationBarItem(
-                                selected = currentRoute == destination.route,
+                                selected = selected,
                                 onClick = { navigateToDestination(destination) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = colors.brand,
                                     selectedTextColor = colors.brand,
                                     unselectedIconColor = colors.muted,
                                     unselectedTextColor = colors.muted,
-                                    indicatorColor = Color.Transparent,
+                                    indicatorColor = colors.brandSubtle,
                                 ),
                                 icon = {
-                                    Icon(
-                                        imageVector = destination.icon,
-                                        contentDescription = destination.label,
+                                    DestinationNavIcon(
+                                        destination = destination,
+                                        selected = selected,
+                                        pendingInboxCount = pendingInboxCount,
                                     )
                                 },
-                                label = { Text(destination.label) },
+                                label = {
+                                    Text(
+                                        text = destination.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
                             )
                         }
                     }
@@ -131,13 +151,14 @@ fun OpenFolioApp() {
             ) {
                 if (useNavRail) {
                     NavigationRail(
-                        containerColor = colors.background,
+                        containerColor = colors.surface,
                         contentColor = colors.content,
                     ) {
                         Spacer(modifier = Modifier.weight(1f))
                         AppDestination.entries.forEach { destination ->
+                            val selected = currentRoute == destination.route
                             NavigationRailItem(
-                                selected = currentRoute == destination.route,
+                                selected = selected,
                                 onClick = { navigateToDestination(destination) },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = colors.brand,
@@ -147,12 +168,20 @@ fun OpenFolioApp() {
                                     indicatorColor = colors.brandSubtle,
                                 ),
                                 icon = {
-                                    Icon(
-                                        imageVector = destination.icon,
-                                        contentDescription = destination.label,
+                                    DestinationNavIcon(
+                                        destination = destination,
+                                        selected = selected,
+                                        pendingInboxCount = pendingInboxCount,
                                     )
                                 },
-                                label = { Text(destination.label) },
+                                label = {
+                                    Text(
+                                        text = destination.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                    )
+                                },
                             )
                         }
                         Spacer(modifier = Modifier.weight(1f))
@@ -186,16 +215,14 @@ fun OpenFolioApp() {
                             val homeViewModel: HomeViewModel = hiltViewModel()
                             HomeScreen(
                                 viewModel = homeViewModel,
-                                onImportSuccess = {
-                                    navController.navigate(AppDestination.Inbox.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = false
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = false
-                                    }
+                                onImportSuccess = { navigateToDestination(AppDestination.Inbox) },
+                                onSettings = { navigateToDestination(AppDestination.Settings) },
+                                onViewAllAssets = { navigateToDestination(AppDestination.Assets) },
+                                onViewAllActivity = { navigateToDestination(AppDestination.Activity) },
+                                onAssetClick = { assetId ->
+                                    navController.navigate(OpenFolioRoutes.assetDetail(assetId))
                                 },
-                                onSettings = { navController.navigate(AppDestination.Settings.route) },
+                                compactMode = compactMode,
                             )
                         }
                         composable(AppDestination.Assets.route) {
@@ -205,15 +232,8 @@ fun OpenFolioApp() {
                                 onAssetClick = { assetId ->
                                     navController.navigate(OpenFolioRoutes.assetDetail(assetId))
                                 },
-                                onImportClick = {
-                                    navController.navigate(AppDestination.Inbox.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = false
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = false
-                                    }
-                                },
+                                onImportClick = { navigateToDestination(AppDestination.Inbox) },
+                                compactMode = compactMode,
                             )
                         }
                         composable(
@@ -234,18 +254,11 @@ fun OpenFolioApp() {
                             val activityViewModel: ActivityViewModel = hiltViewModel()
                             ActivityScreen(
                                 viewModel = activityViewModel,
-                                onNavigateToInbox = {
-                                    navController.navigate(AppDestination.Inbox.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = false
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = false
-                                    }
-                                },
+                                onNavigateToInbox = { navigateToDestination(AppDestination.Inbox) },
                                 onNavigateToAsset = { assetId ->
                                     navController.navigate(OpenFolioRoutes.assetDetail(assetId))
                                 },
+                                compactMode = compactMode,
                             )
                         }
                         composable(AppDestination.Inbox.route) {
@@ -258,6 +271,7 @@ fun OpenFolioApp() {
                                 onProcessWithAiClick = { documentId ->
                                     navController.navigate(OpenFolioRoutes.review(documentId))
                                 },
+                                compactMode = compactMode,
                             )
                         }
                         composable(
@@ -329,5 +343,41 @@ fun OpenFolioApp() {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DestinationNavIcon(
+    destination: AppDestination,
+    selected: Boolean,
+    pendingInboxCount: Int,
+) {
+    val colors = LocalOpenFolioColors.current
+    val iconVector = if (selected) destination.selectedIcon else destination.unselectedIcon
+
+    if (destination == AppDestination.Inbox && pendingInboxCount > 0) {
+        BadgedBox(
+            badge = {
+                Badge(
+                    containerColor = colors.lossGlyph,
+                    contentColor = colors.onAccent,
+                ) {
+                    Text(
+                        text = if (pendingInboxCount > 99) "99+" else pendingInboxCount.toString(),
+                        style = MaterialTheme.typography.labelSmall.withTabularFigures(),
+                    )
+                }
+            },
+        ) {
+            Icon(
+                imageVector = iconVector,
+                contentDescription = destination.label,
+            )
+        }
+    } else {
+        Icon(
+            imageVector = iconVector,
+            contentDescription = destination.label,
+        )
     }
 }

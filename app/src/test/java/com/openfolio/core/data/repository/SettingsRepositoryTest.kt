@@ -117,4 +117,34 @@ class SettingsRepositoryTest {
         assertTrue(deleteCalled)
         assertTrue(legacyFallback.all.isEmpty())
     }
+
+    @Test
+    fun themeModeAndCompactModePersistInUiPrefs() = runBlocking {
+        val securePrefs = InMemorySharedPreferences()
+        val uiPrefs = InMemorySharedPreferences()
+        val repo = SettingsRepository(
+            securePrefs = securePrefs,
+            uiPrefs = uiPrefs,
+            legacyFallbackPrefs = null,
+            keyProvider = { testKey() },
+        )
+
+        assertEquals(ThemeMode.SYSTEM, repo.getThemeMode())
+        assertFalse(repo.getCompactMode())
+
+        repo.setThemeMode(ThemeMode.DARK)
+        repo.setCompactMode(true)
+
+        assertEquals(ThemeMode.DARK, repo.themeModeFlow.value)
+        assertTrue(repo.compactModeFlow.value)
+
+        val reloaded = SettingsRepository(
+            securePrefs = securePrefs,
+            uiPrefs = uiPrefs,
+            legacyFallbackPrefs = null,
+            keyProvider = { testKey() },
+        )
+        assertEquals(ThemeMode.DARK, reloaded.getThemeMode())
+        assertTrue(reloaded.getCompactMode())
+    }
 }

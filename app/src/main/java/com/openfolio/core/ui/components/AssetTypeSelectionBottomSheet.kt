@@ -164,8 +164,8 @@ private fun AssetTypeOptionCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        color = colors.background,
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceSubtle,
         border = BorderStroke(1.dp, colors.border),
     ) {
         Row(
@@ -175,9 +175,9 @@ private fun AssetTypeOptionCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
-                shape = CircleShape,
-                color = colors.brand.copy(alpha = 0.12f),
-                modifier = Modifier.size(40.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = colors.brandSubtle,
+                modifier = Modifier.size(42.dp),
             ) {
                 Icon(
                     imageVector = option.icon,

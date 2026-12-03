@@ -15,6 +15,7 @@ import com.openfolio.core.data.local.export.DatabaseExportMetadata
 import com.openfolio.core.data.local.export.DatabaseExporter
 import com.openfolio.core.data.local.export.ExportResult
 import com.openfolio.core.data.repository.SettingsRepository
+import com.openfolio.core.data.repository.ThemeMode
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -394,5 +395,30 @@ class SettingsViewModelTest {
 
         verify(repository).setBaseCurrency("USD")
         assertEquals("USD", viewModel.uiState.value.baseCurrency)
+    }
+
+    @Test
+    fun themeModeShowValuesAndCompactModePersistToRepository() = runTest {
+        val themeFlow = MutableStateFlow(ThemeMode.SYSTEM)
+        val showValuesFlow = MutableStateFlow(true)
+        val compactFlow = MutableStateFlow(false)
+        whenever(repository.themeModeFlow).thenReturn(themeFlow)
+        whenever(repository.showValuesFlow).thenReturn(showValuesFlow)
+        whenever(repository.compactModeFlow).thenReturn(compactFlow)
+
+        val viewModel = SettingsViewModel(repository, databaseExporter, context, testDispatcher)
+        advanceUntilIdle()
+
+        viewModel.onThemeModeSelected(ThemeMode.DARK)
+        viewModel.onShowValuesChanged(false)
+        viewModel.onCompactModeChanged(true)
+        advanceUntilIdle()
+
+        verify(repository).setThemeMode(ThemeMode.DARK)
+        verify(repository).setShowValues(false)
+        verify(repository).setCompactMode(true)
+        assertEquals(ThemeMode.DARK, viewModel.uiState.value.themeMode)
+        assertFalse(viewModel.uiState.value.showValues)
+        assertTrue(viewModel.uiState.value.compactMode)
     }
 }

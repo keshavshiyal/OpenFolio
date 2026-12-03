@@ -49,4 +49,13 @@ class MoneyTextTest {
         assertEquals("₹ 0.00015", formatUnitPrice(BigDecimal("0.00015"), "INR"))
         assertEquals("$ 0.0000042", formatUnitPrice(BigDecimal("0.0000042"), "USD"))
     }
+
+    @Test
+    fun formatsCompactCurrencyForChartAxes() {
+        assertEquals("₹5.2L", formatCompactCurrency(BigDecimal("518717.94"), "INR"))
+        assertEquals("₹1.5Cr", formatCompactCurrency(BigDecimal("15000000"), "INR"))
+        assertEquals("₹45K", formatCompactCurrency(BigDecimal("45000"), "INR"))
+        assertEquals("$1.2M", formatCompactCurrency(BigDecimal("1200000"), "USD"))
+        assertEquals("$450K", formatCompactCurrency(BigDecimal("450000"), "USD"))
+    }
 }

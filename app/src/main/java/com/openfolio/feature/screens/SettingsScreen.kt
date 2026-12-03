@@ -2,19 +2,25 @@ package com.openfolio.feature.screens
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,22 +29,32 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Paid
+import androidx.compose.material.icons.filled.SettingsBrightness
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.ViewCompact
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,7 +70,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -67,20 +82,35 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.openfolio.R
 import com.openfolio.core.data.local.export.CsvReportType
 import com.openfolio.core.data.repository.SettingsRepository
+import com.openfolio.core.data.repository.ThemeMode
+import com.openfolio.core.ui.components.CircleHeaderIconButton
+import com.openfolio.core.ui.components.GroupedListCard
+import com.openfolio.core.ui.components.OpenFolioScreenHeader
+import com.openfolio.core.ui.components.SectionSurfaceCard
+import com.openfolio.core.ui.components.StatusPill
+import com.openfolio.core.ui.components.currencySymbolFor
+import com.openfolio.core.ui.components.withTabularFigures
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.settings.SettingsEvent
 import com.openfolio.feature.settings.SettingsViewModel
@@ -112,6 +142,13 @@ fun SettingsScreen(
     val pendingBackupShare by viewModel.pendingBackupShare.collectAsStateWithLifecycle()
     val pendingRestoreUri by viewModel.pendingRestoreUri.collectAsStateWithLifecycle()
     val pendingCsvReportType by viewModel.pendingCsvReportType.collectAsStateWithLifecycle()
+
+    var currencyExpanded by rememberSaveable { mutableStateOf(false) }
+    var geminiExpanded by rememberSaveable { mutableStateOf(uiState.apiKey.isBlank()) }
+    var backupExpanded by rememberSaveable { mutableStateOf(true) }
+    var jsonExportExpanded by rememberSaveable { mutableStateOf(false) }
+    var dossierExpanded by rememberSaveable { mutableStateOf(false) }
+    var csvExpanded by rememberSaveable { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -179,586 +216,498 @@ fun SettingsScreen(
         }
     }
 
+    val appVersion = remember(context) {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "0.1.0"
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = colors.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            OpenFolioScreenHeader(
+                title = "Settings",
+                subtitle = "Configure preferences, AI keys & backups",
+            ) {
+                CircleHeaderIconButton(
+                    icon = when (uiState.themeMode) {
+                        ThemeMode.LIGHT -> Icons.Filled.WbSunny
+                        ThemeMode.DARK -> Icons.Filled.DarkMode
+                        ThemeMode.SYSTEM -> Icons.Filled.SettingsBrightness
+                    },
+                    contentDescription = "Cycle theme mode",
+                    onClick = {
+                        val next = when (uiState.themeMode) {
+                            ThemeMode.SYSTEM -> ThemeMode.LIGHT
+                            ThemeMode.LIGHT -> ThemeMode.DARK
+                            ThemeMode.DARK -> ThemeMode.SYSTEM
+                        }
+                        viewModel.onThemeModeSelected(next)
+                    },
+                )
+            }
+        },
     ) { paddingValues ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
                 .verticalScroll(scrollState)
-                .padding(horizontal = 20.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Settings",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = colors.content,
-                )
-                Text(
-                    text = "Configure API keys and local preferences",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.muted,
-                )
-            }
-
-            // Portfolio Display Currency Section
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surface,
-                shadowElevation = 0.dp,
+            // Local Vault Overview Card (Truthful local-first replacement for cloud profile)
+            SectionSurfaceCard(
+                cornerRadius = 20.dp,
+                contentPadding = PaddingValues(18.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Text(
-                        text = "Portfolio Base Currency",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.content,
-                    )
-                    Text(
-                        text = "Primary currency used for dashboard totals, allocations, and XIRR",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.muted,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.brandSubtle),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        SettingsRepository.SUPPORTED_BASE_CURRENCIES.forEach { code ->
-                            FilterChip(
-                                selected = uiState.baseCurrency.equals(code, ignoreCase = true),
-                                onClick = { viewModel.onBaseCurrencySelected(code) },
-                                label = {
-                                    Text(
-                                        text = "${com.openfolio.core.ui.components.currencySymbolFor(code)} $code",
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = colors.brandSubtle,
-                                    selectedLabelColor = colors.brand,
-                                ),
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_openfolio_logo),
+                            contentDescription = "OpenFolio",
+                            modifier = Modifier.size(32.dp),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "OpenFolio Local Vault",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.content,
+                        )
+                        Text(
+                            text = "SQLCipher AES-256 Encrypted • Offline-First",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.muted,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            StatusPill(
+                                label = "v$appVersion",
+                                foreground = colors.brand,
+                                background = colors.brandSubtle,
                             )
+                            uiState.databaseVersion?.let { version ->
+                                StatusPill(
+                                    label = "Schema v$version",
+                                    foreground = colors.content,
+                                    background = colors.surfaceSubtle,
+                                )
+                            }
+                            uiState.totalRowCount?.let { rows ->
+                                StatusPill(
+                                    label = "$rows Records",
+                                    foreground = colors.content,
+                                    background = colors.surfaceSubtle,
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Gemini API Key Section
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surface,
-                shadowElevation = 0.dp,
-            ) {
+            // Section 1: Appearance & Experience
+            SettingsSectionLabel(
+                icon = Icons.Filled.WbSunny,
+                title = "Appearance & Display",
+                subtitle = "Personalize eye comfort and portfolio presentation",
+            )
+            GroupedListCard {
+                // Theme Mode Segmented Pill Row
                 Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Key,
-                            contentDescription = null,
+                        SettingsRowIconBadge(
+                            icon = Icons.Filled.SettingsBrightness,
                             tint = colors.brand,
-                            modifier = Modifier.size(24.dp),
+                            background = colors.brandSubtle,
                         )
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Gemini API (BYOK)",
-                                style = MaterialTheme.typography.titleMedium,
+                                text = "Theme",
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.content,
                             )
                             Text(
-                                text = "Bring Your Own Key for AI statement extraction",
+                                text = "Light, Dark, or follow System appearance",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.muted,
                             )
                         }
                     }
 
-                    OutlinedTextField(
-                        value = uiState.apiKey,
-                        onValueChange = viewModel::onApiKeyChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Gemini API Key") },
-                        placeholder = { Text("AIzaSy...") },
-                        singleLine = true,
-                        visualTransformation = if (uiState.isKeyVisible) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                        trailingIcon = {
-                            IconButton(onClick = viewModel::toggleKeyVisibility) {
-                                Icon(
-                                    imageVector = if (uiState.isKeyVisible) {
-                                        Icons.Filled.VisibilityOff
-                                    } else {
-                                        Icons.Filled.Visibility
-                                    },
-                                    contentDescription = if (uiState.isKeyVisible) {
-                                        "Hide API Key"
-                                    } else {
-                                        "Show API Key"
-                                    },
-                                    tint = colors.muted,
-                                )
-                            }
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.brand,
-                            unfocusedBorderColor = colors.border,
-                            focusedLabelColor = colors.brand,
-                            cursorColor = colors.brand,
-                            focusedTextColor = colors.content,
-                            unfocusedTextColor = colors.content,
-                        ),
+                    ThemeModeSelector(
+                        selectedMode = uiState.themeMode,
+                        onSelectMode = viewModel::onThemeModeSelected,
                     )
+                }
 
-                    OutlinedTextField(
-                        value = uiState.modelName,
-                        onValueChange = viewModel::onModelNameChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Gemini Model") },
-                        placeholder = { Text(SettingsRepository.DEFAULT_GEMINI_MODEL_NAME) },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.brand,
-                            unfocusedBorderColor = colors.border,
-                            focusedLabelColor = colors.brand,
-                            cursorColor = colors.brand,
-                            focusedTextColor = colors.content,
-                            unfocusedTextColor = colors.content,
-                        ),
-                    )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        SettingsRepository.SUPPORTED_GEMINI_MODELS.forEach { preset ->
-                            FilterChip(
-                                selected = uiState.modelName.equals(preset, ignoreCase = true),
-                                onClick = { viewModel.onModelNameChange(preset) },
-                                label = {
-                                    Text(
-                                        text = preset,
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = colors.brandSubtle,
-                                    selectedLabelColor = colors.brand,
-                                ),
-                            )
-                        }
-                    }
+                // Hide Monetary Values Switch
+                SettingsToggleRow(
+                    icon = Icons.Filled.VisibilityOff,
+                    iconTint = colors.infoGlyph,
+                    iconBg = colors.infoSubtle,
+                    title = "Hide Monetary Values",
+                    subtitle = "Mask balances across Home, Assets, Activity & Detail",
+                    checked = !uiState.showValues,
+                    onCheckedChange = { hide -> viewModel.onShowValuesChanged(!hide) },
+                )
 
-                    Button(
-                        onClick = viewModel::saveApiKey,
-                        enabled = !uiState.isSaving,
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                // Compact List Mode Switch
+                SettingsToggleRow(
+                    icon = Icons.Filled.ViewCompact,
+                    iconTint = colors.warningGlyph,
+                    iconBg = colors.warningSubtle,
+                    title = "Compact Mode",
+                    subtitle = "Tighter vertical density in portfolio & activity lists",
+                    checked = uiState.compactMode,
+                    onCheckedChange = viewModel::onCompactModeChanged,
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                // Base Currency Expandable Row
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(),
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.brand,
-                            contentColor = colors.onAccent,
-                        ),
-                        shape = RoundedCornerShape(10.dp),
+                            .clickable { currencyExpanded = !currencyExpanded }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        if (uiState.isSaving) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = colors.onAccent,
-                                strokeWidth = 2.dp,
+                        SettingsRowIconBadge(
+                            icon = Icons.Filled.Paid,
+                            tint = colors.gainGlyph,
+                            background = colors.gainSubtle,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Portfolio Base Currency",
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.content,
                             )
-                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Used for Net Worth, allocations, and XIRR",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.muted,
+                            )
                         }
-                        Text(
-                            text = "Save Key",
-                            style = MaterialTheme.typography.labelLarge,
+                        StatusPill(
+                            label = "${currencySymbolFor(uiState.baseCurrency)} ${uiState.baseCurrency}",
+                            foreground = colors.brand,
+                            background = colors.brandSubtle,
+                        )
+                        Icon(
+                            imageVector = if (currencyExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = colors.muted,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
 
-                    if (!uiState.apiKeyStorageError.isNullOrBlank()) {
+                    AnimatedVisibility(visible = currencyExpanded) {
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SettingsRepository.SUPPORTED_BASE_CURRENCIES.forEach { code ->
+                                FilterChip(
+                                    selected = uiState.baseCurrency.equals(code, ignoreCase = true),
+                                    onClick = { viewModel.onBaseCurrencySelected(code) },
+                                    shape = CircleShape,
+                                    label = {
+                                        Text(
+                                            text = "${currencySymbolFor(code)} $code",
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.brand,
+                                        selectedLabelColor = colors.onAccent,
+                                        containerColor = colors.surfaceSubtle,
+                                        labelColor = colors.content,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section 2: AI Extraction (BYOK)
+            SettingsSectionLabel(
+                icon = Icons.Filled.Key,
+                title = "AI Extraction (BYOK)",
+                subtitle = "Local-first Gemini document parsing configuration",
+            )
+            GroupedListCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { geminiExpanded = !geminiExpanded }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        SettingsRowIconBadge(
+                            icon = Icons.Filled.Key,
+                            tint = colors.brand,
+                            background = colors.brandSubtle,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Gemini API (BYOK)",
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.content,
+                            )
+                            Text(
+                                text = uiState.modelName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (uiState.apiKey.isNotBlank()) {
+                            StatusPill(
+                                label = "Configured",
+                                foreground = colors.gainGlyph,
+                                background = colors.gainSubtle,
+                                leadingIcon = Icons.Filled.CheckCircle,
+                            )
+                        } else {
+                            StatusPill(
+                                label = "Not Set",
+                                foreground = colors.muted,
+                                background = colors.surfaceSubtle,
+                            )
+                        }
+                        Icon(
+                            imageVector = if (geminiExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = colors.muted,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+
+                    AnimatedVisibility(visible = geminiExpanded) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(
-                                    color = colors.lossGlyph.copy(alpha = 0.08f),
-                                    shape = RoundedCornerShape(8.dp),
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = colors.lossGlyph.copy(alpha = 0.35f),
-                                    shape = RoundedCornerShape(8.dp),
-                                )
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text(
-                                text = uiState.apiKeyStorageError.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.content,
+                            OutlinedTextField(
+                                value = uiState.apiKey,
+                                onValueChange = viewModel::onApiKeyChange,
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Gemini API Key") },
+                                placeholder = { Text("AIzaSy...") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                visualTransformation = if (uiState.isKeyVisible) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = viewModel::toggleKeyVisibility) {
+                                        Icon(
+                                            imageVector = if (uiState.isKeyVisible) {
+                                                Icons.Filled.VisibilityOff
+                                            } else {
+                                                Icons.Filled.Visibility
+                                            },
+                                            contentDescription = if (uiState.isKeyVisible) {
+                                                "Hide API Key"
+                                            } else {
+                                                "Show API Key"
+                                            },
+                                            tint = colors.muted,
+                                        )
+                                    }
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = colors.brand,
+                                    unfocusedBorderColor = colors.border,
+                                    focusedLabelColor = colors.brand,
+                                    cursorColor = colors.brand,
+                                    focusedTextColor = colors.content,
+                                    unfocusedTextColor = colors.content,
+                                ),
                             )
-                            TextButton(
-                                onClick = viewModel::clearCorruptedApiKeyStorage,
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+
+                            OutlinedTextField(
+                                value = uiState.modelName,
+                                onValueChange = viewModel::onModelNameChange,
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Gemini Model") },
+                                placeholder = { Text(SettingsRepository.DEFAULT_GEMINI_MODEL_NAME) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = colors.brand,
+                                    unfocusedBorderColor = colors.border,
+                                    focusedLabelColor = colors.brand,
+                                    cursorColor = colors.brand,
+                                    focusedTextColor = colors.content,
+                                    unfocusedTextColor = colors.content,
+                                ),
+                            )
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                SettingsRepository.SUPPORTED_GEMINI_MODELS.forEach { preset ->
+                                    FilterChip(
+                                        selected = uiState.modelName.equals(preset, ignoreCase = true),
+                                        onClick = { viewModel.onModelNameChange(preset) },
+                                        shape = CircleShape,
+                                        label = {
+                                            Text(
+                                                text = preset,
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = colors.brandSubtle,
+                                            selectedLabelColor = colors.brand,
+                                            containerColor = colors.surfaceSubtle,
+                                            labelColor = colors.content,
+                                        ),
+                                    )
+                                }
+                            }
+
+                            Button(
+                                onClick = viewModel::saveApiKey,
+                                enabled = !uiState.isSaving,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.brand,
+                                    contentColor = colors.onAccent,
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                if (uiState.isSaving) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        color = colors.onAccent,
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                }
                                 Text(
-                                    text = "Reset Key Storage",
+                                    text = "Save Key",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = colors.lossGlyph,
                                 )
                             }
-                        }
-                    }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                color = colors.brandSubtle,
-                                shape = RoundedCornerShape(8.dp),
-                            )
-                            .padding(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Lock,
-                            contentDescription = null,
-                            tint = colors.brand,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "Your key is stored locally and never leaves your device.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.content,
-                        )
-                    }
-                }
-            }
-
-            // Database Export Section
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surface,
-                shadowElevation = 0.dp,
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Storage,
-                            contentDescription = null,
-                            tint = colors.brand,
-                            modifier = Modifier.size(24.dp),
-                        )
-                        Column {
-                            Text(
-                                text = "Database Export",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.content,
-                            )
-                            Text(
-                                text = "Export entire encrypted database to a single structured JSON file",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.muted,
-                            )
-                        }
-                    }
-
-                    if (uiState.databaseVersion != null || uiState.tableCount != null) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            uiState.databaseVersion?.let { version ->
-                                Surface(
-                                    color = colors.brandSubtle,
-                                    shape = RoundedCornerShape(8.dp),
+                            if (!uiState.apiKeyStorageError.isNullOrBlank()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            color = colors.lossSubtle,
+                                            shape = RoundedCornerShape(10.dp),
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = colors.lossGlyph.copy(alpha = 0.35f),
+                                            shape = RoundedCornerShape(10.dp),
+                                        )
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
-                                        text = "Schema v$version",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.brand,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    )
-                                }
-                            }
-                            uiState.tableCount?.let { count ->
-                                Surface(
-                                    color = colors.background,
-                                    shape = RoundedCornerShape(8.dp),
-                                ) {
-                                    Text(
-                                        text = "$count Tables",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        text = uiState.apiKeyStorageError.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = colors.content,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                     )
+                                    TextButton(
+                                        onClick = viewModel::clearCorruptedApiKeyStorage,
+                                        contentPadding = PaddingValues(0.dp),
+                                    ) {
+                                        Text(
+                                            text = "Reset Key Storage",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.lossGlyph,
+                                        )
+                                    }
                                 }
                             }
-                            uiState.totalRowCount?.let { rows ->
-                                Surface(
-                                    color = colors.background,
-                                    shape = RoundedCornerShape(8.dp),
-                                ) {
-                                    Text(
-                                        text = "$rows Records",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.content,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
 
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Button(
-                            onClick = {
-                                exportLauncher.launch(viewModel.getDefaultExportFileName())
-                            },
-                            enabled = !uiState.isExporting,
-                            modifier = Modifier
-                                .weight(1f)
-                                .widthIn(min = 132.dp)
-                                .height(48.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.brand,
-                                contentColor = colors.onAccent,
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            if (uiState.isExporting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    color = colors.onAccent,
-                                    strokeWidth = 2.dp,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.FileDownload,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Text(
-                                text = "Export File",
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = viewModel::exportAndShareDatabase,
-                            enabled = !uiState.isExporting,
-                            modifier = Modifier
-                                .weight(1f)
-                                .widthIn(min = 120.dp)
-                                .height(48.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = colors.brand,
-                            ),
-                            border = BorderStroke(1.dp, colors.brand),
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Share,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = colors.brand,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Share",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.brand,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                color = colors.brandSubtle,
-                                shape = RoundedCornerShape(8.dp),
-                            )
-                            .padding(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Info,
-                            contentDescription = null,
-                            tint = colors.brand,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "Includes full dynamic schema and data for all tables. Safe for migrations and schema alterations.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.content,
-                        )
-                    }
-                }
-            }
-
-            // Succession & Legal Claim Dossier Card
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.border),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = "Succession & Legal Claim Dossier",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.content,
-                    )
-                    Text(
-                        text = "Generate a tamper-evident, legal source-of-truth dossier containing Folio numbers, Demat account numbers, Certificate IDs, and source statement SHA-256 hashes for legal heirs and succession claims.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.muted,
-                    )
-
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Button(
-                            onClick = {
-                                dossierLauncher.launch(viewModel.getDefaultDossierFileName())
-                            },
-                            enabled = !uiState.isExportingDossier,
-                            modifier = Modifier
-                                .weight(1f)
-                                .widthIn(min = 140.dp)
-                                .height(48.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.brand,
-                                contentColor = colors.onAccent,
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            if (uiState.isExportingDossier) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    color = colors.onAccent,
-                                    strokeWidth = 2.dp,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.FileDownload,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Text(
-                                text = "Export Dossier",
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = viewModel::exportAndShareDossier,
-                            enabled = !uiState.isExportingDossier,
-                            modifier = Modifier
-                                .weight(1f)
-                                .widthIn(min = 120.dp)
-                                .height(48.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = colors.brand,
-                            ),
-                            border = BorderStroke(1.dp, colors.brand),
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Share,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = colors.brand,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Share",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.brand,
-                                maxLines = 1,
+                            SecurityNoteBanner(
+                                icon = Icons.Filled.Lock,
+                                text = "Your key is encrypted with Android Keystore and never leaves your device.",
                             )
                         }
                     }
                 }
             }
 
-            // Encrypted Full App Backup & Restore Card
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.border),
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+            // Section 3: Backup, Export & Financial Reports
+            SettingsSectionLabel(
+                icon = Icons.Filled.Storage,
+                title = "Backup, Export & Reports",
+                subtitle = "Encrypted archives, JSON dumps, succession dossier & CSVs",
+            )
+            GroupedListCard {
+                // 3a. Encrypted Full App Backup & Restore
+                ExpandableSettingsBlock(
+                    icon = Icons.Filled.Lock,
+                    iconTint = colors.brand,
+                    iconBg = colors.brandSubtle,
+                    title = "Encrypted App Backup & Restore",
+                    subtitle = "Password-protected .ofbackup archive with DB, Inbox files & settings",
+                    expanded = backupExpanded,
+                    onToggle = { backupExpanded = !backupExpanded },
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Lock,
-                            contentDescription = null,
-                            tint = colors.brand,
-                            modifier = Modifier.size(24.dp),
-                        )
-                        Column {
-                            Text(
-                                text = "Encrypted App Backup & Restore",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.content,
-                            )
-                            Text(
-                                text = "Password-protected archive with database, Inbox PDFs/images, extracted text & settings",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.muted,
-                            )
-                        }
-                    }
-
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -772,12 +721,12 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .widthIn(min = 136.dp)
-                                .height(48.dp),
+                                .height(46.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.brand,
                                 contentColor = colors.onAccent,
                             ),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                         ) {
                             if (uiState.isExportingBackup) {
                                 CircularProgressIndicator(
@@ -794,11 +743,7 @@ fun SettingsScreen(
                                 )
                                 Spacer(Modifier.width(6.dp))
                             }
-                            Text(
-                                text = "Export Backup",
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                            )
+                            Text("Export Backup", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                         }
 
                         OutlinedButton(
@@ -807,12 +752,10 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .widthIn(min = 120.dp)
-                                .height(48.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = colors.brand,
-                            ),
+                                .height(46.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
                             border = BorderStroke(1.dp, colors.brand),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Share,
@@ -821,12 +764,7 @@ fun SettingsScreen(
                                 tint = colors.brand,
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Share",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.brand,
-                                maxLines = 1,
-                            )
+                            Text("Share", style = MaterialTheme.typography.labelLarge, color = colors.brand, maxLines = 1)
                         }
                     }
 
@@ -835,12 +773,10 @@ fun SettingsScreen(
                         enabled = !uiState.isExportingBackup && !uiState.isImportingBackup,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = colors.content,
-                        ),
+                            .height(46.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.content),
                         border = BorderStroke(1.dp, colors.border),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                     ) {
                         if (uiState.isImportingBackup) {
                             CircularProgressIndicator(
@@ -867,67 +803,172 @@ fun SettingsScreen(
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                color = colors.brandSubtle,
-                                shape = RoundedCornerShape(8.dp),
-                            )
-                            .padding(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Info,
-                            contentDescription = null,
-                            tint = colors.brand,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "Encrypted with AES-256-GCM + PBKDF2. Passwords are never stored — keep yours safe.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.content,
-                        )
-                    }
+                    SecurityNoteBanner(
+                        icon = Icons.Filled.Info,
+                        text = "Encrypted with AES-256-GCM + PBKDF2. Passwords are never stored — keep yours safe.",
+                    )
                 }
-            }
 
-            // CSV Financial Reports Card
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.border),
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                // 3b. Database Export (JSON)
+                ExpandableSettingsBlock(
+                    icon = Icons.Filled.Storage,
+                    iconTint = colors.infoGlyph,
+                    iconBg = colors.infoSubtle,
+                    title = "Database Export (JSON)",
+                    subtitle = "Full structured schema & data export for migrations",
+                    expanded = jsonExportExpanded,
+                    onToggle = { jsonExportExpanded = !jsonExportExpanded },
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Description,
-                            contentDescription = null,
-                            tint = colors.brand,
-                            modifier = Modifier.size(24.dp),
-                        )
-                        Column {
-                            Text(
-                                text = "CSV Financial Reports",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.content,
-                            )
-                            Text(
-                                text = "Download or share spreadsheet-ready statements",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.muted,
-                            )
+                    if (uiState.databaseVersion != null || uiState.tableCount != null) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            uiState.databaseVersion?.let { version ->
+                                StatusPill("Schema v$version", colors.brand, colors.brandSubtle)
+                            }
+                            uiState.tableCount?.let { count ->
+                                StatusPill("$count Tables", colors.content, colors.surfaceSubtle)
+                            }
+                            uiState.totalRowCount?.let { rows ->
+                                StatusPill("$rows Records", colors.content, colors.surfaceSubtle)
+                            }
                         }
                     }
 
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = { exportLauncher.launch(viewModel.getDefaultExportFileName()) },
+                            enabled = !uiState.isExporting,
+                            modifier = Modifier
+                                .weight(1f)
+                                .widthIn(min = 132.dp)
+                                .height(46.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.brand,
+                                contentColor = colors.onAccent,
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            if (uiState.isExporting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = colors.onAccent,
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            } else {
+                                Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text("Export File", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                        }
+
+                        OutlinedButton(
+                            onClick = viewModel::exportAndShareDatabase,
+                            enabled = !uiState.isExporting,
+                            modifier = Modifier
+                                .weight(1f)
+                                .widthIn(min = 120.dp)
+                                .height(46.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
+                            border = BorderStroke(1.dp, colors.brand),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.brand)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Share", style = MaterialTheme.typography.labelLarge, color = colors.brand, maxLines = 1)
+                        }
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                // 3c. Succession & Legal Claim Dossier
+                ExpandableSettingsBlock(
+                    icon = Icons.Filled.Shield,
+                    iconTint = colors.gainGlyph,
+                    iconBg = colors.gainSubtle,
+                    title = "Succession & Legal Claim Dossier",
+                    subtitle = "Tamper-evident manifest with folios, Demat IDs & SHA-256 hashes",
+                    expanded = dossierExpanded,
+                    onToggle = { dossierExpanded = !dossierExpanded },
+                ) {
+                    Text(
+                        text = "Generate a readable Markdown source-of-truth dossier containing Folio numbers, Demat accounts, Certificate IDs, and statement SHA-256 hashes for legal heirs and succession claims.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.muted,
+                    )
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = { dossierLauncher.launch(viewModel.getDefaultDossierFileName()) },
+                            enabled = !uiState.isExportingDossier,
+                            modifier = Modifier
+                                .weight(1f)
+                                .widthIn(min = 140.dp)
+                                .height(46.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.brand,
+                                contentColor = colors.onAccent,
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            if (uiState.isExportingDossier) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = colors.onAccent,
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            } else {
+                                Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text("Export Dossier", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                        }
+
+                        OutlinedButton(
+                            onClick = viewModel::exportAndShareDossier,
+                            enabled = !uiState.isExportingDossier,
+                            modifier = Modifier
+                                .weight(1f)
+                                .widthIn(min = 120.dp)
+                                .height(46.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
+                            border = BorderStroke(1.dp, colors.brand),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.brand)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Share", style = MaterialTheme.typography.labelLarge, color = colors.brand, maxLines = 1)
+                        }
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                // 3d. CSV Financial Reports
+                ExpandableSettingsBlock(
+                    icon = Icons.Filled.Description,
+                    iconTint = colors.warningGlyph,
+                    iconBg = colors.warningSubtle,
+                    title = "CSV Financial Reports",
+                    subtitle = "Download or share spreadsheet-ready portfolio & tax statements",
+                    expanded = csvExpanded,
+                    onToggle = { csvExpanded = !csvExpanded },
+                ) {
                     CsvReportType.entries.forEachIndexed { index, reportType ->
                         val isBusy = uiState.activeCsvReportType == reportType
                         val anyBusy = uiState.activeCsvReportType != null
@@ -937,7 +978,7 @@ fun SettingsScreen(
                         ) {
                             Text(
                                 text = reportType.title,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.content,
                             )
                             Text(
@@ -958,7 +999,7 @@ fun SettingsScreen(
                                     enabled = !anyBusy,
                                     border = BorderStroke(1.dp, colors.brand),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                 ) {
                                     if (isBusy) {
                                         CircularProgressIndicator(
@@ -968,11 +1009,7 @@ fun SettingsScreen(
                                         )
                                         Spacer(Modifier.width(6.dp))
                                     } else {
-                                        Icon(
-                                            imageVector = Icons.Filled.FileDownload,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
+                                        Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
                                     }
                                     Text("Download CSV", maxLines = 1)
@@ -983,51 +1020,43 @@ fun SettingsScreen(
                                     enabled = !anyBusy,
                                     border = BorderStroke(1.dp, colors.border),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.content),
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Share,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = colors.muted,
-                                    )
+                                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.muted)
                                     Spacer(Modifier.width(6.dp))
                                     Text("Share", maxLines = 1)
                                 }
                             }
                         }
                         if (index < CsvReportType.entries.lastIndex) {
-                            HorizontalDivider(color = colors.border)
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 4.dp),
+                                color = colors.divider,
+                            )
                         }
                     }
                 }
             }
 
-            // About Section
-            val appVersion = remember(context) {
-                runCatching {
-                    context.packageManager.getPackageInfo(context.packageName, 0).versionName
-                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0"
-            }
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.border),
-            ) {
+            // Section 4: About OpenFolio
+            SettingsSectionLabel(
+                icon = Icons.Filled.Info,
+                title = "About OpenFolio",
+                subtitle = "Open-source wealth ledger & developer links",
+            )
+            GroupedListCard {
                 Column(
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Info,
-                            contentDescription = null,
+                        SettingsRowIconBadge(
+                            icon = Icons.Filled.Info,
                             tint = colors.brand,
-                            modifier = Modifier.size(24.dp),
+                            background = colors.brandSubtle,
                         )
                         Column {
                             Text(
@@ -1037,23 +1066,24 @@ fun SettingsScreen(
                             )
                             Text(
                                 text = "Version $appVersion • Local-first encrypted portfolio tracker",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.withTabularFigures(),
                                 color = colors.muted,
                             )
                         }
                     }
 
-                    HorizontalDivider(color = colors.border)
+                    HorizontalDivider(color = colors.divider)
 
                     Text(
                         text = DEVELOPER_ATTRIBUTION,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.content,
                     )
 
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 runCatching {
                                     uriHandler.openUri(DEVELOPER_GITHUB_URL)
@@ -1063,7 +1093,7 @@ fun SettingsScreen(
                                     }
                                 }
                             },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = colors.brandSubtle,
                     ) {
                         Row(
@@ -1090,7 +1120,7 @@ fun SettingsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 
@@ -1135,6 +1165,268 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun SettingsSectionLabel(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+) {
+    val colors = LocalOpenFolioColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.brand,
+            modifier = Modifier.size(18.dp),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = colors.content,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.muted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsRowIconBadge(
+    icon: ImageVector,
+    tint: Color,
+    background: Color,
+) {
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(background),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun ThemeModeSelector(
+    selectedMode: ThemeMode,
+    onSelectMode: (ThemeMode) -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+    val options = listOf(
+        Triple(ThemeMode.LIGHT, "Light", Icons.Filled.WbSunny),
+        Triple(ThemeMode.DARK, "Dark", Icons.Filled.DarkMode),
+        Triple(ThemeMode.SYSTEM, "System", Icons.Filled.SettingsBrightness),
+    )
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val compactIconsOnly = maxWidth < 290.dp
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = CircleShape,
+            color = colors.surfaceSubtle,
+            border = BorderStroke(1.dp, colors.border),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                options.forEach { (mode, label, icon) ->
+                    val selected = selectedMode == mode
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(CircleShape)
+                            .clickable { onSelectMode(mode) },
+                        shape = CircleShape,
+                        color = if (selected) colors.brand else Color.Transparent,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = label,
+                                tint = if (selected) colors.onAccent else colors.muted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            if (!compactIconsOnly) {
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = if (selected) colors.onAccent else colors.muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    icon: ImageVector,
+    iconTint: Color,
+    iconBg: Color,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SettingsRowIconBadge(icon = icon, tint = iconTint, background = iconBg)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.content,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.onAccent,
+                checkedTrackColor = colors.brand,
+                uncheckedThumbColor = colors.muted,
+                uncheckedTrackColor = colors.surfaceSubtle,
+                uncheckedBorderColor = colors.border,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun ExpandableSettingsBlock(
+    icon: ImageVector,
+    iconTint: Color,
+    iconBg: Color,
+    title: String,
+    subtitle: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SettingsRowIconBadge(icon = icon, tint = iconTint, background = iconBg)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.content,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                )
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                contentDescription = null,
+                tint = colors.muted,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SecurityNoteBanner(
+    icon: ImageVector,
+    text: String,
+) {
+    val colors = LocalOpenFolioColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                color = colors.brandSubtle,
+                shape = RoundedCornerShape(10.dp),
+            )
+            .padding(12.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.brand,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.content,
+        )
+    }
+}
+
+@Composable
 private fun BackupExportPasswordDialog(
     mode: BackupExportMode,
     onDismiss: () -> Unit,
@@ -1150,6 +1442,7 @@ private fun BackupExportPasswordDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surface,
+        shape = RoundedCornerShape(20.dp),
         title = {
             Text(
                 text = if (mode == BackupExportMode.SAVE_FILE) {
@@ -1176,6 +1469,7 @@ private fun BackupExportPasswordDialog(
                     },
                     label = { Text("Backup Password") },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     trailingIcon = {
@@ -1197,6 +1491,7 @@ private fun BackupExportPasswordDialog(
                     },
                     label = { Text("Confirm Password") },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth(),
@@ -1251,6 +1546,7 @@ private fun BackupExportPasswordDialog(
                     containerColor = colors.brand,
                     contentColor = colors.onAccent,
                 ),
+                shape = RoundedCornerShape(10.dp),
             ) {
                 Text(if (mode == BackupExportMode.SAVE_FILE) "Encrypt & Save" else "Encrypt & Share")
             }
@@ -1275,6 +1571,7 @@ private fun BackupRestorePasswordDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surface,
+        shape = RoundedCornerShape(20.dp),
         title = {
             Text(
                 text = "Restore Encrypted Backup",
@@ -1288,8 +1585,8 @@ private fun BackupRestorePasswordDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
-                            color = colors.loss.copy(alpha = 0.08f),
-                            shape = RoundedCornerShape(8.dp),
+                            color = colors.lossSubtle,
+                            shape = RoundedCornerShape(10.dp),
                         )
                         .padding(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1312,6 +1609,7 @@ private fun BackupRestorePasswordDialog(
                     onValueChange = { password = it },
                     label = { Text("Backup Password") },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     trailingIcon = {
@@ -1335,6 +1633,7 @@ private fun BackupRestorePasswordDialog(
                     containerColor = colors.brand,
                     contentColor = colors.onAccent,
                 ),
+                shape = RoundedCornerShape(10.dp),
             ) {
                 Text("Restore")
             }

@@ -4,8 +4,10 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -13,21 +15,36 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -49,8 +66,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -60,16 +81,25 @@ import com.openfolio.core.data.local.entity.DocumentEntity
 import com.openfolio.core.data.local.entity.DocumentStatus
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.data.repository.DocumentRepositoryImpl
+import com.openfolio.core.ui.components.AnimatedSearchField
 import com.openfolio.core.ui.components.AssetTypeSelectionBottomSheet
+import com.openfolio.core.ui.components.CircleHeaderIconButton
 import com.openfolio.core.ui.components.ImportOptionsBottomSheet
 import com.openfolio.core.ui.components.ManualEntryBottomSheet
 import com.openfolio.core.ui.components.ManualTransactionInput
+import com.openfolio.core.ui.components.OpenFolioScreenHeader
+import com.openfolio.core.ui.components.SectionSurfaceCard
+import com.openfolio.core.ui.components.StatusPill
+import com.openfolio.core.ui.components.withTabularFigures
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.assets.toDisplayTitle
 import com.openfolio.feature.home.IngestionState
 import com.openfolio.feature.inbox.InboxViewModel
 import java.math.BigDecimal
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.launch
 
@@ -83,11 +113,19 @@ private val DOCUMENT_MIME_TYPES = arrayOf(
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 )
 
+private enum class InboxFilter(val label: String) {
+    ALL("All"),
+    PENDING("Pending"),
+    PROCESSED("Processed"),
+    FAILED("Failed"),
+}
+
 @Composable
 fun InboxScreen(
     viewModel: InboxViewModel,
     onDocumentClick: (String) -> Unit,
     onProcessWithAiClick: ((String) -> Unit)? = null,
+    compactMode: Boolean = false,
 ) {
     val documents by viewModel.documents.collectAsStateWithLifecycle()
     val actionMessage by viewModel.actionMessage.collectAsStateWithLifecycle()
@@ -110,6 +148,7 @@ fun InboxScreen(
         onPendingAssetClassChange = viewModel::setPendingAssetClass,
         existingAssets = existingAssets,
         onSaveManualTransactionResult = viewModel::recordManualTransactionResult,
+        compactMode = compactMode,
     )
 }
 
@@ -130,9 +169,24 @@ fun InboxScreen(
     onIngestionHandled: () -> Unit = {},
     pendingAssetClass: AssetClass = AssetClass.STOCK,
     onPendingAssetClassChange: ((AssetClass) -> Unit)? = null,
+    compactMode: Boolean = false,
 ) {
     val colors = LocalOpenFolioColors.current
-    val awaitingReview = documents.count { it.status != DocumentStatus.COMPLETED.name }
+    val processedCount = documents.count { it.status == DocumentStatus.COMPLETED.name }
+    val failedCount = documents.count {
+        it.status == DocumentStatus.FAILED.name || it.status == DocumentStatus.OCR_FAILED.name
+    }
+    val pendingCount = documents.count {
+        it.status != DocumentStatus.COMPLETED.name &&
+            it.status != DocumentStatus.FAILED.name &&
+            it.status != DocumentStatus.OCR_FAILED.name
+    }
+
+    var searchVisible by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var activeFilter by rememberSaveable { mutableStateOf(InboxFilter.ALL) }
+    var filterMenuExpanded by rememberSaveable { mutableStateOf(false) }
+
     var showImportOptionsSheet by rememberSaveable { mutableStateOf(false) }
     var showAssetTypeSheet by rememberSaveable { mutableStateOf(false) }
     var showManualTransactionDialog by rememberSaveable { mutableStateOf(false) }
@@ -148,6 +202,24 @@ fun InboxScreen(
     }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+
+    val filteredDocuments = remember(documents, activeFilter, searchQuery) {
+        documents.filter { doc ->
+            val matchesFilter = when (activeFilter) {
+                InboxFilter.ALL -> true
+                InboxFilter.PROCESSED -> doc.status == DocumentStatus.COMPLETED.name
+                InboxFilter.FAILED -> doc.status == DocumentStatus.FAILED.name || doc.status == DocumentStatus.OCR_FAILED.name
+                InboxFilter.PENDING -> doc.status != DocumentStatus.COMPLETED.name &&
+                    doc.status != DocumentStatus.FAILED.name &&
+                    doc.status != DocumentStatus.OCR_FAILED.name
+            }
+            val q = searchQuery.trim()
+            val matchesSearch = q.isEmpty() ||
+                doc.fileName.contains(q, ignoreCase = true) ||
+                doc.getAssetClassEnum().toDisplayTitle().contains(q, ignoreCase = true)
+            matchesFilter && matchesSearch
+        }
+    }
 
     LaunchedEffect(actionMessage) {
         if (!actionMessage.isNullOrBlank()) {
@@ -179,7 +251,76 @@ fun InboxScreen(
 
     Scaffold(
         containerColor = colors.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            OpenFolioScreenHeader(
+                title = "Inbox",
+                subtitle = "$pendingCount awaiting action • ${documents.size} total",
+            ) {
+                CircleHeaderIconButton(
+                    icon = Icons.Filled.Search,
+                    contentDescription = "Search documents",
+                    onClick = {
+                        if (searchVisible && searchQuery.isNotEmpty()) {
+                            searchQuery = ""
+                        }
+                        searchVisible = !searchVisible
+                    },
+                    isActive = searchVisible || searchQuery.isNotEmpty(),
+                )
+                Box {
+                    Surface(
+                        onClick = { filterMenuExpanded = true },
+                        shape = CircleShape,
+                        color = if (activeFilter != InboxFilter.ALL) colors.brandSubtle else colors.surface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (activeFilter != InboxFilter.ALL) colors.brand.copy(alpha = 0.4f) else colors.border,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = activeFilter.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (activeFilter != InboxFilter.ALL) colors.brand else colors.content,
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = "Filter Inbox",
+                                tint = colors.muted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = filterMenuExpanded,
+                        onDismissRequest = { filterMenuExpanded = false },
+                        modifier = Modifier.background(colors.surface),
+                    ) {
+                        InboxFilter.entries.forEach { filter ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = filter.label,
+                                        color = if (filter == activeFilter) colors.brand else colors.content,
+                                        fontWeight = if (filter == activeFilter) FontWeight.Bold else FontWeight.Normal,
+                                    )
+                                },
+                                onClick = {
+                                    activeFilter = filter
+                                    filterMenuExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        },
         floatingActionButton = {
             if (onImport != null || onSaveManualTransactionResult != null || onSaveManualTransaction != null) {
                 ExtendedFloatingActionButton(
@@ -188,6 +329,7 @@ fun InboxScreen(
                     text = { Text("Import") },
                     containerColor = colors.brand,
                     contentColor = colors.onAccent,
+                    shape = RoundedCornerShape(16.dp),
                 )
             }
         },
@@ -198,45 +340,115 @@ fun InboxScreen(
                 .padding(innerPadding),
             contentPadding = PaddingValues(
                 start = 20.dp,
-                top = 24.dp,
+                top = 4.dp,
                 end = 20.dp,
-                bottom = 100.dp,
+                bottom = 104.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compactMode) 10.dp else 14.dp),
         ) {
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "Inbox",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = colors.content,
-                    )
-                    Text(
-                        text = "$awaitingReview documents awaiting review",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.muted,
+            item(key = "inbox_search") {
+                AnimatedSearchField(
+                    visible = searchVisible || searchQuery.isNotEmpty(),
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    placeholder = "Search documents by file name or asset class...",
+                )
+            }
+
+            if (documents.isNotEmpty()) {
+                item(key = "inbox_status_strip") {
+                    InboxPipelineSummaryStrip(
+                        total = documents.size,
+                        processed = processedCount,
+                        pending = pendingCount,
+                        failed = failedCount,
+                        activeFilter = activeFilter,
+                        onSelectFilter = { selected ->
+                            activeFilter = if (activeFilter == selected) InboxFilter.ALL else selected
+                        },
                     )
                 }
             }
 
             if (documents.isEmpty()) {
-                item {
-                    Text(
-                        text = "Imported statements will appear here.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.muted,
-                        modifier = Modifier.padding(vertical = 12.dp),
-                    )
+                item(key = "inbox_empty") {
+                    SectionSurfaceCard(
+                        contentPadding = PaddingValues(vertical = 36.dp, horizontal = 24.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.brandSubtle),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Description,
+                                    contentDescription = null,
+                                    tint = colors.brand,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            }
+                            Text(
+                                text = "Your Document Inbox is Empty",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = colors.content,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = "Import broker PDFs, CAMS statements, CSVs, or add manual entries to verify provenance here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.muted,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            } else if (filteredDocuments.isEmpty()) {
+                item(key = "inbox_no_matches") {
+                    SectionSurfaceCard(
+                        contentPadding = PaddingValues(vertical = 28.dp, horizontal = 20.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "No matching documents",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.content,
+                            )
+                            Text(
+                                text = "Clear the active status filter or search term to view all documents.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.muted,
+                                textAlign = TextAlign.Center,
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    activeFilter = InboxFilter.ALL
+                                    searchQuery = ""
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colors.brand),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
+                            ) {
+                                Text("Show All")
+                            }
+                        }
+                    }
                 }
             } else {
-                items(documents, key = DocumentEntity::id) { document ->
+                items(filteredDocuments, key = DocumentEntity::id) { document ->
                     DocumentCard(
                         document = document,
+                        compactMode = compactMode,
                         onClick = { onDocumentClick(document.id) },
                         onProcessWithAi = { (onProcessWithAiClick ?: onDocumentClick)(document.id) },
                         onRetry = {
@@ -328,6 +540,7 @@ fun InboxScreen(
         AlertDialog(
             onDismissRequest = { documentToRollbackId = null },
             containerColor = colors.surface,
+            shape = RoundedCornerShape(20.dp),
             title = {
                 Text(
                     text = "Undo Import?",
@@ -352,6 +565,7 @@ fun InboxScreen(
                         containerColor = colors.lossGlyph,
                         contentColor = colors.onAccent,
                     ),
+                    shape = RoundedCornerShape(10.dp),
                 ) {
                     Text("Undo Import")
                 }
@@ -366,124 +580,253 @@ fun InboxScreen(
 }
 
 @Composable
+private fun InboxPipelineSummaryStrip(
+    total: Int,
+    processed: Int,
+    pending: Int,
+    failed: Int,
+    activeFilter: InboxFilter,
+    onSelectFilter: (InboxFilter) -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp, horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PipelineStatCell(
+                label = "Total",
+                count = total,
+                icon = Icons.Filled.Description,
+                tint = colors.brand,
+                selected = activeFilter == InboxFilter.ALL,
+                onClick = { onSelectFilter(InboxFilter.ALL) },
+                modifier = Modifier.weight(1f),
+            )
+            Box(modifier = Modifier.width(1.dp).height(38.dp).background(colors.divider))
+            PipelineStatCell(
+                label = "Processed",
+                count = processed,
+                icon = Icons.Filled.CheckCircle,
+                tint = colors.gainGlyph,
+                selected = activeFilter == InboxFilter.PROCESSED,
+                onClick = { onSelectFilter(InboxFilter.PROCESSED) },
+                modifier = Modifier.weight(1f),
+            )
+            Box(modifier = Modifier.width(1.dp).height(38.dp).background(colors.divider))
+            PipelineStatCell(
+                label = "Pending",
+                count = pending,
+                icon = Icons.Filled.Schedule,
+                tint = colors.warningGlyph,
+                selected = activeFilter == InboxFilter.PENDING,
+                onClick = { onSelectFilter(InboxFilter.PENDING) },
+                modifier = Modifier.weight(1f),
+            )
+            Box(modifier = Modifier.width(1.dp).height(38.dp).background(colors.divider))
+            PipelineStatCell(
+                label = "Failed",
+                count = failed,
+                icon = Icons.Filled.ErrorOutline,
+                tint = if (failed > 0) colors.lossGlyph else colors.muted,
+                selected = activeFilter == InboxFilter.FAILED,
+                onClick = { onSelectFilter(InboxFilter.FAILED) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PipelineStatCell(
+    label: String,
+    count: Int,
+    icon: ImageVector,
+    tint: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalOpenFolioColors.current
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) colors.brandSubtle.copy(alpha = 0.55f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold).withTabularFigures(),
+            color = colors.content,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) colors.brand else colors.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 fun DocumentCard(
     document: DocumentEntity,
     onClick: () -> Unit,
     onProcessWithAi: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     onUndoImport: (() -> Unit)? = null,
+    compactMode: Boolean = false,
 ) {
     val colors = LocalOpenFolioColors.current
-    val shape = RoundedCornerShape(12.dp)
     val isInProgress = document.status == DocumentStatus.PENDING_OCR.name ||
         document.status == DocumentStatus.PROCESSING.name
     val isFailed = document.status == DocumentStatus.FAILED.name ||
         document.status == DocumentStatus.OCR_FAILED.name
     val isLocked = document.extractedText == DocumentRepositoryImpl.PASSWORD_PROTECTED_MARKER
 
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        shape = shape,
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.border),
+    val ext = document.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    val (fileIcon, fileIconTint, fileIconBg) = when {
+        ext in setOf("csv", "xls", "xlsx") -> Triple(Icons.Filled.TableChart, colors.infoGlyph, colors.infoSubtle)
+        ext in setOf("png", "jpg", "jpeg", "webp") -> Triple(Icons.Outlined.Image, colors.warningGlyph, colors.warningSubtle)
+        isLocked -> Triple(Icons.Filled.Lock, colors.lossGlyph, colors.lossSubtle)
+        else -> Triple(Icons.Outlined.Description, colors.brand, colors.brandSubtle)
+    }
+
+    SectionSurfaceCard(
+        cornerRadius = 18.dp,
+        contentPadding = PaddingValues(if (compactMode) 12.dp else 16.dp),
+        onClick = onClick,
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val isNarrow = maxWidth < 360.dp
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(fileIconBg),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Description,
+                        imageVector = fileIcon,
                         contentDescription = "Document",
-                        tint = colors.muted,
-                        modifier = Modifier.size(24.dp),
+                        tint = fileIconTint,
+                        modifier = Modifier.size(22.dp),
                     )
-                    Spacer(Modifier.width(12.dp))
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                }
+
+                Spacer(Modifier.width(12.dp))
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = document.fileName,
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.content,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = colors.brand.copy(alpha = 0.12f),
-                            ) {
-                                Text(
-                                    text = document.getAssetClassEnum().toDisplayTitle(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.brand,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
+                            DocumentStatusBadge(status = document.status, isLocked = isLocked)
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = colors.muted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = colors.brandSubtle,
+                        ) {
                             Text(
-                                text = "•  ${formatFileSize(document.fileSize)}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                                color = colors.muted,
+                                text = document.getAssetClassEnum().toDisplayTitle(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.brand,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
                         Text(
-                            text = "SHA-256: ${document.fileHash.take(8)}...",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "${formatImportDate(document.importDate)} • ${formatFileSize(document.fileSize)}",
+                            style = MaterialTheme.typography.bodySmall.withTabularFigures(),
+                            color = colors.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.VerifiedUser,
+                            contentDescription = null,
+                            tint = colors.muted,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "SHA-256 ${document.fileHash.take(8)}…",
+                            style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace,
                             color = colors.muted,
                         )
                     }
-                    if (!isNarrow) {
-                        Spacer(Modifier.width(10.dp))
-                        DocumentCardActionControl(
-                            document = document,
-                            isFailed = isFailed,
-                            isLocked = isLocked,
-                            onClick = onClick,
-                            onProcessWithAi = onProcessWithAi,
-                            onRetry = onRetry,
-                            onUndoImport = onUndoImport,
-                        )
-                    }
                 }
+            }
 
-                if (isNarrow) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        DocumentCardActionControl(
-                            document = document,
-                            isFailed = isFailed,
-                            isLocked = isLocked,
-                            onClick = onClick,
-                            onProcessWithAi = onProcessWithAi,
-                            onRetry = onRetry,
-                            onUndoImport = onUndoImport,
-                        )
-                    }
+            if (isInProgress) {
+                val progressText = if (document.pageCount > 0) {
+                    "Processing page ${document.processedPages} of ${document.pageCount}"
+                } else {
+                    "Preparing extraction..."
                 }
-
-                if (isInProgress) {
-                    val progressText = if (document.pageCount > 0) {
-                        "Processing page ${document.processedPages} of ${document.pageCount}"
-                    } else {
-                        "Preparing extraction..."
-                    }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = progressText,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.bodySmall.withTabularFigures(),
                         color = colors.brand,
                     )
                     if (document.pageCount > 0) {
@@ -491,36 +834,57 @@ fun DocumentCard(
                             .coerceIn(0f, 1f)
                         LinearProgressIndicator(
                             progress = { fraction },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CircleShape),
                             color = colors.brand,
                             trackColor = colors.brandSubtle,
                         )
                     } else {
                         LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CircleShape),
                             color = colors.brand,
                             trackColor = colors.brandSubtle,
                         )
                     }
                 }
+            }
 
-                if (isFailed && !document.extractionError.isNullOrBlank()) {
+            if (isFailed && !document.extractionError.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.lossSubtle,
+                ) {
                     Text(
                         text = document.extractionError,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.lossGlyph,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                     )
                 }
             }
+
+            DocumentCardActionRow(
+                document = document,
+                isFailed = isFailed,
+                isLocked = isLocked,
+                onClick = onClick,
+                onProcessWithAi = onProcessWithAi,
+                onRetry = onRetry,
+                onUndoImport = onUndoImport,
+            )
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DocumentCardActionControl(
+private fun DocumentCardActionRow(
     document: DocumentEntity,
     isFailed: Boolean,
     isLocked: Boolean,
@@ -530,159 +894,234 @@ private fun DocumentCardActionControl(
     onUndoImport: (() -> Unit)?,
 ) {
     val colors = LocalOpenFolioColors.current
+
     when {
         document.status == DocumentStatus.OCR_COMPLETE.name -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = { onProcessWithAi?.invoke() ?: onClick() },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.brand,
+                        contentColor = colors.onAccent,
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text("Process with AI", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onClick,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, colors.border),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.content),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text("Preview", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+            }
+        }
+        document.status == DocumentStatus.READY_FOR_MAPPING.name -> {
             Button(
-                onClick = { onProcessWithAi?.invoke() ?: onClick() },
+                onClick = onClick,
+                modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.brand,
                     contentColor = colors.onAccent,
                 ),
-                shape = RoundedCornerShape(8.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                Text(
-                    text = "Process with AI",
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                )
+                Text("Map Columns", style = MaterialTheme.typography.labelMedium, maxLines = 1)
             }
         }
-        isFailed && !isLocked && onRetry != null -> {
-            OutlinedButton(
-                onClick = onRetry,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, colors.brand),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+        document.status == DocumentStatus.AI_COMPLETE.name -> {
+            Button(
+                onClick = onClick,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brand,
+                    contentColor = colors.onAccent,
+                ),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                Text(
-                    text = if (document.status == DocumentStatus.FAILED.name && document.processedPages > 0) {
-                        "Resume"
-                    } else {
-                        "Retry"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.brand,
-                    maxLines = 1,
-                )
+                Text("Review Transactions", style = MaterialTheme.typography.labelMedium, maxLines = 1)
             }
         }
         document.status == DocumentStatus.AI_PAUSED.name -> {
-            Button(
-                onClick = onClick,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.brand,
-                    contentColor = colors.onAccent,
-                ),
-                shape = RoundedCornerShape(8.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = "Continue (${document.processedPages}/${document.pageCount})",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    maxLines = 1,
-                )
-            }
-        }
-        document.status == DocumentStatus.COMPLETED.name && onUndoImport != null -> {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                DocumentStatusBadge(document.status)
-                TextButton(
-                    onClick = onUndoImport,
-                    modifier = Modifier.align(Alignment.CenterVertically),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                Button(
+                    onClick = onClick,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.brand,
+                        contentColor = colors.onAccent,
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Text(
-                        text = "Undo",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.lossGlyph,
+                        text = "Continue (${document.processedPages}/${document.pageCount})",
+                        style = MaterialTheme.typography.labelMedium.withTabularFigures(),
                         maxLines = 1,
                     )
                 }
             }
         }
-        else -> {
-            DocumentStatusBadge(document.status)
+        isFailed && isLocked -> {
+            Button(
+                onClick = onClick,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brand,
+                    contentColor = colors.onAccent,
+                ),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text("Unlock PDF", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
+        }
+        isFailed && !isLocked && onRetry != null -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.brand,
+                        contentColor = colors.onAccent,
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = if (document.status == DocumentStatus.FAILED.name && document.processedPages > 0) {
+                            "Resume"
+                        } else {
+                            "Retry"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onClick,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, colors.border),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.content),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text("View", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+            }
+        }
+        document.status == DocumentStatus.COMPLETED.name -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onClick,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, colors.border),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.content),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text("View", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+                if (onUndoImport != null) {
+                    OutlinedButton(
+                        onClick = onUndoImport,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, colors.lossGlyph.copy(alpha = 0.4f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.lossGlyph),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text("Undo", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun DocumentStatusBadge(status: String) {
+private fun DocumentStatusBadge(status: String, isLocked: Boolean = false) {
     val colors = LocalOpenFolioColors.current
-    val label: String
-    val foreground: androidx.compose.ui.graphics.Color
-    val background: androidx.compose.ui.graphics.Color
-    when (status) {
-        DocumentStatus.PENDING_OCR.name -> {
-            label = "Extracting..."
-            foreground = colors.brand
-            background = colors.brandSubtle
-        }
-        DocumentStatus.PROCESSING.name -> {
-            label = "Processing AI..."
-            foreground = colors.brand
-            background = colors.brandSubtle
-        }
-        DocumentStatus.OCR_FAILED.name -> {
-            label = "OCR Failed"
-            foreground = colors.lossGlyph
-            background = colors.lossGlyph.copy(alpha = 0.12f)
-        }
-        DocumentStatus.FAILED.name -> {
-            label = "Failed"
-            foreground = colors.lossGlyph
-            background = colors.lossGlyph.copy(alpha = 0.12f)
-        }
-        DocumentStatus.OCR_COMPLETE.name,
-        DocumentStatus.AI_PAUSED.name,
-        DocumentStatus.READY_FOR_MAPPING.name,
-        DocumentStatus.AI_COMPLETE.name -> {
-            label = when (status) {
-                DocumentStatus.OCR_COMPLETE.name -> "Ready for AI"
-                DocumentStatus.AI_PAUSED.name -> "Paused"
-                DocumentStatus.READY_FOR_MAPPING.name -> "Map columns"
-                else -> "Ready for review"
-            }
-            foreground = colors.brand
-            background = colors.brandSubtle
-        }
-        DocumentStatus.COMPLETED.name -> {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                androidx.compose.material3.Icon(
-                    imageVector = Icons.Filled.CheckCircle,
-                    contentDescription = null,
-                    tint = colors.gainGlyph,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = "Completed",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.gainGlyph,
-                )
-            }
-            return
-        }
-        else -> {
-            label = status.lowercase().replaceFirstChar { it.uppercase() }
-            foreground = colors.muted
-            background = colors.background
-        }
+    if (isLocked && (status == DocumentStatus.OCR_FAILED.name || status == DocumentStatus.FAILED.name)) {
+        StatusPill(
+            label = "Locked",
+            foreground = colors.warningGlyph,
+            background = colors.warningSubtle,
+            leadingIcon = Icons.Filled.Lock,
+        )
+        return
     }
-    Surface(
-        shape = RoundedCornerShape(50.dp),
-        color = background,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = foreground,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+    when (status) {
+        DocumentStatus.PENDING_OCR.name -> StatusPill(
+            label = "Extracting",
+            foreground = colors.brand,
+            background = colors.brandSubtle,
+        )
+        DocumentStatus.PROCESSING.name -> StatusPill(
+            label = "AI Running",
+            foreground = colors.brand,
+            background = colors.brandSubtle,
+        )
+        DocumentStatus.OCR_FAILED.name -> StatusPill(
+            label = "OCR Failed",
+            foreground = colors.lossGlyph,
+            background = colors.lossSubtle,
+        )
+        DocumentStatus.FAILED.name -> StatusPill(
+            label = "Failed",
+            foreground = colors.lossGlyph,
+            background = colors.lossSubtle,
+        )
+        DocumentStatus.OCR_COMPLETE.name -> StatusPill(
+            label = "Ready for AI",
+            foreground = colors.brand,
+            background = colors.brandSubtle,
+        )
+        DocumentStatus.AI_PAUSED.name -> StatusPill(
+            label = "Paused",
+            foreground = colors.warningGlyph,
+            background = colors.warningSubtle,
+        )
+        DocumentStatus.READY_FOR_MAPPING.name -> StatusPill(
+            label = "Map Columns",
+            foreground = colors.infoGlyph,
+            background = colors.infoSubtle,
+        )
+        DocumentStatus.AI_COMPLETE.name -> StatusPill(
+            label = "Ready Review",
+            foreground = colors.brand,
+            background = colors.brandSubtle,
+        )
+        DocumentStatus.COMPLETED.name -> StatusPill(
+            label = "Processed",
+            foreground = colors.gainGlyph,
+            background = colors.gainSubtle,
+            leadingIcon = Icons.Filled.CheckCircle,
+        )
+        else -> StatusPill(
+            label = status.lowercase().replaceFirstChar { it.uppercase() },
+            foreground = colors.muted,
+            background = colors.surfaceSubtle,
         )
     }
 }
@@ -691,4 +1130,14 @@ private fun formatFileSize(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
     bytes < 1024L * 1024 -> "${bytes / 1024} KB"
     else -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
+}
+
+private fun formatImportDate(epochMillis: Long): String {
+    if (epochMillis <= 0L) return "Imported"
+    return runCatching {
+        Instant.ofEpochMilli(epochMillis)
+            .atZone(ZoneId.systemDefault())
+            .toLocalDate()
+            .format(DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.getDefault()))
+    }.getOrElse { "Imported" }
 }

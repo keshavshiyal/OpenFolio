@@ -697,8 +697,8 @@ fun ReviewScreen(
                         if (duplicateCount > 0) {
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                color = colors.lossGlyph.copy(alpha = 0.08f),
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.lossSubtle,
                                 border = BorderStroke(1.dp, colors.lossGlyph.copy(alpha = 0.25f)),
                             ) {
                                 Column(
@@ -817,7 +817,14 @@ fun ReviewScreen(
                             enabled = !hasPendingAiPages &&
                                 !isAiRunning &&
                                 actionState != ReviewActionState.Saving,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.brand,
+                                contentColor = colors.onAccent,
+                            ),
                         ) {
                             if (actionState == ReviewActionState.Saving) {
                                 CircularProgressIndicator(
@@ -1217,12 +1224,12 @@ private fun DraftTransactionRow(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = if (draft.isManual) colors.brandSubtle else colors.background,
+        shape = RoundedCornerShape(14.dp),
+        color = if (draft.isManual) colors.brandSubtle else colors.surfaceSubtle,
         border = when {
             item.isDuplicate -> BorderStroke(1.dp, colors.lossGlyph.copy(alpha = 0.35f))
             item.isFlagged -> BorderStroke(1.dp, colors.lossGlyph.copy(alpha = 0.45f))
-            else -> null
+            else -> BorderStroke(1.dp, colors.border)
         },
     ) {
         Row(
@@ -1364,20 +1371,20 @@ private fun DraftTransactionRow(
 @Composable
 private fun ConfidenceBadge(confidence: Int) {
     val colors = LocalOpenFolioColors.current
-    val badgeColor = when {
-        confidence >= 90 -> colors.gainGlyph
-        confidence >= 70 -> colors.chartPalette[2]
-        else -> colors.lossGlyph
+    val (foreground, background) = when {
+        confidence >= 90 -> colors.gainGlyph to colors.gainSubtle
+        confidence >= 70 -> colors.warningGlyph to colors.warningSubtle
+        else -> colors.lossGlyph to colors.lossSubtle
     }
     Surface(
         shape = RoundedCornerShape(50.dp),
-        color = badgeColor.copy(alpha = 0.12f),
+        color = background,
     ) {
         Text(
             text = "$confidence%",
-            style = MaterialTheme.typography.labelSmall,
-            color = badgeColor,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            color = foreground,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
         )
     }
 }
