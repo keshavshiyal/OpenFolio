@@ -290,6 +290,7 @@ fun OpenFolioApp() {
                             val isPasswordProtected by reviewViewModel.isPasswordProtected.collectAsStateWithLifecycle()
                             val passwordError by reviewViewModel.passwordError.collectAsStateWithLifecycle()
                             val unlockedPassword by reviewViewModel.unlockedPassword.collectAsStateWithLifecycle()
+                            val activeAiProviderLabel by reviewViewModel.activeAiProviderLabel.collectAsStateWithLifecycle()
 
                             LaunchedEffect(documentId) {
                                 reviewViewModel.ensureDocumentLoaded(documentId)
@@ -333,6 +334,7 @@ fun OpenFolioApp() {
                                 onConfirmSaveAllAnyway = reviewViewModel::confirmSaveAllAnyway,
                                 onDismissDuplicatePrompt = reviewViewModel::dismissDuplicatePrompt,
                                 onUpdateAllAssetClass = reviewViewModel::updateAllDraftsAssetClass,
+                                aiProviderLabel = activeAiProviderLabel,
                             )
                         }
                         composable(AppDestination.Settings.route) {

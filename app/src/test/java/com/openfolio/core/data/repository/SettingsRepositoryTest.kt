@@ -147,4 +147,39 @@ class SettingsRepositoryTest {
         assertEquals(ThemeMode.DARK, reloaded.getThemeMode())
         assertTrue(reloaded.getCompactMode())
     }
+
+    @Test
+    fun grokApiKeyAndProviderSelectionPersistEncryptedAndCleanly() = runBlocking {
+        val securePrefs = InMemorySharedPreferences()
+        val uiPrefs = InMemorySharedPreferences()
+        val repo = SettingsRepository(
+            securePrefs = securePrefs,
+            uiPrefs = uiPrefs,
+            legacyFallbackPrefs = null,
+            keyProvider = { testKey() },
+        )
+
+        assertEquals(com.openfolio.core.data.remote.ai.AiProviderType.GEMINI, repo.getAiProviderType())
+        assertEquals(SettingsRepository.DEFAULT_GROK_MODEL_NAME, repo.getGrokModelName())
+
+        repo.setAiProviderType(com.openfolio.core.data.remote.ai.AiProviderType.GROK)
+        repo.setGrokApiKey("xai-secret-grok-key")
+        repo.setGrokModelName("grok-4.7")
+
+        assertEquals(com.openfolio.core.data.remote.ai.AiProviderType.GROK, repo.getAiProviderType())
+        assertEquals("xai-secret-grok-key", repo.getActiveApiKey())
+        assertEquals("grok-4.7", repo.getActiveModelName())
+        assertTrue(securePrefs.all.values.none { it.toString().contains("xai-secret-grok-key") })
+
+        val repoWrongKey = SettingsRepository(
+            securePrefs = securePrefs,
+            uiPrefs = uiPrefs,
+            legacyFallbackPrefs = null,
+            keyProvider = { testKey(0x77) },
+        )
+        assertEquals("", repoWrongKey.getGrokApiKey())
+        assertNotNull(repoWrongKey.grokApiKeyStorageError.value)
+        repoWrongKey.clearCorruptedGrokApiKey()
+        assertNull(repoWrongKey.grokApiKeyStorageError.value)
+    }
 }

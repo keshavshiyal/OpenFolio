@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import com.openfolio.core.data.remote.ai.AiProviderType
 import com.openfolio.core.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.nio.charset.StandardCharsets
@@ -61,11 +62,20 @@ class SettingsRepository internal constructor(
         },
     )
 
+    private val _aiProvider = MutableStateFlow(AiProviderType.GEMINI)
+    val aiProviderFlow: StateFlow<AiProviderType> = _aiProvider.asStateFlow()
+
     private val _geminiApiKey = MutableStateFlow("")
     val geminiApiKeyFlow: StateFlow<String> = _geminiApiKey.asStateFlow()
 
     private val _geminiModelName = MutableStateFlow(DEFAULT_GEMINI_MODEL_NAME)
     val geminiModelNameFlow: StateFlow<String> = _geminiModelName.asStateFlow()
+
+    private val _grokApiKey = MutableStateFlow("")
+    val grokApiKeyFlow: StateFlow<String> = _grokApiKey.asStateFlow()
+
+    private val _grokModelName = MutableStateFlow(DEFAULT_GROK_MODEL_NAME)
+    val grokModelNameFlow: StateFlow<String> = _grokModelName.asStateFlow()
 
     private val _showValues = MutableStateFlow(true)
     val showValuesFlow: StateFlow<Boolean> = _showValues.asStateFlow()
@@ -81,6 +91,9 @@ class SettingsRepository internal constructor(
 
     private val _apiKeyStorageError = MutableStateFlow<String?>(null)
     val apiKeyStorageError: StateFlow<String?> = _apiKeyStorageError.asStateFlow()
+
+    private val _grokApiKeyStorageError = MutableStateFlow<String?>(null)
+    val grokApiKeyStorageError: StateFlow<String?> = _grokApiKeyStorageError.asStateFlow()
 
     @Volatile
     private var initializedFromStorage = false
@@ -102,8 +115,21 @@ class SettingsRepository internal constructor(
         synchronized(lock) {
             if (initializedFromStorage) return
             migrateLegacyFallbackIfPresent()
-            _geminiApiKey.value = readEncryptedApiKeyLocked()
+            _aiProvider.value = readAiProviderLocked()
+            _geminiApiKey.value = readEncryptedKeyLocked(
+                ivPrefKey = KEY_GEMINI_API_KEY_IV,
+                ctPrefKey = KEY_GEMINI_API_KEY_CIPHERTEXT,
+                providerLabel = "Gemini",
+                errorFlow = _apiKeyStorageError,
+            )
             _geminiModelName.value = readModelNameLocked()
+            _grokApiKey.value = readEncryptedKeyLocked(
+                ivPrefKey = KEY_GROK_API_KEY_IV,
+                ctPrefKey = KEY_GROK_API_KEY_CIPHERTEXT,
+                providerLabel = "Grok",
+                errorFlow = _grokApiKeyStorageError,
+            )
+            _grokModelName.value = readGrokModelNameLocked()
             _showValues.value = readShowValuesLocked()
             _baseCurrency.value = readBaseCurrencyLocked()
             _themeMode.value = readThemeModeLocked()
@@ -112,10 +138,42 @@ class SettingsRepository internal constructor(
         }
     }
 
+    fun getAiProviderType(): AiProviderType {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readAiProviderLocked()
+            _aiProvider.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setAiProviderType(provider: AiProviderType) = withContext(ioDispatcher) {
+        ensureInitialized()
+        synchronized(lock) {
+            uiPrefs.edit().putString(KEY_AI_PROVIDER, provider.name).commit()
+            _aiProvider.value = provider
+        }
+    }
+
+    fun getActiveApiKey(): String = when (getAiProviderType()) {
+        AiProviderType.GEMINI -> getGeminiApiKey()
+        AiProviderType.GROK -> getGrokApiKey()
+    }
+
+    fun getActiveModelName(): String = when (getAiProviderType()) {
+        AiProviderType.GEMINI -> getGeminiModelName()
+        AiProviderType.GROK -> getGrokModelName()
+    }
+
     fun getGeminiApiKey(): String {
         ensureInitialized()
         return synchronized(lock) {
-            val loaded = readEncryptedApiKeyLocked()
+            val loaded = readEncryptedKeyLocked(
+                ivPrefKey = KEY_GEMINI_API_KEY_IV,
+                ctPrefKey = KEY_GEMINI_API_KEY_CIPHERTEXT,
+                providerLabel = "Gemini",
+                errorFlow = _apiKeyStorageError,
+            )
             _geminiApiKey.value = loaded
             loaded
         }
@@ -123,51 +181,63 @@ class SettingsRepository internal constructor(
 
     suspend fun setGeminiApiKey(apiKey: String) = withContext(ioDispatcher) {
         ensureInitialized()
-        val trimmed = apiKey.trim()
         synchronized(lock) {
-            if (trimmed.isEmpty()) {
-                val cleared = securePrefs.edit()
-                    .remove(KEY_GEMINI_API_KEY_IV)
-                    .remove(KEY_GEMINI_API_KEY_CIPHERTEXT)
-                    .commit()
-                check(cleared) { "Unable to clear stored API key." }
-                _apiKeyStorageError.value = null
-                _geminiApiKey.value = ""
-                return@synchronized
-            }
-
-            try {
-                val key = keyProvider()
-                val cipher = Cipher.getInstance(TRANSFORMATION).apply {
-                    init(Cipher.ENCRYPT_MODE, key)
-                }
-                val ivB64 = Base64.getEncoder().encodeToString(cipher.iv)
-                val ctB64 = Base64.getEncoder().encodeToString(
-                    cipher.doFinal(trimmed.toByteArray(StandardCharsets.UTF_8)),
-                )
-                val committed = securePrefs.edit()
-                    .putString(KEY_GEMINI_API_KEY_IV, ivB64)
-                    .putString(KEY_GEMINI_API_KEY_CIPHERTEXT, ctB64)
-                    .commit()
-                check(committed) { "Failed to persist encrypted API key." }
-                _apiKeyStorageError.value = null
-                _geminiApiKey.value = trimmed
-            } catch (e: GeneralSecurityException) {
-                _apiKeyStorageError.value =
-                    "Secure hardware storage rejected encryption. Please unlock your screen lock or reset the stored API key."
-                throw IllegalStateException("Unable to encrypt API key via Android Keystore.", e)
-            }
+            writeEncryptedKeyLocked(
+                apiKey = apiKey,
+                ivPrefKey = KEY_GEMINI_API_KEY_IV,
+                ctPrefKey = KEY_GEMINI_API_KEY_CIPHERTEXT,
+                keyFlow = _geminiApiKey,
+                errorFlow = _apiKeyStorageError,
+            )
         }
     }
 
     suspend fun clearCorruptedApiKey() = withContext(ioDispatcher) {
         synchronized(lock) {
-            securePrefs.edit()
-                .remove(KEY_GEMINI_API_KEY_IV)
-                .remove(KEY_GEMINI_API_KEY_CIPHERTEXT)
-                .commit()
-            _apiKeyStorageError.value = null
-            _geminiApiKey.value = ""
+            clearEncryptedKeyLocked(
+                ivPrefKey = KEY_GEMINI_API_KEY_IV,
+                ctPrefKey = KEY_GEMINI_API_KEY_CIPHERTEXT,
+                keyFlow = _geminiApiKey,
+                errorFlow = _apiKeyStorageError,
+            )
+        }
+    }
+
+    fun getGrokApiKey(): String {
+        ensureInitialized()
+        return synchronized(lock) {
+            val loaded = readEncryptedKeyLocked(
+                ivPrefKey = KEY_GROK_API_KEY_IV,
+                ctPrefKey = KEY_GROK_API_KEY_CIPHERTEXT,
+                providerLabel = "Grok",
+                errorFlow = _grokApiKeyStorageError,
+            )
+            _grokApiKey.value = loaded
+            loaded
+        }
+    }
+
+    suspend fun setGrokApiKey(apiKey: String) = withContext(ioDispatcher) {
+        ensureInitialized()
+        synchronized(lock) {
+            writeEncryptedKeyLocked(
+                apiKey = apiKey,
+                ivPrefKey = KEY_GROK_API_KEY_IV,
+                ctPrefKey = KEY_GROK_API_KEY_CIPHERTEXT,
+                keyFlow = _grokApiKey,
+                errorFlow = _grokApiKeyStorageError,
+            )
+        }
+    }
+
+    suspend fun clearCorruptedGrokApiKey() = withContext(ioDispatcher) {
+        synchronized(lock) {
+            clearEncryptedKeyLocked(
+                ivPrefKey = KEY_GROK_API_KEY_IV,
+                ctPrefKey = KEY_GROK_API_KEY_CIPHERTEXT,
+                keyFlow = _grokApiKey,
+                errorFlow = _grokApiKeyStorageError,
+            )
         }
     }
 
@@ -186,6 +256,24 @@ class SettingsRepository internal constructor(
         synchronized(lock) {
             uiPrefs.edit().putString(KEY_GEMINI_MODEL_NAME, resolved).commit()
             _geminiModelName.value = resolved
+        }
+    }
+
+    fun getGrokModelName(): String {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readGrokModelNameLocked()
+            _grokModelName.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setGrokModelName(modelName: String) = withContext(ioDispatcher) {
+        ensureInitialized()
+        val resolved = modelName.trim().ifBlank { DEFAULT_GROK_MODEL_NAME }
+        synchronized(lock) {
+            uiPrefs.edit().putString(KEY_GROK_MODEL_NAME, resolved).commit()
+            _grokModelName.value = resolved
         }
     }
 
@@ -265,16 +353,77 @@ class SettingsRepository internal constructor(
         }
     }
 
-    private fun readEncryptedApiKeyLocked(): String {
-        val ivStr = securePrefs.getString(KEY_GEMINI_API_KEY_IV, null)
-        val ctStr = securePrefs.getString(KEY_GEMINI_API_KEY_CIPHERTEXT, null)
+    private fun writeEncryptedKeyLocked(
+        apiKey: String,
+        ivPrefKey: String,
+        ctPrefKey: String,
+        keyFlow: MutableStateFlow<String>,
+        errorFlow: MutableStateFlow<String?>,
+    ) {
+        val trimmed = apiKey.trim()
+        if (trimmed.isEmpty()) {
+            val cleared = securePrefs.edit()
+                .remove(ivPrefKey)
+                .remove(ctPrefKey)
+                .commit()
+            check(cleared) { "Unable to clear stored API key." }
+            errorFlow.value = null
+            keyFlow.value = ""
+            return
+        }
+
+        try {
+            val key = keyProvider()
+            val cipher = Cipher.getInstance(TRANSFORMATION).apply {
+                init(Cipher.ENCRYPT_MODE, key)
+            }
+            val ivB64 = Base64.getEncoder().encodeToString(cipher.iv)
+            val ctB64 = Base64.getEncoder().encodeToString(
+                cipher.doFinal(trimmed.toByteArray(StandardCharsets.UTF_8)),
+            )
+            val committed = securePrefs.edit()
+                .putString(ivPrefKey, ivB64)
+                .putString(ctPrefKey, ctB64)
+                .commit()
+            check(committed) { "Failed to persist encrypted API key." }
+            errorFlow.value = null
+            keyFlow.value = trimmed
+        } catch (e: GeneralSecurityException) {
+            errorFlow.value =
+                "Secure hardware storage rejected encryption. Please unlock your screen lock or reset the stored API key."
+            throw IllegalStateException("Unable to encrypt API key via Android Keystore.", e)
+        }
+    }
+
+    private fun clearEncryptedKeyLocked(
+        ivPrefKey: String,
+        ctPrefKey: String,
+        keyFlow: MutableStateFlow<String>,
+        errorFlow: MutableStateFlow<String?>,
+    ) {
+        securePrefs.edit()
+            .remove(ivPrefKey)
+            .remove(ctPrefKey)
+            .commit()
+        errorFlow.value = null
+        keyFlow.value = ""
+    }
+
+    private fun readEncryptedKeyLocked(
+        ivPrefKey: String,
+        ctPrefKey: String,
+        providerLabel: String,
+        errorFlow: MutableStateFlow<String?>,
+    ): String {
+        val ivStr = securePrefs.getString(ivPrefKey, null)
+        val ctStr = securePrefs.getString(ctPrefKey, null)
         if (ivStr == null && ctStr == null) {
-            _apiKeyStorageError.value = null
+            errorFlow.value = null
             return ""
         }
         if (ivStr == null || ctStr == null) {
-            _apiKeyStorageError.value =
-                "Encrypted Gemini API key metadata is incomplete. Reset and re-enter your API key."
+            errorFlow.value =
+                "Encrypted $providerLabel API key metadata is incomplete. Reset and re-enter your API key."
             return ""
         }
         return try {
@@ -285,18 +434,23 @@ class SettingsRepository internal constructor(
                 init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
                 doFinal(ct)
             }
-            _apiKeyStorageError.value = null
+            errorFlow.value = null
             String(plain, StandardCharsets.UTF_8)
         } catch (_: GeneralSecurityException) {
-            _apiKeyStorageError.value =
-                "Unable to decrypt stored Gemini API key (Keystore changed or corrupted). Reset and re-enter your API key."
+            errorFlow.value =
+                "Unable to decrypt stored $providerLabel API key (Keystore changed or corrupted). Reset and re-enter your API key."
             ""
         } catch (_: IllegalArgumentException) {
-            _apiKeyStorageError.value =
-                "Stored Gemini API key payload is malformed. Reset and re-enter your API key."
+            errorFlow.value =
+                "Stored $providerLabel API key payload is malformed. Reset and re-enter your API key."
             ""
         }
     }
+
+    private fun readAiProviderLocked(): AiProviderType =
+        uiPrefs.getString(KEY_AI_PROVIDER, AiProviderType.GEMINI.name)
+            ?.let { raw -> runCatching { AiProviderType.valueOf(raw.trim().uppercase()) }.getOrNull() }
+            ?: AiProviderType.GEMINI
 
     private fun readModelNameLocked(): String {
         val saved = uiPrefs.getString(KEY_GEMINI_MODEL_NAME, null)
@@ -308,6 +462,12 @@ class SettingsRepository internal constructor(
         }
         return resolved
     }
+
+    private fun readGrokModelNameLocked(): String =
+        uiPrefs.getString(KEY_GROK_MODEL_NAME, null)
+            ?.trim()
+            ?.takeIf(String::isNotBlank)
+            ?: DEFAULT_GROK_MODEL_NAME
 
     private fun readShowValuesLocked(): Boolean = uiPrefs.getBoolean(KEY_SHOW_VALUES, true)
 
@@ -376,11 +536,16 @@ class SettingsRepository internal constructor(
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_TAG_BITS = 128
 
+        const val KEY_AI_PROVIDER = "ai_provider"
         const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GEMINI_API_KEY_IV = "gemini_api_key_iv_v1"
         private const val KEY_GEMINI_API_KEY_CIPHERTEXT = "gemini_api_key_ct_v1"
         const val KEY_GEMINI_MODEL_NAME = "gemini_model_name"
         const val DEFAULT_GEMINI_MODEL_NAME = "gemini-3.8-flash"
+        private const val KEY_GROK_API_KEY_IV = "grok_api_key_iv_v1"
+        private const val KEY_GROK_API_KEY_CIPHERTEXT = "grok_api_key_ct_v1"
+        const val KEY_GROK_MODEL_NAME = "grok_model_name"
+        const val DEFAULT_GROK_MODEL_NAME = "grok-4.3"
         const val KEY_SHOW_VALUES = "show_values"
         const val KEY_BASE_CURRENCY = "base_currency"
         const val KEY_THEME_MODE = "theme_mode"
@@ -392,6 +557,12 @@ class SettingsRepository internal constructor(
             "gemini-4-hydrogen",
             "gemini-3.6-flash",
             "gemini-3.5-flash-lite",
+        )
+        val SUPPORTED_GROK_MODELS = listOf(
+            "grok-4.3",
+            "grok-4.7",
+            "grok-4.6",
+            "grok-4.20-0309-non-reasoning",
         )
         private val DEPRECATED_GEMINI_MODELS = setOf(
             "gemini-1.5-flash",

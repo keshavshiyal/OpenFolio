@@ -77,6 +77,9 @@ class ReviewViewModel @Inject constructor(
     private val _batchBannerMessage = MutableStateFlow<String?>(null)
     val batchBannerMessage: StateFlow<String?> = _batchBannerMessage.asStateFlow()
 
+    private val _activeAiProviderLabel = MutableStateFlow("AI")
+    val activeAiProviderLabel: StateFlow<String> = _activeAiProviderLabel.asStateFlow()
+
     private var loadJob: Job? = null
     private var draftsJob: Job? = null
     private var documentJob: Job? = null
@@ -88,6 +91,12 @@ class ReviewViewModel @Inject constructor(
         val restoredDocId = currentDocumentId
         if (!restoredDocId.isNullOrBlank()) {
             loadDocument(restoredDocId, forceReload = true)
+        }
+        viewModelScope.launch {
+            runSuspendCatching { documentRepository.getActiveAiProviderLabel() }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { _activeAiProviderLabel.value = it }
         }
     }
 
@@ -285,7 +294,7 @@ class ReviewViewModel @Inject constructor(
             DocumentStatus.FAILED.name,
         )
         if (document.status !in allowedStatuses) {
-            val message = "Wait for page text extraction to finish before starting Gemini AI."
+            val message = "Wait for page text extraction to finish before starting AI."
             _errorMessage.value = message
             _actionState.value = ReviewActionState.Error(message)
             return

@@ -131,6 +131,8 @@ interface DocumentRepository {
 
     suspend fun hasGeminiApiKey(): Boolean = false
 
+    suspend fun getActiveAiProviderLabel(): String = "Gemini"
+
     fun hasBackgroundScheduler(): Boolean = false
 
     suspend fun recoverInterruptedImports() {}

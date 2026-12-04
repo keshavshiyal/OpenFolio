@@ -421,4 +421,35 @@ class SettingsViewModelTest {
         assertFalse(viewModel.uiState.value.showValues)
         assertTrue(viewModel.uiState.value.compactMode)
     }
+
+    @Test
+    fun grokProviderSelectionAndKeySavingInvokeRepositoryAndEmitEvents() = runTest {
+        val providerFlow = MutableStateFlow(com.openfolio.core.data.remote.ai.AiProviderType.GEMINI)
+        val grokKeyFlow = MutableStateFlow("")
+        val grokModelFlow = MutableStateFlow(SettingsRepository.DEFAULT_GROK_MODEL_NAME)
+        whenever(repository.aiProviderFlow).thenReturn(providerFlow)
+        whenever(repository.grokApiKeyFlow).thenReturn(grokKeyFlow)
+        whenever(repository.grokModelNameFlow).thenReturn(grokModelFlow)
+
+        val viewModel = SettingsViewModel(repository, databaseExporter, context, testDispatcher)
+        advanceUntilIdle()
+
+        val events = mutableListOf<SettingsEvent>()
+        val job = launch { viewModel.events.collect { events.add(it) } }
+
+        viewModel.onAiProviderSelected(com.openfolio.core.data.remote.ai.AiProviderType.GROK)
+        viewModel.onGrokApiKeyChange("xai-key-123")
+        viewModel.onGrokModelNameChange("grok-4.7")
+        viewModel.toggleGrokKeyVisibility()
+        viewModel.saveGrokApiKey()
+        advanceUntilIdle()
+
+        verify(repository).setAiProviderType(com.openfolio.core.data.remote.ai.AiProviderType.GROK)
+        verify(repository).setGrokApiKey("xai-key-123")
+        verify(repository).setGrokModelName("grok-4.7")
+        assertTrue(viewModel.uiState.value.isGrokKeyVisible)
+        assertEquals(com.openfolio.core.data.remote.ai.AiProviderType.GROK, viewModel.uiState.value.aiProvider)
+        assertTrue(events.any { it is SettingsEvent.ShowSnackbar && it.message.contains("Grok API key saved") })
+        job.cancel()
+    }
 }

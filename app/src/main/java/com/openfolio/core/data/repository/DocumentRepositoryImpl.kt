@@ -29,6 +29,7 @@ import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.data.remote.ai.AiCarryOverContext
 import com.openfolio.core.data.remote.ai.AiExtractionBatchResult
 import com.openfolio.core.data.remote.ai.AiProvider
+import com.openfolio.core.data.remote.ai.AiProviderType
 import com.openfolio.core.data.remote.ai.ContextualAiProvider
 import com.openfolio.core.data.remote.ai.TruncationAwareAiProvider
 import com.openfolio.core.di.ApplicationScope
@@ -628,7 +629,8 @@ class DocumentRepositoryImpl @Inject constructor(
     override suspend fun rollbackDocumentImport(
         documentId: String,
     ): RollbackImportResult = withContext(Dispatchers.IO) {
-        inDbTransaction {
+        var needsReExtract = false
+        val result = inDbTransaction {
             val document = requireNotNull(documentDao.getDocumentById(documentId)) {
                 "Document not found: $documentId"
             }
@@ -646,7 +648,7 @@ class DocumentRepositoryImpl @Inject constructor(
             val valuationDao = runCatching { database.assetValuationDao() }.getOrNull()
             for (assetId in affectedAssetIds) {
                 val remainingTxns = transactionDao.getByAssetIdOnce(assetId)
-                if (isManualDocument && remainingTxns.isEmpty()) {
+                if (remainingTxns.isEmpty()) {
                     lotDao?.deleteByAssetId(assetId)
                     valuationDao?.deleteByAssetId(assetId)
                     database.assetDao().deleteById(assetId)
@@ -672,10 +674,15 @@ class DocumentRepositoryImpl @Inject constructor(
                     (document.extractedTextPath != null || extractedTextStore.hasText(documentId)) &&
                     extractedTextStore.hasText(documentId)) ||
                     (!document.extractedText.isNullOrBlank() && document.extractedText != PASSWORD_PROTECTED_MARKER)
-                val restoredStatus = when {
-                    extension in STRUCTURED_EXTENSIONS -> DocumentStatus.READY_FOR_MAPPING.name
-                    hasText -> DocumentStatus.OCR_COMPLETE.name
-                    else -> DocumentStatus.PENDING_OCR.name
+                val sourceExists = document.localPath.isNotBlank() && File(document.localPath).exists()
+                val (restoredStatus, restoredError) = when {
+                    extension in STRUCTURED_EXTENSIONS -> DocumentStatus.READY_FOR_MAPPING.name to null
+                    hasText -> DocumentStatus.OCR_COMPLETE.name to null
+                    sourceExists -> {
+                        needsReExtract = true
+                        DocumentStatus.PENDING_OCR.name to null
+                    }
+                    else -> DocumentStatus.OCR_FAILED.name to "Source file is missing."
                 }
 
                 documentDao.updateAiBatchProgress(
@@ -684,7 +691,7 @@ class DocumentRepositoryImpl @Inject constructor(
                     pageCount = document.pageCount,
                     status = restoredStatus,
                     carryOverContextJson = null,
-                    error = null,
+                    error = restoredError,
                 )
             }
 
@@ -693,6 +700,10 @@ class DocumentRepositoryImpl @Inject constructor(
                 recalculatedAssetCount = affectedAssetIds.size,
             )
         }
+        if (needsReExtract) {
+            retryLocalExtraction(documentId)
+        }
+        result
     }
 
     private enum class AiRunMode {
@@ -752,12 +763,23 @@ class DocumentRepositoryImpl @Inject constructor(
             throw EmptyExtractedTextException()
         }
 
-        val apiKey = settingsRepository.getGeminiApiKey().trim()
+        val activeProvider = com.openfolio.core.utils.runSuspendCatching {
+            settingsRepository.getAiProviderType()
+        }.getOrNull() ?: AiProviderType.GEMINI
+        val apiKey = com.openfolio.core.utils.runSuspendCatching {
+            when (activeProvider) {
+                AiProviderType.GEMINI -> settingsRepository.getGeminiApiKey()
+                AiProviderType.GROK -> settingsRepository.getGrokApiKey()
+            }
+        }.getOrNull().orEmpty().trim()
         if (apiKey.isBlank()) {
-            throw MissingApiKeyException()
+            throw MissingApiKeyException("${activeProvider.displayName} API key is missing. Please configure it in Settings.")
         }
         val configuredModelName = com.openfolio.core.utils.runSuspendCatching {
-            settingsRepository.getGeminiModelName()
+            when (activeProvider) {
+                AiProviderType.GEMINI -> settingsRepository.getGeminiModelName()
+                AiProviderType.GROK -> settingsRepository.getGrokModelName()
+            }
         }.getOrNull()?.takeIf(String::isNotBlank)
 
         val isResuming = document.status in setOf(
@@ -1551,7 +1573,23 @@ class DocumentRepositoryImpl @Inject constructor(
     }
 
     override suspend fun hasGeminiApiKey(): Boolean = withContext(Dispatchers.IO) {
-        settingsRepository.getGeminiApiKey().trim().isNotBlank()
+        val activeProvider = com.openfolio.core.utils.runSuspendCatching {
+            settingsRepository.getAiProviderType()
+        }.getOrNull() ?: AiProviderType.GEMINI
+        val key = com.openfolio.core.utils.runSuspendCatching {
+            when (activeProvider) {
+                AiProviderType.GEMINI -> settingsRepository.getGeminiApiKey()
+                AiProviderType.GROK -> settingsRepository.getGrokApiKey()
+            }
+        }.getOrNull().orEmpty()
+        key.trim().isNotBlank()
+    }
+
+    override suspend fun getActiveAiProviderLabel(): String = withContext(Dispatchers.IO) {
+        val activeProvider = com.openfolio.core.utils.runSuspendCatching {
+            settingsRepository.getAiProviderType()
+        }.getOrNull() ?: AiProviderType.GEMINI
+        activeProvider.shortLabel
     }
 
     override fun hasBackgroundScheduler(): Boolean = importScheduler != null

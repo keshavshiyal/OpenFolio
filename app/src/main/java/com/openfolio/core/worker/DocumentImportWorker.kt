@@ -133,7 +133,7 @@ class DocumentImportWorker @AssistedInject constructor(
     ): ForegroundInfo {
         ensureNotificationChannel()
         val label = when (stage) {
-            MODE_AI_EXTRACT, "AI_EXTRACT" -> "Extracting transactions with Gemini AI"
+            MODE_AI_EXTRACT, "AI_EXTRACT" -> "Extracting transactions with AI"
             else -> "Reading statement pages"
         }
         val contentText = if (total > 0) {

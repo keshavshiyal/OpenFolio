@@ -7,6 +7,7 @@ import androidx.sqlite.db.SupportSQLiteStatement
 import com.openfolio.core.data.local.ExtractedTextStore
 import com.openfolio.core.data.local.LocalFileCrypto
 import com.openfolio.core.data.local.OpenFolioDatabase
+import com.openfolio.core.data.remote.ai.AiProviderType
 import com.openfolio.core.data.repository.DocumentRepositoryImpl
 import com.openfolio.core.data.repository.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -220,13 +221,26 @@ class AppBackupManagerImpl @Inject constructor(
                 }
 
                 // 3. Manifest & App Settings
+                val activeProvider = runCatching { settingsRepository.getAiProviderType() }
+                    .getOrNull() ?: AiProviderType.GEMINI
+                val grokModel = runCatching { settingsRepository.getGrokModelName() }
+                    .getOrNull().orEmpty()
                 val settingsJson = JSONObject().apply {
                     put("showValues", settingsRepository.getShowValues())
+                    put("aiProvider", activeProvider.name)
                     put("geminiModelName", settingsRepository.getGeminiModelName())
+                    if (grokModel.isNotBlank()) {
+                        put("grokModelName", grokModel)
+                    }
                     if (includeApiKey) {
                         val apiKey = settingsRepository.getGeminiApiKey()
                         if (apiKey.isNotBlank()) {
                             put("geminiApiKey", apiKey)
+                        }
+                        val grokApiKey = runCatching { settingsRepository.getGrokApiKey() }
+                            .getOrNull().orEmpty()
+                        if (grokApiKey.isNotBlank()) {
+                            put("grokApiKey", grokApiKey)
                         }
                     }
                 }
@@ -416,13 +430,27 @@ class AppBackupManagerImpl @Inject constructor(
                 if (settingsObj.has("showValues")) {
                     settingsRepository.setShowValues(settingsObj.optBoolean("showValues", true))
                 }
+                val restoredProvider = settingsObj.optString("aiProvider", "").trim()
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { raw -> runCatching { AiProviderType.valueOf(raw.uppercase()) }.getOrNull() }
+                if (restoredProvider != null) {
+                    runCatching { settingsRepository.setAiProviderType(restoredProvider) }
+                }
                 val model = settingsObj.optString("geminiModelName", "").trim()
                 if (model.isNotEmpty()) {
                     settingsRepository.setGeminiModelName(SettingsRepository.resolveMigratedModelName(model))
                 }
+                val grokModel = settingsObj.optString("grokModelName", "").trim()
+                if (grokModel.isNotEmpty()) {
+                    runCatching { settingsRepository.setGrokModelName(grokModel) }
+                }
                 val restoredApiKey = settingsObj.optString("geminiApiKey", "").trim()
                 if (restoredApiKey.isNotEmpty()) {
                     runCatching { settingsRepository.setGeminiApiKey(restoredApiKey) }
+                }
+                val restoredGrokApiKey = settingsObj.optString("grokApiKey", "").trim()
+                if (restoredGrokApiKey.isNotEmpty()) {
+                    runCatching { settingsRepository.setGrokApiKey(restoredGrokApiKey) }
                 }
                 restoredSettings = true
             }

@@ -1091,16 +1091,9 @@ class DocumentRepositoryLargeImportTest {
         )
         assertEquals(BigDecimal("10"), storedLots["INF179K01BE2"]?.single()?.remainingQuantity)
 
-        // Reliance aggregates zeroed and status updated to CLOSED
-        verify(assetDao).updateAggregates(
-            assetId = eq("INE002A01018"),
-            qty = eq(BigDecimal.ZERO),
-            invested = eq(BigDecimal.ZERO),
-            avgCost = eq(BigDecimal.ZERO),
-            realizedPnL = eq(BigDecimal.ZERO),
-            timestamp = any(),
-        )
-        verify(assetDao).update(storedAssets["INE002A01018"]!!.copy(status = AssetStatus.CLOSED))
+        // Reliance only belonged to the rolled-back import, so the orphaned asset and lots are deleted cleanly
+        verify(lotDao).deleteByAssetId("INE002A01018")
+        verify(assetDao).deleteById("INE002A01018")
         verify(draftDao).deleteByDocumentId(docToRollback)
         verify(documentDao).updateAiBatchProgress(
             id = docToRollback,

@@ -160,17 +160,39 @@ class InboxViewModel @Inject constructor(
         }
     }
 
-    fun rollbackImport(documentId: String) {
+    fun rollbackImport(documentId: String, removeFile: Boolean = false) {
         if (!_isActionBusy.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 val result = documentRepository.rollbackDocumentImport(documentId)
-                _actionMessage.value =
-                    "Undid import: removed ${result.deletedTransactionCount} transaction(s) and recalculated ${result.recalculatedAssetCount} asset(s)."
+                if (removeFile) {
+                    documentRepository.deleteDocument(documentId)
+                    _actionMessage.value =
+                        "Undid import and removed file: ${result.deletedTransactionCount} transaction(s) removed and ${result.recalculatedAssetCount} asset(s) updated."
+                } else {
+                    _actionMessage.value =
+                        "Undid import: removed ${result.deletedTransactionCount} transaction(s) and recalculated ${result.recalculatedAssetCount} asset(s)."
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 _actionMessage.value = t.message ?: "Unable to undo import."
+            } finally {
+                _isActionBusy.value = false
+            }
+        }
+    }
+
+    fun deleteDocument(documentId: String) {
+        if (!_isActionBusy.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                documentRepository.deleteDocument(documentId)
+                _actionMessage.value = "Removed document from Inbox."
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _actionMessage.value = t.message ?: "Unable to remove document."
             } finally {
                 _isActionBusy.value = false
             }

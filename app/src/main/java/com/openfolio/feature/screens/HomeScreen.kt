@@ -477,7 +477,10 @@ private fun NetWorthHeroCard(
         modifier = Modifier.fillMaxWidth(),
         shape = heroShape,
         color = Color.Transparent,
-        border = if (colors.isDark) BorderStroke(1.dp, colors.border) else null,
+        border = BorderStroke(
+            1.dp,
+            if (colors.isDark) colors.border else colors.heroStart.copy(alpha = 0.3f),
+        ),
     ) {
         Box(
             modifier = Modifier
@@ -488,12 +491,24 @@ private fun NetWorthHeroCard(
                     ),
                 ),
         ) {
-            // Subtle architectural growth bar motif in the right corner
+            // Subtle architectural growth bar motif + ambient glow in the right corner
             Canvas(
                 modifier = Modifier
                     .matchParentSize()
                     .padding(end = 18.dp, bottom = 14.dp),
             ) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            colors.onHero.copy(alpha = if (colors.isDark) 0.07f else 0.12f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.92f, size.height * 0.15f),
+                        radius = size.width * 0.55f,
+                    ),
+                    center = Offset(size.width * 0.92f, size.height * 0.15f),
+                    radius = size.width * 0.55f,
+                )
                 val barCount = 5
                 val barWidth = 10.dp.toPx()
                 val barGap = 6.dp.toPx()
@@ -501,7 +516,7 @@ private fun NetWorthHeroCard(
                 val startX = (size.width - totalBarsWidth).coerceAtLeast(0f)
                 val maxBarHeight = size.height * 0.48f
                 val heights = listOf(0.32f, 0.45f, 0.58f, 0.76f, 1.0f)
-                val motifColor = colors.onHero.copy(alpha = 0.10f)
+                val motifColor = colors.onHero.copy(alpha = 0.11f)
 
                 heights.forEachIndexed { idx, factor ->
                     val h = maxBarHeight * factor
@@ -673,35 +688,52 @@ private fun HomeTelemetryGrid(uiState: HomeUiState.Success) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
         maxItemsInEachRow = 2,
     ) {
-        items.forEach { metric ->
+        items.forEachIndexed { idx, metric ->
+            val accentColor = when {
+                metric.showDeltaGlyph && metric.isPositive -> colors.gainGlyph
+                metric.showDeltaGlyph && !metric.isPositive -> colors.lossGlyph
+                idx == 0 -> colors.brand
+                else -> colors.infoGlyph
+            }
             Surface(
                 modifier = Modifier
                     .weight(1f, fill = true),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = colors.surface,
                 border = BorderStroke(1.dp, colors.border),
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Text(
-                        text = metric.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(accentColor),
+                        )
+                        Text(
+                            text = metric.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (metric.showDeltaGlyph) {
                         DeltaIndicator(
                             text = metric.valueText,
                             isPositive = metric.isPositive,
-                            textStyle = MaterialTheme.typography.titleSmall,
+                            textStyle = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         )
                     } else {
                         Text(
                             text = metric.valueText,
-                            style = MaterialTheme.typography.titleSmall.withTabularFigures(),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).withTabularFigures(),
                             color = colors.content,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

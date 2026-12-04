@@ -61,10 +61,32 @@ class InboxViewModelTest {
         )
     }
 
+    @Test
+    fun rollbackImportWithRemoveFileDeletesDocumentAndUpdatesActionMessage() {
+        val repo = FakeDocumentRepository(listOf(pendingDocument))
+        val vm = InboxViewModel(repo)
+        vm.rollbackImport(pendingDocument.id, removeFile = true)
+        assertEquals(listOf(pendingDocument.id), repo.deletedDocumentIds)
+        assertEquals(
+            "Undid import and removed file: 4 transaction(s) removed and 2 asset(s) updated.",
+            vm.actionMessage.value,
+        )
+    }
+
+    @Test
+    fun deleteDocumentInvokesRepositoryAndSetsMessage() {
+        val repo = FakeDocumentRepository(listOf(pendingDocument))
+        val vm = InboxViewModel(repo)
+        vm.deleteDocument(pendingDocument.id)
+        assertEquals(listOf(pendingDocument.id), repo.deletedDocumentIds)
+        assertEquals("Removed document from Inbox.", vm.actionMessage.value)
+    }
+
     private class FakeDocumentRepository(
         private val items: List<DocumentEntity>,
         private val throwOnRollback: Throwable? = null,
     ) : DocumentRepository {
+        val deletedDocumentIds = mutableListOf<String>()
         override fun getAllDocuments(): Flow<List<DocumentEntity>> = flowOf(items)
 
         override suspend fun getDocumentById(id: String): DocumentEntity? =
@@ -127,6 +149,10 @@ class InboxViewModelTest {
         override suspend fun rollbackDocumentImport(documentId: String): RollbackImportResult {
             throwOnRollback?.let { throw it }
             return RollbackImportResult(deletedTransactionCount = 4, recalculatedAssetCount = 2)
+        }
+
+        override suspend fun deleteDocument(documentId: String) {
+            deletedDocumentIds.add(documentId)
         }
     }
 

@@ -3,6 +3,7 @@ package com.openfolio.feature.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,9 +56,10 @@ fun EmptyScreen(
         if (showLogo) {
             Box(
                 modifier = Modifier
-                    .size(92.dp)
+                    .size(96.dp)
                     .clip(CircleShape)
-                    .background(colors.brandSubtle),
+                    .background(colors.brandSubtle)
+                    .border(1.dp, colors.brand.copy(alpha = 0.2f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
@@ -66,7 +68,7 @@ fun EmptyScreen(
                     modifier = Modifier.size(56.dp),
                 )
             }
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(22.dp))
         }
         if (showTitle) {
             Text(

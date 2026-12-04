@@ -14,6 +14,7 @@ import com.openfolio.core.data.local.export.CsvReportType
 import com.openfolio.core.data.local.export.DatabaseExporter
 import com.openfolio.core.data.local.export.InvalidBackupFormatException
 import com.openfolio.core.data.local.export.LegalDossierGenerator
+import com.openfolio.core.data.remote.ai.AiProviderType
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.data.repository.ThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -41,14 +42,19 @@ import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 
 data class SettingsUiState(
+    val aiProvider: AiProviderType = AiProviderType.GEMINI,
     val apiKey: String = "",
     val modelName: String = SettingsRepository.DEFAULT_GEMINI_MODEL_NAME,
+    val grokApiKey: String = "",
+    val grokModelName: String = SettingsRepository.DEFAULT_GROK_MODEL_NAME,
     val baseCurrency: String = SettingsRepository.DEFAULT_BASE_CURRENCY,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val showValues: Boolean = true,
     val compactMode: Boolean = false,
     val isKeyVisible: Boolean = false,
+    val isGrokKeyVisible: Boolean = false,
     val isSaving: Boolean = false,
+    val isSavingGrok: Boolean = false,
     val isExporting: Boolean = false,
     val isExportingDossier: Boolean = false,
     val isExportingBackup: Boolean = false,
@@ -59,6 +65,7 @@ data class SettingsUiState(
     val totalRowCount: Long? = null,
     val lastExportedFileName: String? = null,
     val apiKeyStorageError: String? = null,
+    val grokApiKeyStorageError: String? = null,
 )
 
 sealed interface SettingsEvent {
@@ -116,6 +123,12 @@ class SettingsViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            val providerFlow: StateFlow<AiProviderType>? = settingsRepository.aiProviderFlow
+            providerFlow?.collect { provider ->
+                _uiState.update { it.copy(aiProvider = provider) }
+            }
+        }
+        viewModelScope.launch {
             settingsRepository.geminiApiKeyFlow.collect { key ->
                 _uiState.update { it.copy(apiKey = key) }
             }
@@ -130,6 +143,24 @@ class SettingsViewModel @Inject constructor(
             val errorFlow: StateFlow<String?>? = settingsRepository.apiKeyStorageError
             errorFlow?.collect { error ->
                 _uiState.update { it.copy(apiKeyStorageError = error) }
+            }
+        }
+        viewModelScope.launch {
+            val grokKeyFlow: StateFlow<String>? = settingsRepository.grokApiKeyFlow
+            grokKeyFlow?.collect { key ->
+                _uiState.update { it.copy(grokApiKey = key) }
+            }
+        }
+        viewModelScope.launch {
+            val grokModelFlow: StateFlow<String>? = settingsRepository.grokModelNameFlow
+            grokModelFlow?.collect { model ->
+                _uiState.update { it.copy(grokModelName = model) }
+            }
+        }
+        viewModelScope.launch {
+            val grokErrorFlow: StateFlow<String?>? = settingsRepository.grokApiKeyStorageError
+            grokErrorFlow?.collect { error ->
+                _uiState.update { it.copy(grokApiKeyStorageError = error) }
             }
         }
         viewModelScope.launch {
@@ -223,12 +254,60 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun onAiProviderSelected(provider: AiProviderType) {
+        viewModelScope.launch {
+            settingsRepository.setAiProviderType(provider)
+            _uiState.update { it.copy(aiProvider = provider) }
+            _events.emit(SettingsEvent.ShowSnackbar("Active AI provider set to ${provider.displayName}."))
+        }
+    }
+
     fun onApiKeyChange(newKey: String) {
         _uiState.update { it.copy(apiKey = newKey) }
     }
 
     fun onModelNameChange(newModelName: String) {
         _uiState.update { it.copy(modelName = newModelName) }
+    }
+
+    fun onGrokApiKeyChange(newKey: String) {
+        _uiState.update { it.copy(grokApiKey = newKey) }
+    }
+
+    fun onGrokModelNameChange(newModelName: String) {
+        _uiState.update { it.copy(grokModelName = newModelName) }
+    }
+
+    fun toggleGrokKeyVisibility() {
+        _uiState.update { it.copy(isGrokKeyVisible = !it.isGrokKeyVisible) }
+    }
+
+    fun saveGrokApiKey() {
+        val snapshot = _uiState.value
+        if (!tryStartStateTransition({ it.isSavingGrok }, { it.copy(isSavingGrok = true) })) return
+        viewModelScope.launch {
+            try {
+                settingsRepository.setGrokApiKey(snapshot.grokApiKey)
+                val resolvedModel = snapshot.grokModelName.trim()
+                    .ifBlank { SettingsRepository.DEFAULT_GROK_MODEL_NAME }
+                settingsRepository.setGrokModelName(resolvedModel)
+                _events.emit(SettingsEvent.ShowSnackbar("Grok API key saved securely."))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _events.emit(SettingsEvent.ShowSnackbar(t.message ?: "Failed to save Grok key."))
+            } finally {
+                _uiState.update { it.copy(isSavingGrok = false) }
+            }
+        }
+    }
+
+    fun clearCorruptedGrokApiKeyStorage() {
+        viewModelScope.launch {
+            settingsRepository.clearCorruptedGrokApiKey()
+            _uiState.update { it.copy(grokApiKey = "", grokApiKeyStorageError = null) }
+            _events.emit(SettingsEvent.ShowSnackbar("Grok secure key storage reset. Please re-enter your API key."))
+        }
     }
 
     fun onBaseCurrencySelected(currencyCode: String) {

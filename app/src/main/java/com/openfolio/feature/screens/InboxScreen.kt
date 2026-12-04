@@ -38,15 +38,19 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -139,6 +143,10 @@ fun InboxScreen(
         onProcessWithAiClick = onProcessWithAiClick,
         onRetryClick = viewModel::retryOrResume,
         onRollbackImport = { doc -> viewModel.rollbackImport(doc.id) },
+        onRollbackImportWithOption = { doc, removeFile ->
+            viewModel.rollbackImport(doc.id, removeFile = removeFile)
+        },
+        onDeleteDocument = { doc -> viewModel.deleteDocument(doc.id) },
         actionMessage = actionMessage,
         onDismissActionMessage = viewModel::clearActionMessage,
         onImport = { uri, assetClass -> viewModel.ingestFile(uri, assetClass) },
@@ -159,6 +167,8 @@ fun InboxScreen(
     onProcessWithAiClick: ((String) -> Unit)? = null,
     onRetryClick: ((DocumentEntity) -> Unit)? = null,
     onRollbackImport: ((DocumentEntity) -> Unit)? = null,
+    onRollbackImportWithOption: ((DocumentEntity, Boolean) -> Unit)? = null,
+    onDeleteDocument: ((DocumentEntity) -> Unit)? = null,
     actionMessage: String? = null,
     onDismissActionMessage: () -> Unit = {},
     onImport: ((Uri, AssetClass) -> Unit)? = null,
@@ -197,7 +207,12 @@ fun InboxScreen(
         localPendingAssetClass
     }
     var documentToRollbackId by rememberSaveable { mutableStateOf<String?>(null) }
+    var removeFileOnUndo by rememberSaveable { mutableStateOf(false) }
     val documentToRollback = documentToRollbackId?.let { targetId ->
+        documents.firstOrNull { it.id == targetId }
+    }
+    var documentToDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val documentToDelete = documentToDeleteId?.let { targetId ->
         documents.firstOrNull { it.id == targetId }
     }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -458,8 +473,22 @@ fun InboxScreen(
                                 onDocumentClick(document.id)
                             }
                         },
-                        onUndoImport = if (onRollbackImport != null && document.status == DocumentStatus.COMPLETED.name) {
-                            { documentToRollbackId = document.id }
+                        onUndoImport = if ((onRollbackImportWithOption != null || onRollbackImport != null) &&
+                            document.status == DocumentStatus.COMPLETED.name
+                        ) {
+                            {
+                                removeFileOnUndo = false
+                                documentToRollbackId = document.id
+                            }
+                        } else {
+                            null
+                        },
+                        onDeleteClick = if (onDeleteDocument != null &&
+                            document.status != DocumentStatus.COMPLETED.name &&
+                            document.status != DocumentStatus.PENDING_OCR.name &&
+                            document.status != DocumentStatus.PROCESSING.name
+                        ) {
+                            { documentToDeleteId = document.id }
                         } else {
                             null
                         },
@@ -537,6 +566,9 @@ fun InboxScreen(
     }
 
     documentToRollback?.let { targetDoc ->
+        val isManualDoc = targetDoc.id.startsWith("manual_") ||
+            targetDoc.fileHash.startsWith("manual_") ||
+            targetDoc.localPath.isBlank()
         AlertDialog(
             onDismissRequest = { documentToRollbackId = null },
             containerColor = colors.surface,
@@ -549,16 +581,49 @@ fun InboxScreen(
                 )
             },
             text = {
-                Text(
-                    text = "Remove all transactions imported from ${targetDoc.fileName} and recalculate portfolio FIFO cost basis?",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.muted,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Remove all transactions imported from ${targetDoc.fileName}, delete any newly created empty assets, and recalculate FIFO cost basis for remaining holdings?",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.muted,
+                    )
+                    if (!isManualDoc && onRollbackImportWithOption != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.surfaceSubtle)
+                                .clickable { removeFileOnUndo = !removeFileOnUndo }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = removeFileOnUndo,
+                                onCheckedChange = { removeFileOnUndo = it },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = colors.brand,
+                                    uncheckedColor = colors.muted,
+                                    checkmarkColor = colors.onAccent,
+                                ),
+                            )
+                            Text(
+                                text = "Also remove file from Inbox",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.content,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onRollbackImport?.invoke(targetDoc)
+                        if (onRollbackImportWithOption != null) {
+                            onRollbackImportWithOption(targetDoc, !isManualDoc && removeFileOnUndo)
+                        } else {
+                            onRollbackImport?.invoke(targetDoc)
+                        }
                         documentToRollbackId = null
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -572,6 +637,48 @@ fun InboxScreen(
             },
             dismissButton = {
                 TextButton(onClick = { documentToRollbackId = null }) {
+                    Text("Cancel", color = colors.muted)
+                }
+            },
+        )
+    }
+
+    documentToDelete?.let { targetDoc ->
+        AlertDialog(
+            onDismissRequest = { documentToDeleteId = null },
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Text(
+                    text = "Remove Document?",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.content,
+                )
+            },
+            text = {
+                Text(
+                    text = "Delete ${targetDoc.fileName} and its local extracted data from Inbox? You can re-import it anytime.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.muted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteDocument?.invoke(targetDoc)
+                        documentToDeleteId = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.lossGlyph,
+                        contentColor = colors.onAccent,
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { documentToDeleteId = null }) {
                     Text("Cancel", color = colors.muted)
                 }
             },
@@ -693,6 +800,7 @@ fun DocumentCard(
     onProcessWithAi: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     onUndoImport: (() -> Unit)? = null,
+    onDeleteClick: (() -> Unit)? = null,
     compactMode: Boolean = false,
 ) {
     val colors = LocalOpenFolioColors.current
@@ -764,12 +872,26 @@ fun DocumentCard(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             DocumentStatusBadge(status = document.status, isLocked = isLocked)
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = colors.muted,
-                                modifier = Modifier.size(18.dp),
-                            )
+                            if (onDeleteClick != null) {
+                                IconButton(
+                                    onClick = onDeleteClick,
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = "Remove document",
+                                        tint = colors.muted,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = colors.muted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
 

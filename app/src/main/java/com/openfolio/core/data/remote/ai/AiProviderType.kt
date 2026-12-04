@@ -1,0 +1,15 @@
+package com.openfolio.core.data.remote.ai
+
+enum class AiProviderType(
+    val displayName: String,
+    val shortLabel: String,
+) {
+    GEMINI(
+        displayName = "Google Gemini",
+        shortLabel = "Gemini",
+    ),
+    GROK(
+        displayName = "xAI Grok",
+        shortLabel = "Grok",
+    ),
+}

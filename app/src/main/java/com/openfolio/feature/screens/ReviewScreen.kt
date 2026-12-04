@@ -131,6 +131,7 @@ fun ReviewScreen(
     onConfirmSaveAllAnyway: () -> Unit = {},
     onDismissDuplicatePrompt: () -> Unit = {},
     onUpdateAllAssetClass: (AssetClass) -> Unit = {},
+    aiProviderLabel: String = "AI",
 ) {
     val colors = LocalOpenFolioColors.current
     val document = (uiState as? ReviewUiState.Loaded)?.document
@@ -175,14 +176,14 @@ fun ReviewScreen(
             onDismissRequest = onDismissMissingApiKey,
             title = {
                 Text(
-                    text = "Gemini API Key Required",
+                    text = if (aiProviderLabel == "AI") "AI API Key Required" else "$aiProviderLabel API Key Required",
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.content,
                 )
             },
             text = {
                 Text(
-                    text = "Please configure your API key in Settings.",
+                    text = "Please configure your ${if (aiProviderLabel == "AI") "AI" else aiProviderLabel} API key in Settings.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.muted,
                 )
@@ -503,20 +504,24 @@ fun ReviewScreen(
                             }
                         }
 
-                        Button(
-                            onClick = {
-                                editingDraftId = null
-                                showManualForm = true
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Add Missing Record")
+                        if (document?.status != DocumentStatus.COMPLETED.name) {
+                            Button(
+                                onClick = {
+                                    editingDraftId = null
+                                    showManualForm = true
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Add Missing Record")
+                            }
                         }
                         Text(
                             text = when {
                                 uiState is ReviewUiState.Loading -> "Loading document…"
                                 uiState is ReviewUiState.Error -> uiState.message
                                 uiState == ReviewUiState.NotFound -> "No document found."
+                                document?.status == DocumentStatus.COMPLETED.name ->
+                                    "All transactions from this document have been saved to your portfolio. Use Undo in Inbox to revert."
                                 isLocked -> "Enter password above to decrypt and parse transactions."
                                 document?.status == DocumentStatus.PENDING_OCR.name ||
                                     document?.status == DocumentStatus.PROCESSING.name ->
@@ -614,12 +619,13 @@ fun ReviewScreen(
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
+                                    val providerSuffix = if (aiProviderLabel == "AI") "AI" else "$aiProviderLabel AI"
                                     val aiButtonLabel = when {
                                         document.status == DocumentStatus.FAILED.name && document.processedPages > 0 ->
-                                            "Resume Gemini AI (Page ${document.processedPages + 1})"
+                                            "Resume $providerSuffix (Page ${document.processedPages + 1})"
                                         document.status == DocumentStatus.FAILED.name ->
-                                            "Retry Gemini AI Extraction"
-                                        else -> "Extract Records with Gemini AI"
+                                            "Retry $providerSuffix Extraction"
+                                        else -> "Extract Records with $providerSuffix"
                                     }
                                     Text(aiButtonLabel)
                                 }
@@ -1565,7 +1571,7 @@ private fun NonBlockingAiProgressCard(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "Gemini AI extracting (non-blocking)",
+                            text = "AI extraction running (non-blocking)",
                             style = MaterialTheme.typography.titleSmall,
                             color = colors.content,
                         )
