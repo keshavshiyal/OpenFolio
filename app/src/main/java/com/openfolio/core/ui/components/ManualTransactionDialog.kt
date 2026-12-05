@@ -75,6 +75,7 @@ import com.openfolio.core.utils.AssetNameNormalizer
 import com.openfolio.core.utils.DateParser
 import com.openfolio.feature.assets.toDisplayTitle
 import com.openfolio.finance.model.AssetParameters
+import com.openfolio.finance.model.CompoundingFrequency
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
@@ -134,6 +135,7 @@ fun ManualEntryBottomSheet(
     var annualRateText by rememberSaveable { mutableStateOf("") }
     var tenureOrMonthsText by rememberSaveable { mutableStateOf("") }
     var maturityOrStartDateText by rememberSaveable { mutableStateOf("") }
+    var fdCompounding by rememberSaveable { mutableStateOf(CompoundingFrequency.QUARTERLY) }
 
     val today = remember { LocalDate.now() }
     var tradeDateText by rememberSaveable { mutableStateOf(today.format(DateTimeFormatter.ISO_LOCAL_DATE)) }
@@ -917,6 +919,31 @@ fun ManualEntryBottomSheet(
                             )
                         }
                     }
+                    if (effectiveClass in setOf(AssetClass.FD, AssetClass.RD, AssetClass.BOND)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                CompoundingFrequency.QUARTERLY,
+                                CompoundingFrequency.MONTHLY,
+                                CompoundingFrequency.HALF_YEARLY,
+                                CompoundingFrequency.ANNUAL,
+                                CompoundingFrequency.SIMPLE,
+                            ).forEach { freq ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = fdCompounding == freq,
+                                    onClick = { fdCompounding = freq },
+                                    label = {
+                                        Text(
+                                            text = freq.name.lowercase().replaceFirstChar(Char::titlecase).replace("_", "-"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Ticker / ISIN & Broker
@@ -999,6 +1026,7 @@ fun ManualEntryBottomSheet(
                                 AssetClass.FD, AssetClass.RD, AssetClass.BOND -> AssetParameters.FixedIncome(
                                     principal = cleanAmount,
                                     annualRatePct = cleanRate ?: BigDecimal.ZERO,
+                                    compounding = fdCompounding,
                                     startDate = resolvedDate,
                                     maturityDate = parsedMatDate,
                                 )

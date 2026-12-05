@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.openfolio.core.data.remote.ai.AiProviderType
 import com.openfolio.core.di.ApplicationScope
+import com.openfolio.core.domain.market.GoldPriceBasis
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
@@ -89,6 +90,24 @@ class SettingsRepository internal constructor(
     private val _compactMode = MutableStateFlow(false)
     val compactModeFlow: StateFlow<Boolean> = _compactMode.asStateFlow()
 
+    private val _autoPriceSyncEnabled = MutableStateFlow(true)
+    val autoPriceSyncEnabledFlow: StateFlow<Boolean> = _autoPriceSyncEnabled.asStateFlow()
+
+    private val _priceSyncIntervalHours = MutableStateFlow(DEFAULT_PRICE_SYNC_INTERVAL_HOURS)
+    val priceSyncIntervalHoursFlow: StateFlow<Int> = _priceSyncIntervalHours.asStateFlow()
+
+    private val _priceSyncWifiOnly = MutableStateFlow(false)
+    val priceSyncWifiOnlyFlow: StateFlow<Boolean> = _priceSyncWifiOnly.asStateFlow()
+
+    private val _goldPriceBasis = MutableStateFlow(GoldPriceBasis.INTERNATIONAL_SPOT)
+    val goldPriceBasisFlow: StateFlow<GoldPriceBasis> = _goldPriceBasis.asStateFlow()
+
+    private val _lastMarketSyncAtMillis = MutableStateFlow<Long?>(null)
+    val lastMarketSyncAtMillisFlow: StateFlow<Long?> = _lastMarketSyncAtMillis.asStateFlow()
+
+    private val _lastMarketSyncSummary = MutableStateFlow<String?>(null)
+    val lastMarketSyncSummaryFlow: StateFlow<String?> = _lastMarketSyncSummary.asStateFlow()
+
     private val _apiKeyStorageError = MutableStateFlow<String?>(null)
     val apiKeyStorageError: StateFlow<String?> = _apiKeyStorageError.asStateFlow()
 
@@ -134,6 +153,12 @@ class SettingsRepository internal constructor(
             _baseCurrency.value = readBaseCurrencyLocked()
             _themeMode.value = readThemeModeLocked()
             _compactMode.value = readCompactModeLocked()
+            _autoPriceSyncEnabled.value = readAutoPriceSyncEnabledLocked()
+            _priceSyncIntervalHours.value = readPriceSyncIntervalHoursLocked()
+            _priceSyncWifiOnly.value = readPriceSyncWifiOnlyLocked()
+            _goldPriceBasis.value = readGoldPriceBasisLocked()
+            _lastMarketSyncAtMillis.value = readLastMarketSyncAtLocked()
+            _lastMarketSyncSummary.value = readLastMarketSyncSummaryLocked()
             initializedFromStorage = true
         }
     }
@@ -353,6 +378,99 @@ class SettingsRepository internal constructor(
         }
     }
 
+    fun getAutoPriceSyncEnabled(): Boolean {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readAutoPriceSyncEnabledLocked()
+            _autoPriceSyncEnabled.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setAutoPriceSyncEnabled(enabled: Boolean) = withContext(ioDispatcher) {
+        ensureInitialized()
+        synchronized(lock) {
+            uiPrefs.edit().putBoolean(KEY_AUTO_PRICE_SYNC_ENABLED, enabled).commit()
+            _autoPriceSyncEnabled.value = enabled
+        }
+    }
+
+    fun getPriceSyncIntervalHours(): Int {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readPriceSyncIntervalHoursLocked()
+            _priceSyncIntervalHours.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setPriceSyncIntervalHours(hours: Int) = withContext(ioDispatcher) {
+        ensureInitialized()
+        val resolved = hours.takeIf { it in SUPPORTED_PRICE_SYNC_INTERVALS } ?: DEFAULT_PRICE_SYNC_INTERVAL_HOURS
+        synchronized(lock) {
+            uiPrefs.edit().putInt(KEY_PRICE_SYNC_INTERVAL_HOURS, resolved).commit()
+            _priceSyncIntervalHours.value = resolved
+        }
+    }
+
+    fun getPriceSyncWifiOnly(): Boolean {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readPriceSyncWifiOnlyLocked()
+            _priceSyncWifiOnly.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setPriceSyncWifiOnly(wifiOnly: Boolean) = withContext(ioDispatcher) {
+        ensureInitialized()
+        synchronized(lock) {
+            uiPrefs.edit().putBoolean(KEY_PRICE_SYNC_WIFI_ONLY, wifiOnly).commit()
+            _priceSyncWifiOnly.value = wifiOnly
+        }
+    }
+
+    fun getGoldPriceBasis(): GoldPriceBasis {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readGoldPriceBasisLocked()
+            _goldPriceBasis.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setGoldPriceBasis(basis: GoldPriceBasis) = withContext(ioDispatcher) {
+        ensureInitialized()
+        synchronized(lock) {
+            uiPrefs.edit().putString(KEY_GOLD_PRICE_BASIS, basis.name).commit()
+            _goldPriceBasis.value = basis
+        }
+    }
+
+    fun getLastMarketSyncAtMillis(): Long? {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readLastMarketSyncAtLocked()
+            _lastMarketSyncAtMillis.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun recordMarketSyncResult(timestampMillis: Long, summaryMessage: String?) = withContext(ioDispatcher) {
+        ensureInitialized()
+        synchronized(lock) {
+            val editor = uiPrefs.edit().putLong(KEY_LAST_MARKET_SYNC_AT, timestampMillis)
+            if (summaryMessage != null) {
+                editor.putString(KEY_LAST_MARKET_SYNC_SUMMARY, summaryMessage)
+            } else {
+                editor.remove(KEY_LAST_MARKET_SYNC_SUMMARY)
+            }
+            editor.commit()
+            _lastMarketSyncAtMillis.value = timestampMillis
+            _lastMarketSyncSummary.value = summaryMessage
+        }
+    }
+
     private fun writeEncryptedKeyLocked(
         apiKey: String,
         ivPrefKey: String,
@@ -485,6 +603,32 @@ class SettingsRepository internal constructor(
 
     private fun readCompactModeLocked(): Boolean = uiPrefs.getBoolean(KEY_COMPACT_MODE, false)
 
+    private fun readAutoPriceSyncEnabledLocked(): Boolean =
+        uiPrefs.getBoolean(KEY_AUTO_PRICE_SYNC_ENABLED, true)
+
+    private fun readPriceSyncIntervalHoursLocked(): Int =
+        uiPrefs.getInt(KEY_PRICE_SYNC_INTERVAL_HOURS, DEFAULT_PRICE_SYNC_INTERVAL_HOURS)
+            .takeIf { it in SUPPORTED_PRICE_SYNC_INTERVALS }
+            ?: DEFAULT_PRICE_SYNC_INTERVAL_HOURS
+
+    private fun readPriceSyncWifiOnlyLocked(): Boolean =
+        uiPrefs.getBoolean(KEY_PRICE_SYNC_WIFI_ONLY, false)
+
+    private fun readGoldPriceBasisLocked(): GoldPriceBasis =
+        uiPrefs.getString(KEY_GOLD_PRICE_BASIS, GoldPriceBasis.INTERNATIONAL_SPOT.name)
+            ?.let { raw -> runCatching { GoldPriceBasis.valueOf(raw.trim().uppercase()) }.getOrNull() }
+            ?: GoldPriceBasis.INTERNATIONAL_SPOT
+
+    private fun readLastMarketSyncAtLocked(): Long? =
+        if (uiPrefs.contains(KEY_LAST_MARKET_SYNC_AT)) {
+            uiPrefs.getLong(KEY_LAST_MARKET_SYNC_AT, 0L).takeIf { it > 0L }
+        } else {
+            null
+        }
+
+    private fun readLastMarketSyncSummaryLocked(): String? =
+        uiPrefs.getString(KEY_LAST_MARKET_SYNC_SUMMARY, null)?.takeIf(String::isNotBlank)
+
     private fun migrateLegacyFallbackIfPresent() {
         val fallback = legacyFallbackPrefs ?: return
         val hasEncryptedAlready = securePrefs.contains(KEY_GEMINI_API_KEY_IV) &&
@@ -550,6 +694,14 @@ class SettingsRepository internal constructor(
         const val KEY_BASE_CURRENCY = "base_currency"
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_COMPACT_MODE = "compact_mode"
+        const val KEY_AUTO_PRICE_SYNC_ENABLED = "auto_price_sync_enabled"
+        const val KEY_PRICE_SYNC_INTERVAL_HOURS = "price_sync_interval_hours"
+        const val KEY_PRICE_SYNC_WIFI_ONLY = "price_sync_wifi_only"
+        const val KEY_GOLD_PRICE_BASIS = "gold_price_basis"
+        const val KEY_LAST_MARKET_SYNC_AT = "last_market_sync_at_ms"
+        const val KEY_LAST_MARKET_SYNC_SUMMARY = "last_market_sync_summary"
+        const val DEFAULT_PRICE_SYNC_INTERVAL_HOURS = 6
+        val SUPPORTED_PRICE_SYNC_INTERVALS = listOf(4, 6, 12, 24)
         const val DEFAULT_BASE_CURRENCY = "INR"
         val SUPPORTED_BASE_CURRENCIES = listOf("INR", "USD", "EUR", "GBP", "AED", "SGD")
         val SUPPORTED_GEMINI_MODELS = listOf(

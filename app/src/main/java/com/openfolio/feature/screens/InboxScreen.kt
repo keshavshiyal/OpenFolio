@@ -99,6 +99,7 @@ import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.assets.toDisplayTitle
 import com.openfolio.feature.home.IngestionState
 import com.openfolio.feature.inbox.InboxViewModel
+import com.openfolio.feature.inbox.ValuationReminderItem
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
@@ -129,6 +130,7 @@ fun InboxScreen(
     viewModel: InboxViewModel,
     onDocumentClick: (String) -> Unit,
     onProcessWithAiClick: ((String) -> Unit)? = null,
+    onAssetClick: ((String) -> Unit)? = null,
     compactMode: Boolean = false,
 ) {
     val documents by viewModel.documents.collectAsStateWithLifecycle()
@@ -136,11 +138,14 @@ fun InboxScreen(
     val ingestionState by viewModel.ingestionState.collectAsStateWithLifecycle()
     val pendingAssetClass by viewModel.pendingAssetClass.collectAsStateWithLifecycle()
     val existingAssets by viewModel.existingAssets.collectAsStateWithLifecycle()
+    val valuationReminders by viewModel.valuationReminders.collectAsStateWithLifecycle()
 
     InboxScreen(
         documents = documents,
         onDocumentClick = onDocumentClick,
         onProcessWithAiClick = onProcessWithAiClick,
+        onAssetClick = onAssetClick,
+        valuationReminders = valuationReminders,
         onRetryClick = viewModel::retryOrResume,
         onRollbackImport = { doc -> viewModel.rollbackImport(doc.id) },
         onRollbackImportWithOption = { doc, removeFile ->
@@ -179,6 +184,8 @@ fun InboxScreen(
     onIngestionHandled: () -> Unit = {},
     pendingAssetClass: AssetClass = AssetClass.STOCK,
     onPendingAssetClassChange: ((AssetClass) -> Unit)? = null,
+    onAssetClick: ((String) -> Unit)? = null,
+    valuationReminders: List<ValuationReminderItem> = emptyList(),
     compactMode: Boolean = false,
 ) {
     val colors = LocalOpenFolioColors.current
@@ -368,6 +375,15 @@ fun InboxScreen(
                     onQueryChange = { searchQuery = it },
                     placeholder = "Search documents by file name or asset class...",
                 )
+            }
+
+            if (valuationReminders.isNotEmpty()) {
+                item(key = "inbox_valuation_reminders") {
+                    ValuationRemindersBanner(
+                        reminders = valuationReminders,
+                        onAssetClick = onAssetClick,
+                    )
+                }
             }
 
             if (documents.isNotEmpty()) {
@@ -1175,6 +1191,73 @@ private fun DocumentCardActionRow(
                     ) {
                         Text("Undo", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ValuationRemindersBanner(
+    reminders: List<ValuationReminderItem>,
+    onAssetClick: ((String) -> Unit)?,
+) {
+    val colors = LocalOpenFolioColors.current
+    SectionSurfaceCard(
+        containerColor = colors.infoSubtle,
+        borderColor = colors.infoGlyph.copy(alpha = 0.25f),
+        contentPadding = PaddingValues(14.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Schedule,
+                    contentDescription = null,
+                    tint = colors.infoGlyph,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "Periodic Appraisal Check-Ins (${reminders.size})",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.content,
+                )
+            }
+            reminders.take(4).forEach { reminder ->
+                val months = (reminder.daysSinceLastValuation / 30L).coerceAtLeast(1L)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surface.copy(alpha = 0.7f))
+                        .clickable(enabled = onAssetClick != null) {
+                            onAssetClick?.invoke(reminder.assetId)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = reminder.displayName,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.content,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${reminder.assetClass.toDisplayTitle()} • Last updated ${months}mo ago",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted,
+                        )
+                    }
+                    Text(
+                        text = "Update",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.brand,
+                    )
                 }
             }
         }

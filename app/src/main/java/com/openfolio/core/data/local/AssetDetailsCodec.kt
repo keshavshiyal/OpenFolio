@@ -62,6 +62,7 @@ object AssetDetailsCodec {
                 areaValue = obj.optBigDecimal("areaValue"),
                 areaUnit = obj.optString("areaUnit", "SQ_FT").ifBlank { "SQ_FT" },
                 linkedLoanId = obj.optString("linkedLoanId", "").takeIf(String::isNotBlank),
+                snoozeReminderUntil = obj.optLocalDate("snoozeReminderUntil"),
             )
             AssetClass.VEHICLE -> AssetParameters.Vehicle(
                 purchasePrice = obj.optBigDecimal("purchasePrice"),
@@ -70,6 +71,7 @@ object AssetDetailsCodec {
                 annualDepreciationRatePct = obj.optBigDecimal("annualDepreciationRatePct") ?: BigDecimal("15"),
                 salvageFloorPct = obj.optBigDecimal("salvageFloorPct") ?: BigDecimal("10"),
                 linkedLoanId = obj.optString("linkedLoanId", "").takeIf(String::isNotBlank),
+                snoozeReminderUntil = obj.optLocalDate("snoozeReminderUntil"),
             )
             AssetClass.GOLD, AssetClass.COMMODITY -> AssetParameters.PreciousMetal(
                 purityFraction = obj.optBigDecimal("purityFraction") ?: BigDecimal("0.999"),
@@ -141,6 +143,7 @@ object AssetDetailsCodec {
                 parameters.areaValue?.let { obj.put("areaValue", it.toPlainString()) }
                 obj.put("areaUnit", parameters.areaUnit)
                 parameters.linkedLoanId?.let { obj.put("linkedLoanId", it) }
+                parameters.snoozeReminderUntil?.let { obj.put("snoozeReminderUntil", it.toString()) }
             }
             is AssetParameters.Vehicle -> {
                 parameters.purchasePrice?.let { obj.put("purchasePrice", it.toPlainString()) }
@@ -149,6 +152,7 @@ object AssetDetailsCodec {
                 obj.put("annualDepreciationRatePct", parameters.annualDepreciationRatePct.toPlainString())
                 obj.put("salvageFloorPct", parameters.salvageFloorPct.toPlainString())
                 parameters.linkedLoanId?.let { obj.put("linkedLoanId", it) }
+                parameters.snoozeReminderUntil?.let { obj.put("snoozeReminderUntil", it.toString()) }
             }
             is AssetParameters.PreciousMetal -> {
                 obj.put("purityFraction", parameters.purityFraction.toPlainString())

@@ -5,8 +5,10 @@ import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.openfolio.core.data.local.DatabasePassphraseProvider
 import com.openfolio.core.data.local.LocalFileCrypto
+import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.di.ApplicationScope
 import com.openfolio.core.domain.repository.DocumentRepository
+import com.openfolio.core.worker.MarketPriceSyncScheduler
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import dagger.hilt.android.HiltAndroidApp
 import java.io.File
@@ -28,6 +30,12 @@ class OpenFolioApplication : Application(), Configuration.Provider {
     lateinit var databasePassphraseProvider: DatabasePassphraseProvider
 
     @Inject
+    lateinit var settingsRepository: SettingsRepository
+
+    @Inject
+    lateinit var marketPriceSyncScheduler: MarketPriceSyncScheduler
+
+    @Inject
     @ApplicationScope
     lateinit var applicationScope: CoroutineScope
 
@@ -44,6 +52,16 @@ class OpenFolioApplication : Application(), Configuration.Provider {
             if (databasePassphraseProvider.isDatabaseReady()) {
                 runCatching {
                     documentRepository.recoverInterruptedImports()
+                }
+            }
+            runCatching {
+                if (settingsRepository.getAutoPriceSyncEnabled()) {
+                    marketPriceSyncScheduler.schedulePeriodicSync(
+                        intervalHours = settingsRepository.getPriceSyncIntervalHours(),
+                        wifiOnly = settingsRepository.getPriceSyncWifiOnly(),
+                    )
+                } else {
+                    marketPriceSyncScheduler.cancelPeriodicSync()
                 }
             }
         }

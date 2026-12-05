@@ -452,4 +452,35 @@ class SettingsViewModelTest {
         assertTrue(events.any { it is SettingsEvent.ShowSnackbar && it.message.contains("Grok API key saved") })
         job.cancel()
     }
+
+    @Test
+    fun marketSyncControlsUpdateSettingsAndScheduleWorker() = runTest {
+        val syncUseCase = mock<com.openfolio.core.domain.market.MarketPriceSyncUseCase>()
+        val scheduler = mock<com.openfolio.core.worker.MarketPriceSyncScheduler>()
+        whenever(syncUseCase.syncState).thenReturn(MutableStateFlow(com.openfolio.core.domain.market.MarketSyncState()))
+        whenever(syncUseCase.syncPortfolioPrices(forceRefresh = true, targetAssetIds = null))
+            .thenReturn(com.openfolio.core.domain.market.MarketSyncSummary(updatedCount = 3, statusMessage = "Updated 3 holdings"))
+
+        val viewModel = SettingsViewModel(
+            settingsRepository = repository,
+            databaseExporter = databaseExporter,
+            context = context,
+            ioDispatcher = testDispatcher,
+            marketPriceSyncUseCase = syncUseCase,
+            marketPriceSyncScheduler = scheduler,
+        )
+        advanceUntilIdle()
+
+        viewModel.onPriceSyncIntervalSelected(12)
+        viewModel.onPriceSyncWifiOnlyChanged(true)
+        viewModel.onAutoPriceSyncChanged(false)
+        viewModel.syncAllMarketPricesNow()
+        advanceUntilIdle()
+
+        verify(repository).setPriceSyncIntervalHours(12)
+        verify(repository).setPriceSyncWifiOnly(true)
+        verify(repository).setAutoPriceSyncEnabled(false)
+        verify(scheduler).cancelPeriodicSync()
+        verify(syncUseCase).syncPortfolioPrices(forceRefresh = true, targetAssetIds = null)
+    }
 }

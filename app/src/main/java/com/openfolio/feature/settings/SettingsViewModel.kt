@@ -17,6 +17,9 @@ import com.openfolio.core.data.local.export.LegalDossierGenerator
 import com.openfolio.core.data.remote.ai.AiProviderType
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.data.repository.ThemeMode
+import com.openfolio.core.domain.market.GoldPriceBasis
+import com.openfolio.core.domain.market.MarketPriceSyncUseCase
+import com.openfolio.core.worker.MarketPriceSyncScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -66,6 +69,13 @@ data class SettingsUiState(
     val lastExportedFileName: String? = null,
     val apiKeyStorageError: String? = null,
     val grokApiKeyStorageError: String? = null,
+    val autoPriceSyncEnabled: Boolean = true,
+    val priceSyncIntervalHours: Int = SettingsRepository.DEFAULT_PRICE_SYNC_INTERVAL_HOURS,
+    val priceSyncWifiOnly: Boolean = false,
+    val goldPriceBasis: GoldPriceBasis = GoldPriceBasis.INTERNATIONAL_SPOT,
+    val lastMarketSyncAtMillis: Long? = null,
+    val lastMarketSyncSummary: String? = null,
+    val isSyncingMarketPrices: Boolean = false,
 )
 
 sealed interface SettingsEvent {
@@ -87,6 +97,8 @@ class SettingsViewModel @Inject constructor(
     private val appBackupManager: AppBackupManager? = null,
     private val csvReportExporter: CsvReportExporter? = null,
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    private val marketPriceSyncUseCase: MarketPriceSyncUseCase? = null,
+    private val marketPriceSyncScheduler: MarketPriceSyncScheduler? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -185,6 +197,47 @@ class SettingsViewModel @Inject constructor(
             val compactFlow: StateFlow<Boolean>? = settingsRepository.compactModeFlow
             compactFlow?.collect { compact ->
                 _uiState.update { it.copy(compactMode = compact) }
+            }
+        }
+        viewModelScope.launch {
+            val autoSyncFlow: StateFlow<Boolean>? = settingsRepository.autoPriceSyncEnabledFlow
+            autoSyncFlow?.collect { enabled ->
+                _uiState.update { it.copy(autoPriceSyncEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            val intervalFlow: StateFlow<Int>? = settingsRepository.priceSyncIntervalHoursFlow
+            intervalFlow?.collect { hours ->
+                _uiState.update { it.copy(priceSyncIntervalHours = hours) }
+            }
+        }
+        viewModelScope.launch {
+            val wifiFlow: StateFlow<Boolean>? = settingsRepository.priceSyncWifiOnlyFlow
+            wifiFlow?.collect { wifiOnly ->
+                _uiState.update { it.copy(priceSyncWifiOnly = wifiOnly) }
+            }
+        }
+        viewModelScope.launch {
+            val goldBasisFlow: StateFlow<GoldPriceBasis>? = settingsRepository.goldPriceBasisFlow
+            goldBasisFlow?.collect { basis ->
+                _uiState.update { it.copy(goldPriceBasis = basis) }
+            }
+        }
+        viewModelScope.launch {
+            val lastSyncAtFlow: StateFlow<Long?>? = settingsRepository.lastMarketSyncAtMillisFlow
+            lastSyncAtFlow?.collect { ts ->
+                _uiState.update { it.copy(lastMarketSyncAtMillis = ts) }
+            }
+        }
+        viewModelScope.launch {
+            val lastSummaryFlow: StateFlow<String?>? = settingsRepository.lastMarketSyncSummaryFlow
+            lastSummaryFlow?.collect { msg ->
+                _uiState.update { it.copy(lastMarketSyncSummary = msg) }
+            }
+        }
+        viewModelScope.launch {
+            marketPriceSyncUseCase?.syncState?.collect { syncState ->
+                _uiState.update { it.copy(isSyncingMarketPrices = syncState.isSyncing) }
             }
         }
         loadDatabaseSummary()
@@ -336,6 +389,68 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             settingsRepository.setCompactMode(enabled)
             _uiState.update { it.copy(compactMode = enabled) }
+        }
+    }
+
+    fun onAutoPriceSyncChanged(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAutoPriceSyncEnabled(enabled)
+            _uiState.update { it.copy(autoPriceSyncEnabled = enabled) }
+            if (enabled) {
+                marketPriceSyncScheduler?.schedulePeriodicSync(
+                    intervalHours = _uiState.value.priceSyncIntervalHours,
+                    wifiOnly = _uiState.value.priceSyncWifiOnly,
+                )
+            } else {
+                marketPriceSyncScheduler?.cancelPeriodicSync()
+            }
+        }
+    }
+
+    fun onPriceSyncIntervalSelected(hours: Int) {
+        viewModelScope.launch {
+            settingsRepository.setPriceSyncIntervalHours(hours)
+            _uiState.update { it.copy(priceSyncIntervalHours = hours) }
+            if (_uiState.value.autoPriceSyncEnabled) {
+                marketPriceSyncScheduler?.schedulePeriodicSync(
+                    intervalHours = hours,
+                    wifiOnly = _uiState.value.priceSyncWifiOnly,
+                )
+            }
+        }
+    }
+
+    fun onPriceSyncWifiOnlyChanged(wifiOnly: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setPriceSyncWifiOnly(wifiOnly)
+            _uiState.update { it.copy(priceSyncWifiOnly = wifiOnly) }
+            if (_uiState.value.autoPriceSyncEnabled) {
+                marketPriceSyncScheduler?.schedulePeriodicSync(
+                    intervalHours = _uiState.value.priceSyncIntervalHours,
+                    wifiOnly = wifiOnly,
+                )
+            }
+        }
+    }
+
+    fun onGoldPriceBasisSelected(basis: GoldPriceBasis) {
+        viewModelScope.launch {
+            settingsRepository.setGoldPriceBasis(basis)
+            _uiState.update { it.copy(goldPriceBasis = basis) }
+            _events.emit(SettingsEvent.ShowSnackbar("Gold benchmark set to ${basis.label}."))
+        }
+    }
+
+    fun syncAllMarketPricesNow() {
+        val syncUseCase = marketPriceSyncUseCase ?: return
+        if (_uiState.value.isSyncingMarketPrices) return
+        viewModelScope.launch {
+            val summary = syncUseCase.syncPortfolioPrices(forceRefresh = true)
+            _events.emit(
+                SettingsEvent.ShowSnackbar(
+                    summary.statusMessage ?: "Market quote refresh complete.",
+                ),
+            )
         }
     }
 

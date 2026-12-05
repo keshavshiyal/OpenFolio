@@ -159,6 +159,7 @@ sealed interface AssetParameters {
         val areaValue: BigDecimal? = null,
         val areaUnit: String = "SQ_FT",
         val linkedLoanId: String? = null,
+        val snoozeReminderUntil: LocalDate? = null,
     ) : AssetParameters
 
     data class Vehicle(
@@ -168,6 +169,7 @@ sealed interface AssetParameters {
         val annualDepreciationRatePct: BigDecimal = BigDecimal("15"),
         val salvageFloorPct: BigDecimal = BigDecimal("10"),
         val linkedLoanId: String? = null,
+        val snoozeReminderUntil: LocalDate? = null,
     ) : AssetParameters
 
     data class PreciousMetal(
@@ -328,6 +330,9 @@ data class AssetValuationSummary(
     val priceSource: String? = null,
     val priceUpdatedAt: Long? = null,
     val isPriceStale: Boolean = false,
+    val priceAgeHours: Long? = null,
+    val needsManualValuationReminder: Boolean = false,
+    val daysSinceLastValuation: Long? = null,
     val status: EngineAssetStatus,
     val lots: List<CalculatedLot> = emptyList(),
     val transactionGains: Map<String, TransactionGainDetail> = emptyMap(),

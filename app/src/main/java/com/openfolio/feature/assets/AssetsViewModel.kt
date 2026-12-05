@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.openfolio.core.data.local.AssetIdentifiersCodec
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
@@ -16,6 +17,9 @@ import com.openfolio.core.domain.calculator.buildFxRateMap
 import com.openfolio.core.domain.calculator.toEngineAsset
 import com.openfolio.core.domain.calculator.toEngineTransaction
 import com.openfolio.core.domain.calculator.toEngineValuationPoint
+import com.openfolio.core.domain.market.MarketPriceSyncUseCase
+import com.openfolio.core.domain.market.MarketSyncState
+import com.openfolio.core.domain.market.MarketSyncSummary
 import com.openfolio.core.domain.repository.AssetRepository
 import com.openfolio.core.domain.usecase.DocumentIngestionUseCase
 import com.openfolio.core.domain.usecase.ManualTransactionUseCase
@@ -76,6 +80,10 @@ data class AssetUiModel(
     val totalIncome: BigDecimal = BigDecimal.ZERO,
     val accruedInterest: BigDecimal = BigDecimal.ZERO,
     val isPriceStale: Boolean = false,
+    val priceAgeHours: Long? = null,
+    val needsManualValuationReminder: Boolean = false,
+    val daysSinceLastValuation: Long? = null,
+    val hasMarketKey: Boolean = false,
 )
 
 data class AssetGroup(
@@ -105,6 +113,7 @@ data class AssetsUiState(
     val totalPortfolioCurrentValue: BigDecimal = BigDecimal.ZERO,
     val totalPortfolioUnrealizedPnL: BigDecimal? = null,
     val totalPortfolioLiabilities: BigDecimal = BigDecimal.ZERO,
+    val marketSyncState: MarketSyncState = MarketSyncState(),
 )
 
 fun AssetClass.toDisplayTitle(): String = when (this) {
@@ -140,6 +149,7 @@ class AssetsViewModel @Inject constructor(
     private val manualTransactionUseCase: ManualTransactionUseCase? = null,
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
     @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val marketPriceSyncUseCase: MarketPriceSyncUseCase? = null,
 ) : ViewModel() {
 
     private val _searchQuery = savedStateHandle.getStateFlow(KEY_SEARCH_QUERY, "")
@@ -206,11 +216,14 @@ class AssetsViewModel @Inject constructor(
         FilterBundle(query, selectedClass, sortOption, showValues)
     }
 
+    private val marketSyncStateFlow = marketPriceSyncUseCase?.syncState ?: kotlinx.coroutines.flow.flowOf(MarketSyncState())
+
     val uiState: StateFlow<AssetsUiState> = combine(
         engineBundleFlow,
         filterBundleFlow,
-    ) { engine, filter ->
-        mapToUiState(engine, filter)
+        marketSyncStateFlow,
+    ) { engine, filter, syncState ->
+        mapToUiState(engine, filter, syncState)
     }.flowOn(defaultDispatcher)
         .stateIn(
             scope = viewModelScope,
@@ -323,9 +336,21 @@ class AssetsViewModel @Inject constructor(
         }
     }
 
+    fun refreshMarketPrices(
+        forceRefresh: Boolean = true,
+        onComplete: ((MarketSyncSummary) -> Unit)? = null,
+    ) {
+        val syncUseCase = marketPriceSyncUseCase ?: return
+        viewModelScope.launch {
+            val summary = syncUseCase.syncPortfolioPrices(forceRefresh = forceRefresh)
+            onComplete?.invoke(summary)
+        }
+    }
+
     private fun mapToUiState(
         engine: EngineBundle,
         filter: FilterBundle,
+        syncState: MarketSyncState = MarketSyncState(),
     ): AssetsUiState {
         val allAssets = engine.assets
         val query = filter.query
@@ -374,6 +399,12 @@ class AssetsViewModel @Inject constructor(
                 asset.totalQuantity.multiply(price).setScale(2, RoundingMode.HALF_UP)
             }
 
+            val decodedIds = AssetIdentifiersCodec.decode(
+                identifiersJson = asset.identifiersJson,
+                fallbackDisplayName = asset.displayName,
+                fallbackAssetId = asset.id,
+            )
+
             AssetUiModel(
                 id = asset.id,
                 displayName = asset.displayName,
@@ -397,6 +428,12 @@ class AssetsViewModel @Inject constructor(
                 totalIncome = summary?.totalIncome ?: BigDecimal.ZERO,
                 accruedInterest = summary?.accruedInterest ?: BigDecimal.ZERO,
                 isPriceStale = summary?.isPriceStale ?: false,
+                priceAgeHours = summary?.priceAgeHours,
+                needsManualValuationReminder = summary?.needsManualValuationReminder ?: false,
+                daysSinceLastValuation = summary?.daysSinceLastValuation,
+                hasMarketKey = decodedIds.hasAnyMarketKey ||
+                    asset.assetClass == AssetClass.GOLD ||
+                    asset.assetClass == AssetClass.SGB,
             )
         }
 
@@ -472,6 +509,7 @@ class AssetsViewModel @Inject constructor(
             totalPortfolioCurrentValue = portfolio.totalAssets,
             totalPortfolioUnrealizedPnL = portfolio.totalUnrealizedPnL,
             totalPortfolioLiabilities = portfolio.totalLiabilities,
+            marketSyncState = syncState,
         )
     }
 

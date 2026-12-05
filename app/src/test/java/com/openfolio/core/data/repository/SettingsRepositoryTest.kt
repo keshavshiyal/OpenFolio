@@ -182,4 +182,40 @@ class SettingsRepositoryTest {
         repoWrongKey.clearCorruptedGrokApiKey()
         assertNull(repoWrongKey.grokApiKeyStorageError.value)
     }
+
+    @Test
+    fun marketSyncSettingsAndTelemetryPersistCleanly() = runBlocking {
+        val securePrefs = InMemorySharedPreferences()
+        val uiPrefs = InMemorySharedPreferences()
+        val repo = SettingsRepository(
+            securePrefs = securePrefs,
+            uiPrefs = uiPrefs,
+            legacyFallbackPrefs = null,
+            keyProvider = { testKey() },
+        )
+
+        assertTrue(repo.getAutoPriceSyncEnabled())
+        assertEquals(6, repo.getPriceSyncIntervalHours())
+        assertFalse(repo.getPriceSyncWifiOnly())
+        assertEquals(com.openfolio.core.domain.market.GoldPriceBasis.INTERNATIONAL_SPOT, repo.getGoldPriceBasis())
+
+        repo.setAutoPriceSyncEnabled(false)
+        repo.setPriceSyncIntervalHours(12)
+        repo.setPriceSyncWifiOnly(true)
+        repo.setGoldPriceBasis(com.openfolio.core.domain.market.GoldPriceBasis.INDIA_LANDED_PARITY)
+        repo.recordMarketSyncResult(123456789L, "Updated 4 holdings")
+
+        val reloaded = SettingsRepository(
+            securePrefs = securePrefs,
+            uiPrefs = uiPrefs,
+            legacyFallbackPrefs = null,
+            keyProvider = { testKey() },
+        )
+        assertFalse(reloaded.getAutoPriceSyncEnabled())
+        assertEquals(12, reloaded.getPriceSyncIntervalHours())
+        assertTrue(reloaded.getPriceSyncWifiOnly())
+        assertEquals(com.openfolio.core.domain.market.GoldPriceBasis.INDIA_LANDED_PARITY, reloaded.getGoldPriceBasis())
+        assertEquals(123456789L, reloaded.getLastMarketSyncAtMillis())
+        assertEquals("Updated 4 holdings", reloaded.lastMarketSyncSummaryFlow.value)
+    }
 }

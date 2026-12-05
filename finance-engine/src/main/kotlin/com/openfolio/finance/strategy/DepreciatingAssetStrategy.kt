@@ -115,6 +115,23 @@ class DepreciatingAssetStrategy : AssetCalculationStrategy {
             currentValue.subtract(finalInvested).setScale(2, RoundingMode.HALF_UP)
         } else null
         val netReturn = (unrealizedPnL ?: BigDecimal.ZERO).add(realizedPnL).subtract(totalCharges).setScale(2, RoundingMode.HALF_UP)
+        val reminderInterval = if (params?.depreciationMethod == DepreciationMethod.MANUAL_ONLY) {
+            StrategySupport.REAL_ESTATE_REMINDER_DAYS
+        } else {
+            StrategySupport.VEHICLE_AUTO_REMINDER_DAYS
+        }
+        val lastValDate = latestVal?.valuationDate ?: latestTxnVal?.tradeDate
+        val (needsReminder, daysSinceVal) = if (isSold) {
+            false to null
+        } else {
+            StrategySupport.evaluateManualValuationReminder(
+                lastValuationDate = lastValDate,
+                earliestTxnDate = purchaseDate,
+                asOfDate = asOfDate,
+                intervalDays = reminderInterval,
+                snoozeUntil = params?.snoozeReminderUntil,
+            )
+        }
 
         return AssetValuationSummary(
             assetId = asset.id,
@@ -154,6 +171,8 @@ class DepreciatingAssetStrategy : AssetCalculationStrategy {
             projectedMaturityValue = null,
             priceSource = priceSource,
             priceUpdatedAt = priceUpdatedAt,
+            needsManualValuationReminder = needsReminder,
+            daysSinceLastValuation = daysSinceVal,
             status = when {
                 isSold -> EngineAssetStatus.SOLD
                 finalInvested > BigDecimal.ZERO -> EngineAssetStatus.ACTIVE

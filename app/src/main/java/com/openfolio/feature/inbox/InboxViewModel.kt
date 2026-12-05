@@ -9,6 +9,9 @@ import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.DocumentEntity
 import com.openfolio.core.data.local.entity.DocumentStatus
 import com.openfolio.core.data.repository.DocumentRepositoryImpl
+import com.openfolio.core.domain.calculator.toEngineAsset
+import com.openfolio.core.domain.calculator.toEngineTransaction
+import com.openfolio.core.domain.calculator.toEngineValuationPoint
 import com.openfolio.core.domain.repository.AssetRepository
 import com.openfolio.core.domain.repository.DocumentRepository
 import com.openfolio.core.domain.usecase.DocumentIngestionUseCase
@@ -16,6 +19,7 @@ import com.openfolio.core.domain.usecase.ManualTransactionUseCase
 import com.openfolio.core.ui.components.ManualTransactionInput
 import com.openfolio.core.utils.runSuspendCatching
 import com.openfolio.feature.home.IngestionState
+import com.openfolio.finance.engine.PortfolioValuationEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -23,10 +27,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+data class ValuationReminderItem(
+    val assetId: String,
+    val displayName: String,
+    val assetClass: AssetClass,
+    val daysSinceLastValuation: Long,
+)
 
 @HiltViewModel
 class InboxViewModel @Inject constructor(
@@ -62,6 +74,41 @@ class InboxViewModel @Inject constructor(
                 started = SharingStarted.WhileSubscribed(5_000),
                 initialValue = emptyList(),
             )
+
+    val valuationReminders: StateFlow<List<ValuationReminderItem>> =
+        if (assetRepository != null) {
+            combine(
+                assetRepository.getAllAssets(),
+                assetRepository.getAllTransactions(),
+                assetRepository.getAllValuations(),
+            ) { assets, txns, valuations ->
+                val txnsByAsset = txns.map { it.toEngineTransaction() }.groupBy { it.assetId }
+                val valsByAsset = valuations.map { it.toEngineValuationPoint() }.groupBy { it.assetId }
+                assets.filter {
+                    it.assetClass in setOf(AssetClass.HOUSE, AssetClass.LAND, AssetClass.VEHICLE)
+                }.mapNotNull { asset ->
+                    val summary = PortfolioValuationEngine.evaluateAsset(
+                        asset = asset.toEngineAsset(),
+                        transactions = txnsByAsset[asset.id].orEmpty(),
+                        valuations = valsByAsset[asset.id].orEmpty(),
+                    )
+                    if (summary.needsManualValuationReminder) {
+                        ValuationReminderItem(
+                            assetId = asset.id,
+                            displayName = asset.displayName,
+                            assetClass = asset.assetClass,
+                            daysSinceLastValuation = summary.daysSinceLastValuation ?: 180L,
+                        )
+                    } else null
+                }
+            }.stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue = emptyList(),
+            )
+        } else {
+            MutableStateFlow<List<ValuationReminderItem>>(emptyList()).asStateFlow()
+        }
 
     init {
         viewModelScope.launch {

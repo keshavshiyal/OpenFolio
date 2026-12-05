@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Balance
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -119,11 +120,14 @@ fun HomeScreen(
     onViewAllActivity: () -> Unit = {},
     onAssetClick: (String) -> Unit = {},
     compactMode: Boolean = false,
+    isSyncingPrices: Boolean = false,
+    onRefreshPrices: (((String?) -> Unit) -> Unit)? = null,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val ingestionState by viewModel.ingestionState.collectAsStateWithLifecycle()
     val existingAssets by viewModel.existingAssets.collectAsStateWithLifecycle()
     val pendingAssetClass by viewModel.pendingAssetClass.collectAsStateWithLifecycle()
+    val marketSyncState by viewModel.marketSyncState.collectAsStateWithLifecycle()
 
     HomeScreen(
         uiState = uiState,
@@ -144,6 +148,12 @@ fun HomeScreen(
         onViewAllActivity = onViewAllActivity,
         onAssetClick = onAssetClick,
         compactMode = compactMode,
+        isSyncingPrices = marketSyncState.isSyncing,
+        onRefreshPrices = { onDone ->
+            viewModel.refreshMarketPrices(forceRefresh = true) { summary ->
+                onDone(summary.statusMessage)
+            }
+        },
     )
 }
 
@@ -167,6 +177,8 @@ fun HomeScreen(
     onViewAllActivity: () -> Unit = {},
     onAssetClick: (String) -> Unit = {},
     compactMode: Boolean = false,
+    isSyncingPrices: Boolean = false,
+    onRefreshPrices: (((String?) -> Unit) -> Unit)? = null,
 ) {
     val colors = LocalOpenFolioColors.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -205,6 +217,22 @@ fun HomeScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             OpenFolioBrandHeader {
+                if (onRefreshPrices != null && uiState is HomeUiState.Success) {
+                    CircleHeaderIconButton(
+                        icon = Icons.Filled.Refresh,
+                        contentDescription = "Refresh market prices",
+                        onClick = {
+                            if (!isSyncingPrices) {
+                                onRefreshPrices { msg ->
+                                    msg?.let { text ->
+                                        coroutineScope.launch { snackbarHostState.showSnackbar(text) }
+                                    }
+                                }
+                            }
+                        },
+                        isActive = isSyncingPrices,
+                    )
+                }
                 CircleHeaderIconButton(
                     icon = if (uiState.showValues) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
                     contentDescription = if (uiState.showValues) "Hide values" else "Show values",

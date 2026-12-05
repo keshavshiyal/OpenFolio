@@ -144,6 +144,19 @@ class AppraisalAndMetalStrategy(
             .setScale(2, RoundingMode.HALF_UP)
 
         val (xirr, cagr) = StrategySupport.computeXirrAndCagr(relevantTxns, finalInvested, currentValue, asOfDate)
+        val earliestDate = buys.minOfOrNull { it.tradeDate } ?: relevantTxns.minOfOrNull { it.tradeDate }
+        val lastAppraisalDate = latestVal?.valuationDate ?: latestTxnVal?.tradeDate
+        val (needsReminder, daysSinceVal) = if (isSold) {
+            false to null
+        } else {
+            StrategySupport.evaluateManualValuationReminder(
+                lastValuationDate = lastAppraisalDate,
+                earliestTxnDate = earliestDate,
+                asOfDate = asOfDate,
+                intervalDays = StrategySupport.REAL_ESTATE_REMINDER_DAYS,
+                snoozeUntil = params?.snoozeReminderUntil,
+            )
+        }
 
         return AssetValuationSummary(
             assetId = asset.id,
@@ -183,6 +196,8 @@ class AppraisalAndMetalStrategy(
             projectedMaturityValue = null,
             priceSource = priceSource,
             priceUpdatedAt = priceUpdatedAt,
+            needsManualValuationReminder = needsReminder,
+            daysSinceLastValuation = daysSinceVal,
             status = when {
                 isSold -> EngineAssetStatus.SOLD
                 finalInvested > BigDecimal.ZERO || currentValue > BigDecimal.ZERO -> EngineAssetStatus.ACTIVE

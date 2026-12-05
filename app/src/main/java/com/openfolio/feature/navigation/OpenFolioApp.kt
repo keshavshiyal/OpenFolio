@@ -271,6 +271,9 @@ fun OpenFolioApp() {
                                 onProcessWithAiClick = { documentId ->
                                     navController.navigate(OpenFolioRoutes.review(documentId))
                                 },
+                                onAssetClick = { assetId ->
+                                    navController.navigate(OpenFolioRoutes.assetDetail(assetId))
+                                },
                                 compactMode = compactMode,
                             )
                         }

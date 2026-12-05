@@ -28,7 +28,14 @@ interface AssetCalculationStrategy {
 }
 
 internal object StrategySupport {
-    private const val STALE_PRICE_DAYS = 7L
+    private const val STALE_MARKET_HOURS = 24L
+    const val REAL_ESTATE_REMINDER_DAYS = 180L
+    const val VEHICLE_AUTO_REMINDER_DAYS = 365L
+
+    data class QuoteStaleness(
+        val isStale: Boolean,
+        val ageHours: Long?,
+    )
 
     fun resolveLatestValuation(
         valuations: List<EngineValuationPoint>,
@@ -38,17 +45,65 @@ internal object StrategySupport {
             .filter { !it.valuationDate.isAfter(asOfDate) }
             .maxWithOrNull(compareBy<EngineValuationPoint> { it.valuationDate }.thenBy { it.createdAt })
 
-    fun isTimestampStale(updatedAtMillis: Long?, asOfDate: LocalDate): Boolean {
-        if (updatedAtMillis == null || updatedAtMillis <= 0L) return false
-        val priceDate = java.time.Instant.ofEpochMilli(updatedAtMillis)
-            .atZone(java.time.ZoneOffset.UTC)
-            .toLocalDate()
-        return ChronoUnit.DAYS.between(priceDate, asOfDate) > STALE_PRICE_DAYS
+    fun evaluateMarketQuoteStaleness(
+        assetClass: EngineAssetClass,
+        updatedAtMillis: Long?,
+        priceDate: LocalDate?,
+        asOfDate: LocalDate,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): QuoteStaleness {
+        if (!assetClass.isMarketPriced && assetClass != EngineAssetClass.BOND) {
+            return QuoteStaleness(isStale = false, ageHours = null)
+        }
+
+        val effectivePriceDate = priceDate ?: updatedAtMillis?.takeIf { it > 0L }?.let {
+            java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+        }
+
+        // Non-24/7 markets (stocks, MF, SGB, gold) remain fresh across Sat/Sun from Friday close
+        val isWeekendAfterFridayQuote = assetClass != EngineAssetClass.CRYPTO &&
+            effectivePriceDate != null &&
+            effectivePriceDate.dayOfWeek == java.time.DayOfWeek.FRIDAY &&
+            (asOfDate.dayOfWeek == java.time.DayOfWeek.SATURDAY || asOfDate.dayOfWeek == java.time.DayOfWeek.SUNDAY) &&
+            ChronoUnit.DAYS.between(effectivePriceDate, asOfDate) <= 2L
+
+        if (updatedAtMillis != null && updatedAtMillis > 0L) {
+            val referenceMillis = if (asOfDate == LocalDate.now()) {
+                nowMillis
+            } else {
+                asOfDate.atTime(23, 59, 59).toInstant(java.time.ZoneOffset.UTC).toEpochMilli()
+            }
+            val ageHours = ((referenceMillis - updatedAtMillis).coerceAtLeast(0L)) / 3_600_000L
+            val stale = if (isWeekendAfterFridayQuote) {
+                false
+            } else {
+                ageHours > STALE_MARKET_HOURS
+            }
+            return QuoteStaleness(isStale = stale, ageHours = ageHours)
+        }
+
+        if (effectivePriceDate != null) {
+            val dayDiff = ChronoUnit.DAYS.between(effectivePriceDate, asOfDate).coerceAtLeast(0L)
+            val stale = !isWeekendAfterFridayQuote && dayDiff > 1L
+            return QuoteStaleness(isStale = stale, ageHours = dayDiff * 24L)
+        }
+
+        return QuoteStaleness(isStale = true, ageHours = null)
     }
 
-    fun isDateStale(priceDate: LocalDate?, asOfDate: LocalDate): Boolean {
-        if (priceDate == null) return false
-        return ChronoUnit.DAYS.between(priceDate, asOfDate) > STALE_PRICE_DAYS
+    fun evaluateManualValuationReminder(
+        lastValuationDate: LocalDate?,
+        earliestTxnDate: LocalDate?,
+        asOfDate: LocalDate,
+        intervalDays: Long,
+        snoozeUntil: LocalDate?,
+    ): Pair<Boolean, Long?> {
+        val reference = lastValuationDate ?: earliestTxnDate ?: return false to null
+        val daysSince = ChronoUnit.DAYS.between(reference, asOfDate).coerceAtLeast(0L)
+        if (snoozeUntil != null && !asOfDate.isAfter(snoozeUntil)) {
+            return false to daysSince
+        }
+        return (daysSince >= intervalDays) to daysSince
     }
 
     fun computeWeightedHistoricalFxRate(

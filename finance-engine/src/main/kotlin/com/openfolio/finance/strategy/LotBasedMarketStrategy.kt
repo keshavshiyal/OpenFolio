@@ -516,14 +516,12 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
 
         val sgbAccruedInterest = computeSgbAccruedInterest(sgbParams, finalQuantity, asOfDate)
 
-        val isStale = if (marketQuote != null) {
-            StrategySupport.isTimestampStale(marketQuote.asOfTimestampMillis, asOfDate) ||
-                StrategySupport.isDateStale(marketQuote.priceDate, asOfDate)
-        } else if (latestValuation != null) {
-            StrategySupport.isDateStale(latestValuation.valuationDate, asOfDate)
-        } else {
-            StrategySupport.isTimestampStale(asset.currentPriceUpdatedAt, asOfDate)
-        }
+        val staleness = StrategySupport.evaluateMarketQuoteStaleness(
+            assetClass = asset.assetClass,
+            updatedAtMillis = resolvedPriceAndSource.updatedAt,
+            priceDate = marketQuote?.priceDate ?: latestValuation?.valuationDate,
+            asOfDate = asOfDate,
+        )
 
         return AssetValuationSummary(
             assetId = asset.id,
@@ -564,7 +562,8 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
             fxDecomposition = fxDecomp,
             priceSource = resolvedPriceAndSource.source,
             priceUpdatedAt = resolvedPriceAndSource.updatedAt,
-            isPriceStale = hasPrice && isStale,
+            isPriceStale = hasPrice && staleness.isStale,
+            priceAgeHours = if (hasPrice) staleness.ageHours else null,
             status = status,
             lots = lots.map { it.toCalculatedLot() },
             transactionGains = gainsMap,
@@ -618,6 +617,12 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
         val investedBase = invested.multiply(effectiveFx).setScale(2, RoundingMode.HALF_UP)
         val unrealizedBase = unrealized?.multiply(effectiveFx)?.setScale(2, RoundingMode.HALF_UP)
         val netReturn = (unrealized ?: BigDecimal.ZERO).add(asset.realizedPnL).setScale(2, RoundingMode.HALF_UP)
+        val staleness = StrategySupport.evaluateMarketQuoteStaleness(
+            assetClass = asset.assetClass,
+            updatedAtMillis = resolved.updatedAt,
+            priceDate = marketQuote?.priceDate ?: latestValuation?.valuationDate,
+            asOfDate = asOfDate,
+        )
 
         return AssetValuationSummary(
             assetId = asset.id,
@@ -657,6 +662,8 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
             projectedMaturityValue = null,
             priceSource = resolved.source,
             priceUpdatedAt = resolved.updatedAt,
+            isPriceStale = hasPrice && staleness.isStale,
+            priceAgeHours = if (hasPrice) staleness.ageHours else null,
             status = status,
         )
     }

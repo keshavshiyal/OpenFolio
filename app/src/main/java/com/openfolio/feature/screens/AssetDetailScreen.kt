@@ -3,6 +3,7 @@ package com.openfolio.feature.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,6 +34,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -44,6 +47,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -75,11 +80,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.openfolio.core.data.local.AssetIdentifiersCodec
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
 import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionType
+import com.openfolio.core.data.remote.market.AmfiSchemeQuote
+import com.openfolio.core.domain.market.MarketPriceSyncUseCase
 import com.openfolio.core.ui.components.MoneyText
 import com.openfolio.core.ui.components.MoneyTextStyle
 import com.openfolio.core.ui.components.currencySymbolFor
@@ -115,6 +123,7 @@ fun AssetDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val amfiSearchResults by viewModel.amfiSearchResults.collectAsStateWithLifecycle()
     val colors = LocalOpenFolioColors.current
     val snackbarHostState = remember { SnackbarHostState() }
     var showMenu by rememberSaveable { mutableStateOf(false) }
@@ -136,6 +145,13 @@ fun AssetDetailScreen(
         uiState.errorMessage?.let { error ->
             snackbarHostState.showSnackbar(error)
             viewModel.clearErrorMessage()
+        }
+    }
+
+    LaunchedEffect(uiState.statusMessage) {
+        uiState.statusMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatusMessage()
         }
     }
 
@@ -312,6 +328,8 @@ fun AssetDetailScreen(
                 onDeleteAsset = { showDeleteAssetConfirm = true },
                 onSellClick = { showSellDialog = true },
                 onUpdateValuationClick = { showValuationDialog = true },
+                onRefreshQuoteClick = viewModel::refreshSingleAssetQuote,
+                onSnoozeReminderClick = { viewModel.snoozeValuationReminder(90L) },
                 onEditParametersClick = { showParametersDialog = true },
                 onBack = onBack,
                 modifier = Modifier
@@ -376,10 +394,25 @@ fun AssetDetailScreen(
         if (showEditAssetDialog && uiState.asset != null) {
             EditAssetDetailsDialog(
                 asset = uiState.asset!!,
-                onDismiss = { showEditAssetDialog = false },
-                onSave = { newName, newTicker, newIsin, newClass ->
+                amfiSearchResults = amfiSearchResults,
+                onSearchAmfiSchemes = viewModel::searchAmfiSchemes,
+                onDismiss = {
+                    viewModel.clearAmfiSearchResults()
                     showEditAssetDialog = false
-                    viewModel.updateAssetDetails(newName, newTicker, newIsin, newClass)
+                },
+                onSaveExtended = { newName, newTicker, newIsin, newClass, yahooSym, amfiCode, cgId ->
+                    viewModel.clearAmfiSearchResults()
+                    showEditAssetDialog = false
+                    viewModel.updateAssetDetailsExtended(
+                        displayName = newName,
+                        ticker = newTicker,
+                        isin = newIsin,
+                        assetClass = newClass,
+                        yahooSymbol = yahooSym,
+                        amfiSchemeCode = amfiCode,
+                        coingeckoId = cgId,
+                        preserveUnspecifiedMarketIds = false,
+                    )
                 },
             )
         }
@@ -465,6 +498,8 @@ private fun AssetDetailContent(
     onDeleteAsset: () -> Unit,
     onSellClick: () -> Unit,
     onUpdateValuationClick: () -> Unit,
+    onRefreshQuoteClick: () -> Unit,
+    onSnoozeReminderClick: () -> Unit,
     onEditParametersClick: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -488,8 +523,11 @@ private fun AssetDetailContent(
                     currentValue = uiState.currentValue,
                     unrealizedPnL = uiState.unrealizedPnL,
                     showValues = uiState.showValues,
+                    isRefreshingQuote = uiState.isRefreshingQuote,
                     onSellClick = onSellClick,
                     onUpdateValuationClick = onUpdateValuationClick,
+                    onRefreshQuoteClick = onRefreshQuoteClick,
+                    onSnoozeReminderClick = onSnoozeReminderClick,
                     onEditParametersClick = onEditParametersClick,
                 )
             }
@@ -642,8 +680,11 @@ private fun AssetSummaryCard(
     currentValue: BigDecimal?,
     unrealizedPnL: BigDecimal?,
     showValues: Boolean,
+    isRefreshingQuote: Boolean = false,
     onSellClick: () -> Unit,
     onUpdateValuationClick: () -> Unit,
+    onRefreshQuoteClick: () -> Unit = {},
+    onSnoozeReminderClick: () -> Unit = {},
     onEditParametersClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -876,6 +917,7 @@ private fun AssetSummaryCard(
                     }
 
                     // 1D Change & Update Price / Valuation Action Row
+                    val canRefreshMarketQuote = asset.assetClass in MarketPriceSyncUseCase.MARKET_SYNC_CLASSES
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -883,7 +925,7 @@ private fun AssetSummaryCard(
                     ) {
                         val dayChangeAmt = summary?.dayChangeAmount
                         val dayChangePct = summary?.dayChangePercent
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             if (showValues && dayChangeAmt != null && dayChangePct != null) {
                                 val dayUp = dayChangeAmt >= BigDecimal.ZERO
                                 Row(
@@ -907,29 +949,110 @@ private fun AssetSummaryCard(
                                     )
                                 }
                             } else if (summary?.isPriceStale == true) {
+                                val ageSuffix = summary.priceAgeHours?.let { h ->
+                                    if (h < 48L) " (${h}h ago)" else " (${h / 24L}d ago)"
+                                }.orEmpty()
                                 Text(
-                                    text = "Quote older than 24h",
+                                    text = "Quote older than 24h$ageSuffix",
                                     style = typography.labelSmall,
-                                    color = colors.muted,
+                                    color = colors.warningGlyph,
                                 )
                             } else {
                                 Text(
-                                    text = summary?.priceSource?.let { "Source: $it" } ?: "Tap Update Price to mark to market",
+                                    text = summary?.priceSource?.let { "Source: $it" } ?: "Tap Refresh or Update Price to mark to market",
                                     style = typography.labelSmall,
                                     color = colors.muted,
                                 )
                             }
+                            if (summary?.isPriceStale == true && dayChangeAmt != null) {
+                                Text(
+                                    text = "Cached quote >24h old • Source: ${summary.priceSource ?: "MARKET"}",
+                                    style = typography.labelSmall,
+                                    color = colors.warningGlyph,
+                                )
+                            }
                         }
 
-                        TextButton(
-                            onClick = onUpdateValuationClick,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text(
-                                text = "Update Valuation",
-                                style = typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.brand,
-                            )
+                            if (canRefreshMarketQuote) {
+                                IconButton(
+                                    onClick = onRefreshQuoteClick,
+                                    enabled = !isRefreshingQuote,
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    if (isRefreshingQuote) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            color = colors.brand,
+                                            strokeWidth = 2.dp,
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.Refresh,
+                                            contentDescription = "Refresh live quote",
+                                            tint = colors.brand,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            TextButton(
+                                onClick = onUpdateValuationClick,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "Update Valuation",
+                                    style = typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.brand,
+                                )
+                            }
+                        }
+                    }
+
+                    if (summary?.needsManualValuationReminder == true) {
+                        val daysAgo = summary.daysSinceLastValuation ?: 180L
+                        val monthsAgo = (daysAgo / 30L).coerceAtLeast(1L)
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.infoSubtle,
+                            border = BorderStroke(1.dp, colors.infoGlyph.copy(alpha = 0.25f)),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Schedule,
+                                    contentDescription = null,
+                                    tint = colors.infoGlyph,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Last appraised ${monthsAgo}mo ago. Update current value?",
+                                    style = typography.labelSmall,
+                                    color = colors.content,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = onSnoozeReminderClick,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                ) {
+                                    Text("90d", style = typography.labelSmall, color = colors.muted)
+                                }
+                                TextButton(
+                                    onClick = onUpdateValuationClick,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                ) {
+                                    Text("Update", style = typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = colors.brand)
+                                }
+                            }
                         }
                     }
                 }
@@ -1848,29 +1971,32 @@ private fun RenameAssetDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun EditAssetDetailsDialog(
     asset: AssetEntity,
     onDismiss: () -> Unit,
-    onSave: (displayName: String, ticker: String?, isin: String?, assetClass: AssetClass) -> Unit,
+    onSave: ((displayName: String, ticker: String?, isin: String?, assetClass: AssetClass) -> Unit)? = null,
+    amfiSearchResults: List<AmfiSchemeQuote> = emptyList(),
+    onSearchAmfiSchemes: ((String) -> Unit)? = null,
+    onSaveExtended: ((displayName: String, ticker: String?, isin: String?, assetClass: AssetClass, yahooSymbol: String?, amfiSchemeCode: String?, coingeckoId: String?) -> Unit)? = null,
 ) {
     val colors = LocalOpenFolioColors.current
     var nameText by rememberSaveable(asset.id) { mutableStateOf(asset.displayName) }
 
-    val initialTicker = remember(asset.identifiersJson) {
-        runCatching {
-            org.json.JSONObject(asset.identifiersJson).optString("ticker").takeIf(String::isNotBlank)
-        }.getOrNull()
+    val decodedIds = remember(asset.identifiersJson, asset.displayName, asset.id) {
+        AssetIdentifiersCodec.decode(
+            identifiersJson = asset.identifiersJson,
+            fallbackDisplayName = asset.displayName,
+            fallbackAssetId = asset.id,
+        )
     }
-    var tickerText by rememberSaveable(asset.id) { mutableStateOf(initialTicker ?: "") }
-
-    val initialIsin = remember(asset.identifiersJson, asset.displayName) {
-        runCatching {
-            org.json.JSONObject(asset.identifiersJson).optString("isin").takeIf(String::isNotBlank)
-        }.getOrNull() ?: AssetNameNormalizer.extractIsin(asset.displayName)
-    }
-    var isinText by rememberSaveable(asset.id) { mutableStateOf(initialIsin ?: "") }
+    var tickerText by rememberSaveable(asset.id) { mutableStateOf(decodedIds.ticker ?: "") }
+    var isinText by rememberSaveable(asset.id) { mutableStateOf(decodedIds.isin ?: "") }
+    var yahooSymbolText by rememberSaveable(asset.id) { mutableStateOf(decodedIds.yahooSymbol ?: "") }
+    var amfiSchemeCodeText by rememberSaveable(asset.id) { mutableStateOf(decodedIds.amfiSchemeCode ?: "") }
+    var amfiSearchQuery by rememberSaveable(asset.id) { mutableStateOf("") }
+    var coingeckoIdText by rememberSaveable(asset.id) { mutableStateOf(decodedIds.coingeckoId ?: "") }
 
     var selectedClass by rememberSaveable(asset.id) { mutableStateOf(asset.assetClass) }
     var classDropdownExpanded by rememberSaveable(asset.id) { mutableStateOf(false) }
@@ -1889,6 +2015,7 @@ fun EditAssetDetailsDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1925,7 +2052,7 @@ fun EditAssetDetailsDialog(
                 OutlinedTextField(
                     value = tickerText,
                     onValueChange = { tickerText = it },
-                    label = { Text("Ticker / Symbol (e.g., RELIANCE, TCS)") },
+                    label = { Text("Ticker / Symbol (e.g., RELIANCE, BTC)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(8.dp),
@@ -1956,6 +2083,127 @@ fun EditAssetDetailsDialog(
                         unfocusedTextColor = colors.content,
                     ),
                 )
+
+                // Contextual Market Quote Identifier Fields
+                when (selectedClass) {
+                    AssetClass.STOCK, AssetClass.REIT_INVIT, AssetClass.ESOP_RSU, AssetClass.SGB, AssetClass.BOND -> {
+                        OutlinedTextField(
+                            value = yahooSymbolText,
+                            onValueChange = { yahooSymbolText = it },
+                            label = { Text("Exchange / Yahoo Symbol (e.g., RELIANCE.NS, AAPL)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = colors.surface,
+                                unfocusedContainerColor = colors.surface,
+                                focusedBorderColor = colors.brand,
+                                unfocusedBorderColor = colors.border,
+                                focusedTextColor = colors.content,
+                                unfocusedTextColor = colors.content,
+                            ),
+                        )
+                    }
+                    AssetClass.MUTUAL_FUND -> {
+                        OutlinedTextField(
+                            value = amfiSchemeCodeText,
+                            onValueChange = { amfiSchemeCodeText = it.filter(Char::isDigit) },
+                            label = { Text("AMFI Scheme Code (e.g., 122639)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = colors.surface,
+                                unfocusedContainerColor = colors.surface,
+                                focusedBorderColor = colors.brand,
+                                unfocusedBorderColor = colors.border,
+                                focusedTextColor = colors.content,
+                                unfocusedTextColor = colors.content,
+                            ),
+                        )
+                        if (onSearchAmfiSchemes != null) {
+                            OutlinedTextField(
+                                value = amfiSearchQuery,
+                                onValueChange = {
+                                    amfiSearchQuery = it
+                                    onSearchAmfiSchemes(it)
+                                },
+                                label = { Text("Search AMFI Scheme Catalog") },
+                                placeholder = { Text("Type fund name (e.g., Parag Parikh Direct)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = colors.surface,
+                                    unfocusedContainerColor = colors.surface,
+                                    focusedBorderColor = colors.brand,
+                                    unfocusedBorderColor = colors.border,
+                                    focusedTextColor = colors.content,
+                                    unfocusedTextColor = colors.content,
+                                ),
+                            )
+                            if (amfiSearchResults.isNotEmpty()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.surfaceSubtle)
+                                        .padding(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    amfiSearchResults.take(5).forEach { scheme ->
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable {
+                                                    amfiSchemeCodeText = scheme.schemeCode
+                                                    if (isinText.isBlank() && !scheme.isinPrimary.isNullOrBlank()) {
+                                                        isinText = scheme.isinPrimary
+                                                    }
+                                                    amfiSearchQuery = ""
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        ) {
+                                            Text(
+                                                text = scheme.schemeName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.content,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "Code ${scheme.schemeCode} • NAV ₹${scheme.nav.toPlainString()} (${scheme.navDate})",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                color = colors.muted,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    AssetClass.CRYPTO -> {
+                        OutlinedTextField(
+                            value = coingeckoIdText,
+                            onValueChange = { coingeckoIdText = it },
+                            label = { Text("CoinGecko Coin ID (e.g., bitcoin, ethereum)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = colors.surface,
+                                unfocusedContainerColor = colors.surface,
+                                focusedBorderColor = colors.brand,
+                                unfocusedBorderColor = colors.border,
+                                focusedTextColor = colors.content,
+                                unfocusedTextColor = colors.content,
+                            ),
+                        )
+                    }
+                    else -> Unit
+                }
 
                 // Asset Class Dropdown
                 ExposedDropdownMenuBox(
@@ -2012,12 +2260,15 @@ fun EditAssetDetailsDialog(
                         errorMessage = "ISIN must be 12 characters (e.g., INE002A01018)."
                         return@Button
                     }
-                    onSave(
-                        trimmed,
-                        tickerText.trim().uppercase().takeIf(String::isNotBlank),
-                        cleanIsin,
-                        selectedClass,
-                    )
+                    val cleanTicker = tickerText.trim().uppercase().takeIf(String::isNotBlank)
+                    val cleanYahoo = yahooSymbolText.trim().uppercase().takeIf(String::isNotBlank)
+                    val cleanAmfi = amfiSchemeCodeText.trim().filter(Char::isDigit).takeIf(String::isNotBlank)
+                    val cleanCg = coingeckoIdText.trim().lowercase().takeIf(String::isNotBlank)
+                    if (onSaveExtended != null) {
+                        onSaveExtended(trimmed, cleanTicker, cleanIsin, selectedClass, cleanYahoo, cleanAmfi, cleanCg)
+                    } else {
+                        onSave?.invoke(trimmed, cleanTicker, cleanIsin, selectedClass)
+                    }
                 },
                 enabled = nameText.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(
@@ -2291,6 +2542,7 @@ private fun UpdateValuationDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EditAssetParametersDialog(
     asset: AssetEntity,
@@ -2334,6 +2586,18 @@ private fun EditAssetParametersDialog(
             is AssetParameters.Liability -> currentParams.startDate?.toString().orEmpty()
             else -> ""
         }
+        mutableStateOf(initial)
+    }
+    var startDateText by rememberSaveable(asset.id) {
+        val initial = when (currentParams) {
+            is AssetParameters.FixedIncome -> currentParams.startDate?.toString().orEmpty()
+            is AssetParameters.SovereignGoldBond -> currentParams.issueDate?.toString().orEmpty()
+            else -> ""
+        }
+        mutableStateOf(initial)
+    }
+    var compoundingFreq by rememberSaveable(asset.id) {
+        val initial = (currentParams as? AssetParameters.FixedIncome)?.compounding ?: CompoundingFrequency.QUARTERLY
         mutableStateOf(initial)
     }
     var flagValue by rememberSaveable(asset.id) {
@@ -2439,6 +2703,64 @@ private fun EditAssetParametersDialog(
                     )
                 }
 
+                if (asset.assetClass in setOf(AssetClass.FD, AssetClass.RD, AssetClass.BOND, AssetClass.SGB)) {
+                    OutlinedTextField(
+                        value = startDateText,
+                        onValueChange = { startDateText = it },
+                        label = {
+                            Text(
+                                if (asset.assetClass == AssetClass.SGB) "Issue Date (YYYY-MM-DD, optional)"
+                                else "Start Date (YYYY-MM-DD, optional)",
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.brand,
+                            unfocusedBorderColor = colors.border,
+                            focusedTextColor = colors.content,
+                            unfocusedTextColor = colors.content,
+                        ),
+                    )
+                }
+
+                if (asset.assetClass in setOf(AssetClass.FD, AssetClass.RD, AssetClass.BOND)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Compounding Frequency",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                CompoundingFrequency.QUARTERLY,
+                                CompoundingFrequency.MONTHLY,
+                                CompoundingFrequency.HALF_YEARLY,
+                                CompoundingFrequency.ANNUAL,
+                                CompoundingFrequency.SIMPLE,
+                            ).forEach { freq ->
+                                FilterChip(
+                                    selected = compoundingFreq == freq,
+                                    onClick = { compoundingFreq = freq },
+                                    label = {
+                                        Text(
+                                            text = freq.name.lowercase().replaceFirstChar(Char::titlecase).replace("_", "-"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.brandSubtle,
+                                        selectedLabelColor = colors.brand,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (asset.assetClass in setOf(AssetClass.FD, AssetClass.RD, AssetClass.BOND, AssetClass.MUTUAL_FUND)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2467,12 +2789,17 @@ private fun EditAssetParametersDialog(
                     val parsedDate = dateText.trim().takeIf(String::isNotBlank)?.let {
                         runCatching { LocalDate.parse(it) }.getOrNull()
                     }
+                    val parsedStartDate = startDateText.trim().takeIf(String::isNotBlank)?.let {
+                        runCatching { LocalDate.parse(it) }.getOrNull()
+                    }
                     val updated: AssetParameters = when (asset.assetClass) {
                         AssetClass.FD, AssetClass.RD, AssetClass.BOND -> {
                             val prev = currentParams as? AssetParameters.FixedIncome ?: AssetParameters.FixedIncome()
                             prev.copy(
                                 annualRatePct = primaryBd.max(BigDecimal.ZERO),
+                                compounding = compoundingFreq,
                                 tdsDeducted = secondaryBd.max(BigDecimal.ZERO),
+                                startDate = parsedStartDate ?: prev.startDate,
                                 maturityDate = parsedDate ?: prev.maturityDate,
                                 isCumulative = flagValue,
                             )
@@ -2493,6 +2820,7 @@ private fun EditAssetParametersDialog(
                             val prev = currentParams as? AssetParameters.SovereignGoldBond ?: AssetParameters.SovereignGoldBond()
                             prev.copy(
                                 couponRatePct = primaryBd.max(BigDecimal.ZERO),
+                                issueDate = parsedStartDate ?: prev.issueDate,
                                 maturityDate = parsedDate ?: prev.maturityDate,
                             )
                         }

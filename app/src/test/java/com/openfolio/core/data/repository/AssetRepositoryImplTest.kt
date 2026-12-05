@@ -330,8 +330,38 @@ class AssetRepositoryImplTest {
 
         val valCaptor = argumentCaptor<com.openfolio.core.data.local.entity.AssetValuationEntity>()
         verify(valuationDao).insert(valCaptor.capture())
+        assertEquals("mkt_asset_rel_2025-04-01", valCaptor.firstValue.id)
         assertEquals(0, BigDecimal("295050.00").compareTo(valCaptor.firstValue.totalValue))
         assertEquals("YAHOO", valCaptor.firstValue.source)
+    }
+
+    @Test
+    fun applyMarketQuotesPreservesExistingLedgerCurrencyWhenAssetHasInvestedCost() = runTest {
+        val valuationDao = mock<com.openfolio.core.data.local.dao.AssetValuationDao>()
+        val repoWithQuotes = AssetRepositoryImpl(
+            database = database,
+            assetDao = assetDao,
+            transactionDao = transactionDao,
+            lotDao = lotDao,
+            runTransaction = { block -> block() },
+            assetValuationDao = valuationDao,
+        )
+
+        repoWithQuotes.applyMarketQuotes(
+            listOf(
+                com.openfolio.finance.model.MarketQuote(
+                    assetId = "asset_rel",
+                    unitPrice = BigDecimal("2950.50"),
+                    currency = "USD",
+                    priceDate = LocalDate.of(2025, 4, 1),
+                    source = "YAHOO",
+                ),
+            ),
+        )
+
+        val assetCaptor = argumentCaptor<AssetEntity>()
+        verify(assetDao).update(assetCaptor.capture())
+        assertEquals("INR", assetCaptor.firstValue.currency)
     }
 
     @Test

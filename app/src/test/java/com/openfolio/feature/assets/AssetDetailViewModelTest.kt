@@ -502,4 +502,30 @@ class AssetDetailViewModelTest {
         advanceUntilIdle()
         assertEquals(0, BigDecimal("2900.00").compareTo(recordedUnitPrice!!))
     }
+
+    @Test
+    fun updateAssetDetailsExtendedPersistsYahooAmfiAndCoinGeckoIdentifiers() = runTest {
+        assetFlow.value = sampleAsset
+        val viewModel = AssetDetailViewModel(assetRepository = fakeRepository)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        viewModel.loadAsset("asset_rel")
+        advanceUntilIdle()
+
+        viewModel.updateAssetDetailsExtended(
+            displayName = "Reliance Industries",
+            ticker = "RELIANCE",
+            isin = "INE002A01018",
+            assetClass = AssetClass.STOCK,
+            yahooSymbol = "RELIANCE.NS",
+            amfiSchemeCode = null,
+            coingeckoId = null,
+            preserveUnspecifiedMarketIds = false,
+        )
+        advanceUntilIdle()
+
+        assertTrue(updatedAsset?.identifiersJson?.contains("\"yahooSymbol\":\"RELIANCE.NS\"") == true)
+        assertTrue(updatedAsset?.identifiersJson?.contains("\"isin\":\"INE002A01018\"") == true)
+    }
 }

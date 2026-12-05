@@ -412,4 +412,48 @@ class PortfolioValuationEngineTest {
         // 366 days in 2024 (leap year), so annualized slightly under 12%
         assertTrue(xirr!! > BigDecimal("11.90") && xirr < BigDecimal("12.05"))
     }
+
+    @Test
+    fun evaluatesMarketStalenessWeekendExemptionAndManualAppraisalReminders() {
+        val stock = asset("rel", EngineAssetClass.STOCK)
+        val buyStock = txn("b1", "rel", EngineTransactionType.BUY, LocalDate.of(2024, 1, 1), "10", "2500", "25000")
+        val fridayCloseMs = java.time.Instant.parse("2026-12-04T10:30:00Z").toEpochMilli() // Friday 16:00 IST
+        val sundayRes = PortfolioValuationEngine.evaluateAsset(
+            asset = stock,
+            transactions = listOf(buyStock),
+            marketQuote = MarketQuote(
+                assetId = "rel",
+                unitPrice = BigDecimal("2950"),
+                asOfTimestampMillis = fridayCloseMs,
+                priceDate = LocalDate.of(2026, 12, 4),
+            ),
+            asOfDate = LocalDate.of(2026, 12, 6), // Sunday
+        )
+        assertFalse(sundayRes.isPriceStale)
+
+        val wednesdayStaleRes = PortfolioValuationEngine.evaluateAsset(
+            asset = stock,
+            transactions = listOf(buyStock),
+            marketQuote = MarketQuote(
+                assetId = "rel",
+                unitPrice = BigDecimal("2950"),
+                asOfTimestampMillis = fridayCloseMs,
+                priceDate = LocalDate.of(2026, 12, 4),
+            ),
+            asOfDate = LocalDate.of(2026, 12, 9), // Wednesday (>5 days old)
+        )
+        assertTrue(wednesdayStaleRes.isPriceStale)
+
+        // Real estate reminder after 180 days, suppressed by snoozeReminderUntil
+        val houseDue = asset("house", EngineAssetClass.HOUSE)
+        val buyHouse = txn("h1", "house", EngineTransactionType.BUY, LocalDate.of(2025, 1, 1), "1", "5000000", "5000000")
+        val houseRes = PortfolioValuationEngine.evaluateAsset(houseDue, listOf(buyHouse), asOfDate = LocalDate.of(2025, 8, 1))
+        assertTrue(houseRes.needsManualValuationReminder)
+
+        val houseSnoozed = houseDue.copy(
+            parameters = AssetParameters.RealEstate(snoozeReminderUntil = LocalDate.of(2025, 11, 1)),
+        )
+        val snoozedRes = PortfolioValuationEngine.evaluateAsset(houseSnoozed, listOf(buyHouse), asOfDate = LocalDate.of(2025, 8, 1))
+        assertFalse(snoozedRes.needsManualValuationReminder)
+    }
 }

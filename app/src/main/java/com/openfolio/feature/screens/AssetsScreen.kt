@@ -44,6 +44,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.PieChart
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
@@ -102,6 +104,7 @@ import com.openfolio.core.ui.components.MoneyText
 import com.openfolio.core.ui.components.MoneyTextStyle
 import com.openfolio.core.ui.components.OpenFolioScreenHeader
 import com.openfolio.core.ui.components.SectionSurfaceCard
+import com.openfolio.core.ui.components.StatusPill
 import com.openfolio.core.ui.components.formatCurrency
 import com.openfolio.core.ui.components.withTabularFigures
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
@@ -153,6 +156,20 @@ fun AssetsScreen(
                 },
             ) {
                 if (!uiState.isEmpty) {
+                    CircleHeaderIconButton(
+                        icon = Icons.Filled.Refresh,
+                        contentDescription = "Refresh market prices",
+                        onClick = {
+                            if (!uiState.marketSyncState.isSyncing) {
+                                viewModel.refreshMarketPrices(forceRefresh = true) { summary ->
+                                    summary.statusMessage?.let { msg ->
+                                        coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                                    }
+                                }
+                            }
+                        },
+                        isActive = uiState.marketSyncState.isSyncing,
+                    )
                     CircleHeaderIconButton(
                         icon = Icons.Filled.Search,
                         contentDescription = "Search assets",
@@ -308,6 +325,15 @@ private fun AssetsContent(
 
             item(key = "assets_hero_banner") {
                 PortfolioSummaryBanner(uiState = uiState)
+            }
+
+            if (uiState.marketSyncState.isSyncing ||
+                uiState.marketSyncState.lastSuccessAtMillis != null ||
+                uiState.marketSyncState.lastErrorMessage != null
+            ) {
+                item(key = "assets_sync_status") {
+                    MarketSyncStatusStrip(syncState = uiState.marketSyncState)
+                }
             }
 
             item(key = "assets_filter_pills") {
@@ -915,6 +941,21 @@ private fun AssetCard(
                                 color = colors.muted,
                             )
                         }
+                    } else if (asset.isPriceStale) {
+                        StatusPill(
+                            label = formatStaleAgeBadge(asset.priceAgeHours),
+                            foreground = colors.warningGlyph,
+                            background = colors.warningSubtle,
+                            leadingIcon = Icons.Filled.Schedule,
+                        )
+                    } else if (asset.needsManualValuationReminder) {
+                        val months = ((asset.daysSinceLastValuation ?: 180L) / 30L).coerceAtLeast(1L)
+                        StatusPill(
+                            label = "Update (${months}mo)",
+                            foreground = colors.infoGlyph,
+                            background = colors.infoSubtle,
+                            leadingIcon = Icons.Filled.Schedule,
+                        )
                     }
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -1153,12 +1194,31 @@ private fun AssetCard(
 private fun PortfolioInsightStrip(uiState: AssetsUiState) {
     val colors = LocalOpenFolioColors.current
     val allAssets = uiState.groupedAssets.flatMap { it.assets }
+    val reminderCount = allAssets.count { it.needsManualValuationReminder && it.status == AssetStatus.ACTIVE }
+    val missingKeyCount = allAssets.count {
+        it.status == AssetStatus.ACTIVE &&
+            it.assetClass in setOf(AssetClass.STOCK, AssetClass.MUTUAL_FUND, AssetClass.CRYPTO, AssetClass.REIT_INVIT, AssetClass.ESOP_RSU) &&
+            !it.hasMarketKey
+    }
+    val staleCount = allAssets.count { it.isPriceStale && it.status == AssetStatus.ACTIVE }
     val unquotedCount = allAssets.count { it.currentValue == null && !it.isLiability }
     val topGroup = uiState.groupedAssets.maxByOrNull { it.totalCurrentValue }
 
     val insightTitle: String
     val insightBody: String
     when {
+        reminderCount > 0 -> {
+            insightTitle = "Periodic Appraisal Reminder"
+            insightBody = "$reminderCount private or illiquid holding${if (reminderCount == 1) " hasn't" else "s haven't"} been valued in 6+ months — tap to update current estimate."
+        }
+        missingKeyCount > 0 -> {
+            insightTitle = "Link Identifiers for Live Prices"
+            insightBody = "$missingKeyCount market holding${if (missingKeyCount == 1) " needs" else "s need"} a ticker, ISIN, or AMFI code in Edit Details to fetch live quotes."
+        }
+        staleCount > 0 -> {
+            insightTitle = "Stale Quotes Detected"
+            insightBody = "$staleCount holding${if (staleCount == 1) " has" else "s have"} a cached quote older than 24h — tap Refresh above to sync."
+        }
         unquotedCount > 0 -> {
             insightTitle = "Valuation Reminder"
             insightBody = "$unquotedCount holding${if (unquotedCount == 1) "" else "s"} await a market valuation — tap any card to update."
@@ -1366,4 +1426,68 @@ private fun EmptyAssetsView(
 internal fun formatQuantityDisplay(quantity: BigDecimal): String {
     val clean = quantity.stripTrailingZeros().toPlainString()
     return clean
+}
+
+@Composable
+private fun MarketSyncStatusStrip(
+    syncState: com.openfolio.core.domain.market.MarketSyncState,
+) {
+    val colors = LocalOpenFolioColors.current
+    val label = when {
+        syncState.isSyncing -> "Refreshing live market quotes…"
+        !syncState.lastErrorMessage.isNullOrBlank() -> syncState.lastErrorMessage
+        syncState.lastSuccessAtMillis != null -> {
+            val ageText = formatRelativeSyncTime(syncState.lastSuccessAtMillis)
+            val summary = syncState.lastSummaryMessage?.let { " • $it" }.orEmpty()
+            "Quotes synced $ageText$summary"
+        }
+        else -> return
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (!syncState.lastErrorMessage.isNullOrBlank()) colors.warningSubtle else colors.surfaceSubtle)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (syncState.isSyncing) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                color = colors.brand,
+                strokeWidth = 2.dp,
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Filled.Schedule,
+                contentDescription = null,
+                tint = if (!syncState.lastErrorMessage.isNullOrBlank()) colors.warningGlyph else colors.muted,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.withTabularFigures(),
+            color = colors.content,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun formatStaleAgeBadge(ageHours: Long?): String = when {
+    ageHours == null -> "Stale"
+    ageHours < 48L -> "${ageHours}h old"
+    else -> "${ageHours / 24L}d old"
+}
+
+private fun formatRelativeSyncTime(timestampMillis: Long): String {
+    val diffMins = ((System.currentTimeMillis() - timestampMillis).coerceAtLeast(0L)) / 60_000L
+    return when {
+        diffMins < 1L -> "just now"
+        diffMins < 60L -> "${diffMins}m ago"
+        diffMins < 1_440L -> "${diffMins / 60L}h ago"
+        else -> "${diffMins / 1_440L}d ago"
+    }
 }

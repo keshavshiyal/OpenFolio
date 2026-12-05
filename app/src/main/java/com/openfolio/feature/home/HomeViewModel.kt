@@ -18,6 +18,9 @@ import com.openfolio.core.domain.calculator.buildFxRateMap
 import com.openfolio.core.domain.calculator.toEngineAsset
 import com.openfolio.core.domain.calculator.toEngineTransaction
 import com.openfolio.core.domain.calculator.toEngineValuationPoint
+import com.openfolio.core.domain.market.MarketPriceSyncUseCase
+import com.openfolio.core.domain.market.MarketSyncState
+import com.openfolio.core.domain.market.MarketSyncSummary
 import com.openfolio.core.domain.model.DashboardData
 import com.openfolio.core.domain.repository.AssetRepository
 import com.openfolio.core.domain.repository.DocumentRepository
@@ -57,6 +60,7 @@ class HomeViewModel @Inject constructor(
     private val manualTransactionUseCase: ManualTransactionUseCase? = null,
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
     @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val marketPriceSyncUseCase: MarketPriceSyncUseCase? = null,
 ) : ViewModel() {
     private val _localShowValues = MutableStateFlow(true)
     private val _selectedPeriod: StateFlow<String> = savedStateHandle.getStateFlow(
@@ -74,6 +78,19 @@ class HomeViewModel @Inject constructor(
     private val _isRecordingManual = MutableStateFlow(false)
     private val _ingestionState = MutableStateFlow<IngestionState>(IngestionState.Idle)
     val ingestionState: StateFlow<IngestionState> = _ingestionState.asStateFlow()
+
+    val marketSyncState: StateFlow<MarketSyncState> = marketPriceSyncUseCase?.syncState
+        ?: MutableStateFlow(MarketSyncState()).asStateFlow()
+
+    init {
+        if (marketPriceSyncUseCase != null && settingsRepository?.getAutoPriceSyncEnabled() == true) {
+            viewModelScope.launch {
+                runCatching {
+                    marketPriceSyncUseCase.syncPortfolioPrices(forceRefresh = false)
+                }
+            }
+        }
+    }
 
     val documents: StateFlow<List<DocumentEntity>> = documentRepository.getAllDocuments()
         .stateIn(
@@ -330,6 +347,17 @@ class HomeViewModel @Inject constructor(
 
     fun clearIngestionState() {
         _ingestionState.value = IngestionState.Idle
+    }
+
+    fun refreshMarketPrices(
+        forceRefresh: Boolean = true,
+        onComplete: ((MarketSyncSummary) -> Unit)? = null,
+    ) {
+        val syncUseCase = marketPriceSyncUseCase ?: return
+        viewModelScope.launch {
+            val summary = syncUseCase.syncPortfolioPrices(forceRefresh = forceRefresh)
+            onComplete?.invoke(summary)
+        }
     }
 
     private companion object {

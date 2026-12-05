@@ -236,6 +236,9 @@ class AssetRepositoryImpl(
                 val effQty = if (asset.totalQuantity > BigDecimal.ZERO) asset.totalQuantity else BigDecimal.ONE
                 val totalVal = effQty.multiply(quote.unitPrice).setScale(2, RoundingMode.HALF_UP)
                 val cleanSource = quote.source.trim().ifBlank { "MARKET" }
+                val quoteCurrency = quote.currency.trim().uppercase().takeIf { it.length == 3 } ?: asset.currency
+                // Never overwrite an active asset's ledger currency when it already tracks invested cost
+                val resolvedCurrency = if (asset.totalInvested > BigDecimal.ZERO) asset.currency else quoteCurrency
 
                 assetDao.update(
                     asset.copy(
@@ -243,18 +246,25 @@ class AssetRepositoryImpl(
                         previousClosePrice = quote.previousClosePrice ?: asset.previousClosePrice,
                         currentPriceUpdatedAt = ts,
                         currentPriceSource = cleanSource,
-                        currency = quote.currency.trim().uppercase().takeIf { it.length == 3 } ?: asset.currency,
+                        currency = resolvedCurrency,
                         updatedAt = now,
                     ),
                 )
+                // Deterministic daily key prevents intraday syncs from creating duplicate valuation rows
+                val deterministicId = if (cleanSource.equals("MANUAL", ignoreCase = true)) {
+                    UUID.randomUUID().toString()
+                } else {
+                    "mkt_${quote.assetId}_$valDate"
+                }
                 assetValuationDao?.insert(
                     AssetValuationEntity(
+                        id = deterministicId,
                         assetId = quote.assetId,
                         valuationDate = valDate,
                         unitPrice = quote.unitPrice,
                         previousClosePrice = quote.previousClosePrice,
                         totalValue = totalVal,
-                        currency = quote.currency,
+                        currency = resolvedCurrency,
                         source = cleanSource,
                         createdAt = ts,
                     ),

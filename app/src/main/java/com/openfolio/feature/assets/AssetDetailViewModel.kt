@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.openfolio.core.data.local.AssetDetailsCodec
+import com.openfolio.core.data.local.AssetIdentifiersCodec
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetValuationEntity
@@ -11,11 +12,14 @@ import com.openfolio.core.data.local.entity.FxRateEntity
 import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionStatus
 import com.openfolio.core.data.local.entity.TransactionType
+import com.openfolio.core.data.remote.market.AmfiNavIndexStore
+import com.openfolio.core.data.remote.market.AmfiSchemeQuote
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.domain.calculator.buildFxRateMap
 import com.openfolio.core.domain.calculator.toEngineAsset
 import com.openfolio.core.domain.calculator.toEngineTransaction
 import com.openfolio.core.domain.calculator.toEngineValuationPoint
+import com.openfolio.core.domain.market.MarketPriceSyncUseCase
 import com.openfolio.core.domain.repository.AssetRepository
 import com.openfolio.finance.engine.PortfolioValuationEngine
 import com.openfolio.finance.model.AssetParameters
@@ -53,6 +57,8 @@ data class AssetDetailUiState(
     val valuationSummary: AssetValuationSummary? = null,
     val parameters: AssetParameters = AssetParameters.None,
     val baseCurrency: String = "INR",
+    val isRefreshingQuote: Boolean = false,
+    val statusMessage: String? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -61,6 +67,8 @@ class AssetDetailViewModel @Inject constructor(
     private val assetRepository: AssetRepository,
     private val settingsRepository: SettingsRepository? = null,
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    private val marketPriceSyncUseCase: MarketPriceSyncUseCase? = null,
+    private val amfiNavIndexStore: AmfiNavIndexStore? = null,
 ) : ViewModel() {
 
     private val _assetId = MutableStateFlow(
@@ -72,6 +80,14 @@ class AssetDetailViewModel @Inject constructor(
     private val _isSaving = MutableStateFlow(false)
     private val _isDeleted = MutableStateFlow(false)
     private val _errorMessage = MutableStateFlow<String?>(null)
+    private val _isRefreshingQuote = MutableStateFlow(false)
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    private val _amfiSearchResults = MutableStateFlow<List<AmfiSchemeQuote>>(emptyList())
+    val amfiSearchResults: StateFlow<List<AmfiSchemeQuote>> = _amfiSearchResults.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
 
     private data class DetailDataBundle(
         val asset: AssetEntity?,
@@ -88,6 +104,8 @@ class AssetDetailViewModel @Inject constructor(
         val isSaving: Boolean,
         val isDeleted: Boolean,
         val error: String?,
+        val isRefreshingQuote: Boolean = false,
+        val statusMessage: String? = null,
     )
 
     val uiState: StateFlow<AssetDetailUiState> = _assetId.flatMapLatest { id ->
@@ -114,6 +132,10 @@ class AssetDetailViewModel @Inject constructor(
                 DetailActionBundle(showValues, editing, deleting, isSaving, isDeleted, null)
             }.combine(_errorMessage) { action, error ->
                 action.copy(error = error)
+            }.combine(_isRefreshingQuote) { action, refreshing ->
+                action.copy(isRefreshingQuote = refreshing)
+            }.combine(_statusMessage) { action, msg ->
+                action.copy(statusMessage = msg)
             }
 
             combine(dataFlow, actionFlow) { data, action ->
@@ -159,6 +181,8 @@ class AssetDetailViewModel @Inject constructor(
                     valuationSummary = summary,
                     parameters = parameters,
                     baseCurrency = data.baseCurrency,
+                    isRefreshingQuote = action.isRefreshingQuote,
+                    statusMessage = action.statusMessage,
                 )
             }
         }
@@ -337,6 +361,24 @@ class AssetDetailViewModel @Inject constructor(
         isin: String?,
         assetClass: AssetClass,
     ) {
+        updateAssetDetailsExtended(
+            displayName = displayName,
+            ticker = ticker,
+            isin = isin,
+            assetClass = assetClass,
+        )
+    }
+
+    fun updateAssetDetailsExtended(
+        displayName: String,
+        ticker: String?,
+        isin: String?,
+        assetClass: AssetClass,
+        yahooSymbol: String? = null,
+        amfiSchemeCode: String? = null,
+        coingeckoId: String? = null,
+        preserveUnspecifiedMarketIds: Boolean = true,
+    ) {
         val trimmed = displayName.trim()
         if (trimmed.isBlank()) {
             _errorMessage.value = "Asset name cannot be blank."
@@ -346,25 +388,32 @@ class AssetDetailViewModel @Inject constructor(
         if (!_isSaving.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
-                val cleanTicker = ticker?.trim()?.uppercase()?.takeIf(String::isNotBlank)
-                val cleanIsin = isin?.trim()?.uppercase()?.takeIf(String::isNotBlank)
-                val idObj = runCatching { org.json.JSONObject(currentAsset.identifiersJson) }
-                    .getOrDefault(org.json.JSONObject())
-                if (cleanTicker != null) {
-                    idObj.put("ticker", cleanTicker)
-                } else {
-                    idObj.remove("ticker")
-                }
-                if (cleanIsin != null) {
-                    idObj.put("isin", cleanIsin)
-                } else {
-                    idObj.remove("isin")
+                val updatedIdsJson = AssetIdentifiersCodec.update(currentAsset.identifiersJson) { current ->
+                    current.copy(
+                        ticker = ticker?.trim()?.uppercase()?.takeIf(String::isNotBlank),
+                        isin = isin?.trim()?.uppercase()?.takeIf(String::isNotBlank),
+                        yahooSymbol = if (preserveUnspecifiedMarketIds && yahooSymbol == null) {
+                            current.yahooSymbol
+                        } else {
+                            yahooSymbol?.trim()?.uppercase()?.takeIf(String::isNotBlank)
+                        },
+                        amfiSchemeCode = if (preserveUnspecifiedMarketIds && amfiSchemeCode == null) {
+                            current.amfiSchemeCode
+                        } else {
+                            amfiSchemeCode?.trim()?.filter(Char::isDigit)?.takeIf(String::isNotBlank)
+                        },
+                        coingeckoId = if (preserveUnspecifiedMarketIds && coingeckoId == null) {
+                            current.coingeckoId
+                        } else {
+                            coingeckoId?.trim()?.lowercase()?.takeIf(String::isNotBlank)
+                        },
+                    )
                 }
 
                 val updatedAsset = currentAsset.copy(
                     displayName = trimmed,
                     assetClass = assetClass,
-                    identifiersJson = idObj.toString(),
+                    identifiersJson = updatedIdsJson,
                     updatedAt = System.currentTimeMillis(),
                 )
                 assetRepository.updateAsset(updatedAsset)
@@ -376,6 +425,65 @@ class AssetDetailViewModel @Inject constructor(
                 _isSaving.value = false
             }
         }
+    }
+
+    fun refreshSingleAssetQuote() {
+        val assetId = _assetId.value
+        val syncUseCase = marketPriceSyncUseCase ?: return
+        if (assetId.isBlank() || !_isRefreshingQuote.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                val summary = syncUseCase.syncPortfolioPrices(
+                    forceRefresh = true,
+                    targetAssetIds = setOf(assetId),
+                )
+                _statusMessage.value = summary.statusMessage ?: if (summary.updatedCount > 0) {
+                    "Market quote updated"
+                } else {
+                    "Could not refresh quote — showing cached value"
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _errorMessage.value = t.message ?: "Failed to refresh quote"
+            } finally {
+                _isRefreshingQuote.value = false
+            }
+        }
+    }
+
+    fun snoozeValuationReminder(days: Long = 90L) {
+        val asset = uiState.value.asset ?: return
+        val params = uiState.value.parameters
+        val until = LocalDate.now().plusDays(days.coerceAtLeast(1L))
+        val updated: AssetParameters = when (params) {
+            is AssetParameters.RealEstate -> params.copy(snoozeReminderUntil = until)
+            is AssetParameters.Vehicle -> params.copy(snoozeReminderUntil = until)
+            else -> return
+        }
+        updateParameters(updated)
+        _statusMessage.value = "Valuation reminder snoozed for $days days."
+    }
+
+    fun searchAmfiSchemes(query: String) {
+        val store = amfiNavIndexStore ?: return
+        if (query.trim().length < 2) {
+            _amfiSearchResults.value = emptyList()
+            return
+        }
+        viewModelScope.launch {
+            _amfiSearchResults.value = runCatching {
+                store.searchCachedSchemes(query, limit = 15)
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    fun clearAmfiSearchResults() {
+        _amfiSearchResults.value = emptyList()
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
     }
 
     fun updateDisplayName(newDisplayName: String) {

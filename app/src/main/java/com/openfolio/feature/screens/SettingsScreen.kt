@@ -53,16 +53,20 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Paid
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SettingsBrightness
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.ViewCompact
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -115,6 +119,7 @@ import com.openfolio.core.data.local.export.CsvReportType
 import com.openfolio.core.data.remote.ai.AiProviderType
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.data.repository.ThemeMode
+import com.openfolio.core.domain.market.GoldPriceBasis
 import com.openfolio.core.ui.components.CircleHeaderIconButton
 import com.openfolio.core.ui.components.GroupedListCard
 import com.openfolio.core.ui.components.OpenFolioScreenHeader
@@ -359,6 +364,181 @@ fun SettingsScreen(
                     trailingPill = "${currencySymbolFor(uiState.baseCurrency)} ${uiState.baseCurrency}",
                     onClick = { activeSheet = SettingsSheet.CURRENCY },
                 )
+            }
+
+            // Section 1.5: Market Data & Live Prices
+            SettingsSectionLabel(
+                icon = Icons.Filled.Sync,
+                title = "Live Market Valuation",
+                subtitle = "Keyless quotes via Yahoo, AMFI, CoinGecko & Frankfurter",
+            )
+            GroupedListCard {
+                SettingsToggleRow(
+                    icon = Icons.Filled.Sync,
+                    iconTint = colors.brand,
+                    iconBg = colors.brandSubtle,
+                    title = "Auto-Sync Market Prices",
+                    subtitle = "Background WorkManager sync during market hours",
+                    checked = uiState.autoPriceSyncEnabled,
+                    onCheckedChange = viewModel::onAutoPriceSyncChanged,
+                )
+
+                AnimatedVisibility(visible = uiState.autoPriceSyncEnabled) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Sync Frequency",
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.content,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                SettingsRepository.SUPPORTED_PRICE_SYNC_INTERVALS.forEach { hours ->
+                                    val selected = uiState.priceSyncIntervalHours == hours
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { viewModel.onPriceSyncIntervalSelected(hours) },
+                                        shape = CircleShape,
+                                        label = {
+                                            Text(
+                                                text = "Every ${hours}h",
+                                                style = MaterialTheme.typography.labelSmall.withTabularFigures(),
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = colors.brandSubtle,
+                                            selectedLabelColor = colors.brand,
+                                            containerColor = colors.surfaceSubtle,
+                                            labelColor = colors.content,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                        SettingsToggleRow(
+                            icon = Icons.Filled.Wifi,
+                            iconTint = colors.infoGlyph,
+                            iconBg = colors.infoSubtle,
+                            title = "Wi-Fi Only Sync",
+                            subtitle = "Skip background market fetches on metered cellular data",
+                            checked = uiState.priceSyncWifiOnly,
+                            onCheckedChange = viewModel::onPriceSyncWifiOnlyChanged,
+                        )
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Gold Price Benchmark",
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.content,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        GoldPriceBasis.entries.forEach { basis ->
+                            val selected = uiState.goldPriceBasis == basis
+                            FilterChip(
+                                selected = selected,
+                                onClick = { viewModel.onGoldPriceBasisSelected(basis) },
+                                shape = CircleShape,
+                                label = {
+                                    Text(
+                                        text = basis.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colors.brandSubtle,
+                                    selectedLabelColor = colors.brand,
+                                    containerColor = colors.surfaceSubtle,
+                                    labelColor = colors.content,
+                                ),
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = viewModel::syncAllMarketPricesNow,
+                        enabled = !uiState.isSyncingMarketPrices,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.brand,
+                            contentColor = colors.onAccent,
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        if (uiState.isSyncingMarketPrices) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = colors.onAccent,
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Syncing Market Prices...")
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Sync Market Prices Now")
+                        }
+                    }
+
+                    val syncStatusLine = when {
+                        uiState.lastMarketSyncAtMillis != null -> {
+                            val formattedTime = java.text.DateFormat.getDateTimeInstance(
+                                java.text.DateFormat.MEDIUM,
+                                java.text.DateFormat.SHORT,
+                            ).format(java.util.Date(uiState.lastMarketSyncAtMillis!!))
+                            val suffix = uiState.lastMarketSyncSummary?.let { " • $it" }.orEmpty()
+                            "Last synced: $formattedTime$suffix"
+                        }
+                        else -> "Not synced yet. Tap above to fetch latest quotes."
+                    }
+                    Text(
+                        text = syncStatusLine,
+                        style = MaterialTheme.typography.labelSmall.withTabularFigures(),
+                        color = colors.muted,
+                    )
+
+                    SecurityNoteBanner(
+                        icon = Icons.Filled.Shield,
+                        text = "Privacy preserved: only public ticker symbols, ISINs, or CoinGecko IDs are queried. Holding quantities, invested amounts, and personal data never leave your device.",
+                    )
+                }
             }
 
             // Section 2: AI Extraction (BYOK)
