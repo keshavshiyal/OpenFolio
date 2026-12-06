@@ -20,6 +20,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 /**
@@ -33,13 +35,30 @@ import org.json.JSONObject
 class StockMarketPriceProvider(
     private val httpClient: MarketHttpClient,
     private val delayFn: suspend (Long) -> Unit = { millis -> delay(millis) },
+    private val amfiStore: AmfiNavIndexStore? = null,
 ) : MarketPriceProvider {
 
     @Inject
-    constructor(httpClient: MarketHttpClient) : this(
+    constructor(
+        httpClient: MarketHttpClient,
+        amfiStore: AmfiNavIndexStore,
+    ) : this(
         httpClient = httpClient,
         delayFn = { millis -> delay(millis) },
+        amfiStore = amfiStore,
     )
+
+    constructor(
+        httpClient: MarketHttpClient,
+        delayFn: suspend (Long) -> Unit = { millis -> delay(millis) },
+    ) : this(
+        httpClient = httpClient,
+        delayFn = delayFn,
+        amfiStore = null,
+    )
+
+    private val yahooRateLimitMutex = Mutex()
+    private var lastYahooCallAtMs: Long = 0L
 
     override val providerId: String = SOURCE_YAHOO
     override val supportedClasses: Set<AssetClass> = setOf(
@@ -61,9 +80,6 @@ class StockMarketPriceProvider(
         val errors = mutableListOf<AssetPriceError>()
 
         for ((index, asset) in assets.withIndex()) {
-            if (index > 0) {
-                delayFn(REQUEST_SPACING_MS)
-            }
             val outcome = fetchSingleAssetQuote(asset, fxRatesToBase, baseCurrency)
             outcome.quote?.let(quotes::add)
             outcome.patch?.takeIf { !it.isEmpty }?.let(patches::add)
@@ -71,7 +87,7 @@ class StockMarketPriceProvider(
             if (err != null) {
                 errors.add(err)
                 if (err is AssetPriceError.RateLimited) {
-                    // Circuit-break remaining batch to avoid worsening IP throttling
+                    // Circuit-break remaining batch after backoff retries still hit 429
                     assets.drop(index + 1).forEach { remaining ->
                         errors.add(AssetPriceError.RateLimited(remaining.id, err.retryAfterSeconds))
                     }
@@ -103,10 +119,21 @@ class StockMarketPriceProvider(
             return SingleAssetQuoteOutcome()
         }
 
-        val candidateSymbols = resolveCandidateSymbols(asset, ids)
-        if (candidateSymbols.isEmpty()) {
+        val resolution = resolveCandidateSymbols(asset, ids)
+        if (resolution.candidates.isEmpty()) {
+            // Secondary fallback: INF... ISINs misclassified under STOCK/OTHER may exist in AMFI NAV catalog
+            val isin = ids.isin?.takeIf { SAFE_ISIN_REGEX.matches(it) }
+            if (isin != null && isin.startsWith("INF", ignoreCase = true) && amfiStore != null) {
+                val amfiQuote = resolveFromAmfiByIsin(asset, isin, fxRatesToBase, baseCurrency)
+                if (amfiQuote != null) {
+                    return SingleAssetQuoteOutcome(
+                        quote = amfiQuote.first,
+                        patch = AssetIdentifierPatch(assetId = asset.id, amfiSchemeCode = amfiQuote.second),
+                    )
+                }
+            }
             return SingleAssetQuoteOutcome(
-                error = AssetPriceError.MissingIdentifier(
+                error = resolution.error ?: AssetPriceError.MissingIdentifier(
                     assetId = asset.id,
                     hint = "Add ticker or ISIN in Edit Details to enable live quotes.",
                 ),
@@ -114,7 +141,7 @@ class StockMarketPriceProvider(
         }
 
         var lastError: AssetPriceError? = null
-        for (candidate in candidateSymbols) {
+        for (candidate in resolution.candidates) {
             val result = fetchYahooChart(candidate.symbol, asset, fxRatesToBase, baseCurrency)
             if (result.quote != null) {
                 val patch = if (ids.yahooSymbol != candidate.symbol && candidate.shouldCache) {
@@ -133,68 +160,151 @@ class StockMarketPriceProvider(
         }
 
         return SingleAssetQuoteOutcome(
-            error = lastError ?: AssetPriceError.UnsupportedOrNotFound(asset.id, candidateSymbols.firstOrNull()?.symbol),
+            error = lastError ?: AssetPriceError.UnsupportedOrNotFound(asset.id, resolution.candidates.firstOrNull()?.symbol),
         )
+    }
+
+    private suspend fun resolveFromAmfiByIsin(
+        asset: AssetEntity,
+        isin: String,
+        fxRatesToBase: Map<String, BigDecimal>,
+        baseCurrency: String,
+    ): Pair<MarketQuote, String>? {
+        val index = amfiStore?.getOrRefreshIndex(forceRefresh = false)?.getOrNull() ?: return null
+        val match = index.byIsin[isin.uppercase()] ?: return null
+        val targetCurrency = asset.currency.trim().uppercase().takeIf { it.length == 3 } ?: "INR"
+        val convRate = MarketCurrencyConverter.conversionRate(
+            fromCurrency = "INR",
+            toCurrency = targetCurrency,
+            baseCurrency = baseCurrency,
+            fxRatesToBase = fxRatesToBase,
+        ) ?: return null
+        val fx = MarketCurrencyConverter.fxToBase(targetCurrency, baseCurrency, fxRatesToBase)
+        return MarketQuote(
+            assetId = asset.id,
+            unitPrice = match.nav.multiply(convRate),
+            previousClosePrice = asset.previousClosePrice,
+            currency = targetCurrency,
+            fxRateToBase = fx,
+            asOfTimestampMillis = System.currentTimeMillis(),
+            priceDate = match.navDate,
+            source = MutualFundNavProvider.SOURCE_AMFI,
+        ) to match.schemeCode
     }
 
     private suspend fun resolveCandidateSymbols(
         asset: AssetEntity,
         ids: com.openfolio.core.data.local.AssetIdentifiers,
-    ): List<SymbolCandidate> {
+    ): CandidateResolution {
         ids.yahooSymbol?.takeIf { it.isNotBlank() }?.let { explicit ->
-            return listOf(SymbolCandidate(explicit, inferExchangeFromSymbol(explicit), shouldCache = false))
+            return CandidateResolution(
+                candidates = listOf(SymbolCandidate(explicit, inferExchangeFromSymbol(explicit), shouldCache = false)),
+            )
         }
 
         val ticker = ids.ticker?.takeIf { SAFE_SYMBOL_REGEX.matches(it) }
         val isin = ids.isin?.takeIf { SAFE_ISIN_REGEX.matches(it) }
-        val isInr = asset.currency.equals("INR", ignoreCase = true) || isin?.startsWith("INE") == true
+        val hasIndianIsin = isin?.startsWith("IN", ignoreCase = true) == true
+        val hasForeignIsin = isin != null && !hasIndianIsin
+        val isInr = hasIndianIsin || (!hasForeignIsin && asset.currency.equals("INR", ignoreCase = true))
 
         if (ticker != null && KNOWN_SUFFIX_REGEX.containsMatchIn(ticker)) {
-            return listOf(SymbolCandidate(ticker, inferExchangeFromSymbol(ticker), shouldCache = true))
+            return CandidateResolution(
+                candidates = listOf(SymbolCandidate(ticker, inferExchangeFromSymbol(ticker), shouldCache = true)),
+            )
         }
 
         // If we have an ISIN (or INR ticker without exchange suffix), resolve via Yahoo Search first using ONLY ISIN/ticker
         val searchQuery = isin ?: ticker
+        var searchError: AssetPriceError? = null
         if (searchQuery != null && (isin != null || isInr)) {
-            val searched = searchYahooSymbol(searchQuery, preferIndianExchange = isInr)
-            if (searched != null) {
+            val searchResult = searchYahooSymbol(asset.id, searchQuery, preferIndianExchange = isInr)
+            if (searchResult.candidate != null) {
+                val searched = searchResult.candidate
                 val candidates = mutableListOf(searched)
                 if (ticker != null && isInr && searched.symbol != "$ticker.NS") {
                     candidates.add(SymbolCandidate("$ticker.NS", "NSE", shouldCache = true))
                 }
-                return candidates
+                return CandidateResolution(candidates = candidates)
             }
+            searchError = searchResult.error
         }
 
         if (ticker != null) {
-            return if (isInr) {
-                listOf(
-                    SymbolCandidate("$ticker.NS", "NSE", shouldCache = true),
-                    SymbolCandidate("$ticker.BO", "BSE", shouldCache = true),
-                )
+            val fallbackCandidates = if (isInr) {
+                buildList {
+                    add(SymbolCandidate("$ticker.NS", "NSE", shouldCache = true))
+                    add(SymbolCandidate("$ticker.BO", "BSE", shouldCache = true))
+                    if (!hasIndianIsin) {
+                        add(SymbolCandidate(ticker, ids.exchange ?: "GLOBAL", shouldCache = true))
+                    }
+                }
             } else {
                 listOf(SymbolCandidate(ticker, ids.exchange ?: "US", shouldCache = true))
             }
+            return CandidateResolution(candidates = fallbackCandidates)
         }
 
-        return emptyList()
+        if (isin != null) {
+            return CandidateResolution(
+                error = searchError ?: AssetPriceError.UnsupportedOrNotFound(asset.id, isin),
+            )
+        }
+
+        return CandidateResolution()
     }
 
+    private suspend fun throttledYahooGet(url: String): MarketHttpResponse =
+        yahooRateLimitMutex.withLock {
+            val now = System.currentTimeMillis()
+            val remainingWait = REQUEST_SPACING_MS - (now - lastYahooCallAtMs)
+            if (remainingWait > 0L) {
+                delayFn(remainingWait)
+            }
+            try {
+                httpClient.get(url)
+            } finally {
+                lastYahooCallAtMs = System.currentTimeMillis()
+            }
+        }
+
     private suspend fun searchYahooSymbol(
+        assetId: String,
         publicQuery: String,
         preferIndianExchange: Boolean,
-    ): SymbolCandidate? {
+    ): YahooSearchResult {
         val encoded = URLEncoder.encode(publicQuery, StandardCharsets.UTF_8.name())
-        val url = "https://query1.finance.yahoo.com/v1/finance/search?q=$encoded&quotesCount=8&newsCount=0"
-        return try {
-            val resp = httpClient.get(url)
-            if (resp.statusCode !in 200..299) return null
-            parseYahooSearchBestSymbol(resp.body, preferIndianExchange)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            null
+        val hosts = listOf("query1.finance.yahoo.com", "query2.finance.yahoo.com")
+        var lastError: AssetPriceError? = null
+
+        for ((idx, host) in hosts.withIndex()) {
+            val url = "https://$host/v1/finance/search?q=$encoded&quotesCount=8&newsCount=0"
+            try {
+                val resp = throttledYahooGet(url)
+                when {
+                    resp.statusCode in 200..299 -> {
+                        val candidate = parseYahooSearchBestSymbol(resp.body, preferIndianExchange)
+                        return YahooSearchResult(candidate = candidate)
+                    }
+                    resp.statusCode == 429 -> {
+                        lastError = AssetPriceError.RateLimited(assetId, resp.retryAfterSeconds)
+                        if (idx < hosts.lastIndex) {
+                            val backoffMs = ((resp.retryAfterSeconds ?: 2L) * 1000L)
+                                .coerceIn(MIN_429_BACKOFF_MS, MAX_429_BACKOFF_MS)
+                            delayFn(backoffMs)
+                        }
+                    }
+                    else -> {
+                        lastError = AssetPriceError.NetworkError(assetId, "Yahoo search HTTP ${resp.statusCode}")
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastError = AssetPriceError.NetworkError(assetId, t.message ?: "Yahoo search network error")
+            }
         }
+        return YahooSearchResult(error = lastError)
     }
 
     internal fun parseYahooSearchBestSymbol(
@@ -233,10 +343,10 @@ class StockMarketPriceProvider(
         val hosts = listOf("query1.finance.yahoo.com", "query2.finance.yahoo.com")
         var lastError: AssetPriceError? = null
 
-        for (host in hosts) {
+        for ((idx, host) in hosts.withIndex()) {
             val url = "https://$host/v8/finance/chart/$encoded?interval=1d&range=5d"
             try {
-                val resp = httpClient.get(url)
+                val resp = throttledYahooGet(url)
                 when {
                     resp.statusCode in 200..299 -> {
                         val quote = parseYahooChartResponse(
@@ -254,6 +364,11 @@ class StockMarketPriceProvider(
                     }
                     resp.statusCode == 429 -> {
                         lastError = AssetPriceError.RateLimited(asset.id, resp.retryAfterSeconds)
+                        if (idx < hosts.lastIndex) {
+                            val backoffMs = ((resp.retryAfterSeconds ?: 2L) * 1000L)
+                                .coerceIn(MIN_429_BACKOFF_MS, MAX_429_BACKOFF_MS)
+                            delayFn(backoffMs)
+                        }
                     }
                     resp.statusCode == 404 -> {
                         return ChartFetchResult(error = AssetPriceError.UnsupportedOrNotFound(asset.id, symbol))
@@ -286,13 +401,16 @@ class StockMarketPriceProvider(
 
         val regularPriceRaw = meta.optDouble("regularMarketPrice", Double.NaN)
         if (regularPriceRaw.isNaN() || regularPriceRaw <= 0.0) return null
-        val rawPrice = BigDecimal.valueOf(regularPriceRaw)
+        val rawPriceUnscaled = BigDecimal.valueOf(regularPriceRaw)
+        val rawCurrency = meta.optString("currency", asset.currency).trim()
+        val isSubUnitPence = rawCurrency == "GBp" || rawCurrency == "GBX"
+        val rawPrice = if (isSubUnitPence) rawPriceUnscaled.divide(BigDecimal("100"), 6, RoundingMode.HALF_UP) else rawPriceUnscaled
 
-        val quoteCurrency = meta.optString("currency", asset.currency)
-            .trim()
-            .uppercase()
-            .takeIf { it.length == 3 }
-            ?: asset.currency
+        val quoteCurrency = when {
+            isSubUnitPence -> "GBP"
+            rawCurrency.uppercase().length == 3 -> rawCurrency.uppercase()
+            else -> asset.currency
+        }
 
         val targetCurrency = asset.currency.trim().uppercase().takeIf { it.length == 3 } ?: quoteCurrency
         val convRate = MarketCurrencyConverter.conversionRate(
@@ -311,7 +429,9 @@ class StockMarketPriceProvider(
         )
         val priceDate = Instant.ofEpochMilli(asOfMillis).atZone(exchangeZone).toLocalDate()
 
-        val rawPrevClose = resolvePreviousTradingClose(first, meta, priceDate, exchangeZone)
+        val rawPrevClose = resolvePreviousTradingClose(first, meta, priceDate, exchangeZone)?.let {
+            if (isSubUnitPence) it.divide(BigDecimal("100"), 6, RoundingMode.HALF_UP) else it
+        }
         val prevClose = rawPrevClose?.multiply(convRate)?.setScale(4, RoundingMode.HALF_UP)
         val fx = MarketCurrencyConverter.fxToBase(targetCurrency, baseCurrency, fxRatesToBase)
 
@@ -392,9 +512,21 @@ class StockMarketPriceProvider(
         val error: AssetPriceError? = null,
     )
 
+    private data class YahooSearchResult(
+        val candidate: SymbolCandidate? = null,
+        val error: AssetPriceError? = null,
+    )
+
+    private data class CandidateResolution(
+        val candidates: List<SymbolCandidate> = emptyList(),
+        val error: AssetPriceError? = null,
+    )
+
     companion object {
         const val SOURCE_YAHOO = "YAHOO_FINANCE"
-        private const val REQUEST_SPACING_MS = 120L
+        private const val REQUEST_SPACING_MS = 500L
+        private const val MIN_429_BACKOFF_MS = 1_500L
+        private const val MAX_429_BACKOFF_MS = 4_000L
         private val SAFE_SYMBOL_REGEX = Regex("^[A-Z0-9._\\-&]{1,20}$")
         private val SAFE_ISIN_REGEX = Regex("^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
         private val KNOWN_SUFFIX_REGEX = Regex("\\.(NS|BO|L|TO|AX|SI|PA|DE|HK|KS|T)$", RegexOption.IGNORE_CASE)

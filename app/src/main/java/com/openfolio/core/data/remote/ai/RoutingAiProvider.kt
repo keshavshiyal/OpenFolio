@@ -14,9 +14,15 @@ class RoutingAiProvider @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val geminiAiProvider: GeminiAiProvider,
     private val grokAiProvider: GrokAiProvider,
-) : ContextualAiProvider {
+) : ContextualAiProvider, IdentifierLookupAiProvider {
 
     private fun activeProvider(): ContextualAiProvider =
+        when (settingsRepository.getAiProviderType()) {
+            AiProviderType.GEMINI -> geminiAiProvider
+            AiProviderType.GROK -> grokAiProvider
+        }
+
+    private fun activeLookupProvider(): IdentifierLookupAiProvider =
         when (settingsRepository.getAiProviderType()) {
             AiProviderType.GEMINI -> geminiAiProvider
             AiProviderType.GROK -> grokAiProvider
@@ -48,6 +54,17 @@ class RoutingAiProvider @Inject constructor(
             apiKey = apiKey,
             documentId = documentId,
             priorContext = priorContext,
+            modelName = modelName,
+        )
+
+    override suspend fun lookupAssetIdentifiers(
+        assets: List<AiAssetLookupQuery>,
+        apiKey: String,
+        modelName: String?,
+    ): Result<List<AiAssetIdentifierMatch>> =
+        activeLookupProvider().lookupAssetIdentifiers(
+            assets = assets,
+            apiKey = apiKey,
             modelName = modelName,
         )
 }

@@ -52,6 +52,65 @@ data class AmfiNavIndex(
             .take(limit)
             .toList()
     }
+
+    fun findBestSchemeByName(rawName: String): AmfiSchemeQuote? {
+        val queryTokens = tokenizeForMatch(rawName)
+        if (queryTokens.isEmpty()) return null
+        val prefersDirect = "direct" in queryTokens
+        val prefersRegular = "regular" in queryTokens
+        val prefersIdcw = "idcw" in queryTokens || "dividend" in queryTokens
+        val prefersGrowth = "growth" in queryTokens || !prefersIdcw
+
+        var best: AmfiSchemeQuote? = null
+        var bestScore = 0.0
+
+        for (entry in allSchemes) {
+            val schemeTokens = tokenizeForMatch(entry.schemeName)
+            if (schemeTokens.isEmpty()) continue
+            val matched = queryTokens.count { it in schemeTokens }
+            if (matched == 0) continue
+            val recall = matched.toDouble() / queryTokens.size
+            if (queryTokens.size >= 2 && recall < 0.6) continue
+            if (queryTokens.size == 1 && matched < 1) continue
+
+            val precision = matched.toDouble() / schemeTokens.size
+            var score = (recall * 0.72) + (precision * 0.28)
+            val entryLower = entry.schemeName.lowercase()
+            if (prefersDirect && entryLower.contains("direct")) score += 0.12
+            if (prefersRegular && entryLower.contains("regular")) score += 0.12
+            if (prefersGrowth && entryLower.contains("growth")) score += 0.08
+            if (prefersIdcw && (entryLower.contains("idcw") || entryLower.contains("dividend"))) score += 0.08
+            // Mildly prefer Direct Growth when plan/option unspecified
+            if (!prefersDirect && !prefersRegular && entryLower.contains("direct")) score += 0.02
+
+            if (score > bestScore) {
+                bestScore = score
+                best = entry
+            }
+        }
+        return if (bestScore >= 0.58) best else null
+    }
+
+    private fun tokenizeForMatch(raw: String): Set<String> = raw.lowercase()
+        .replace(Regex("[^a-z0-9\\s]"), " ")
+        .split(Regex("\\s+"))
+        .filter { it.isNotBlank() && it !in STOP_WORDS }
+        .map { tok -> TOKEN_SYNONYMS[tok] ?: tok }
+        .toSet()
+
+    private companion object {
+        val STOP_WORDS = setOf("fund", "mutual", "plan", "option", "scheme", "the", "of", "and")
+        val TOKEN_SYNONYMS = mapOf(
+            "dir" to "direct",
+            "reg" to "regular",
+            "gr" to "growth",
+            "div" to "idcw",
+            "dividend" to "idcw",
+            "pru" to "prudential",
+            "cap" to "cap",
+            "mf" to "mutual",
+        )
+    }
 }
 
 /**
@@ -92,19 +151,29 @@ class AmfiNavIndexStore internal constructor(
         }
 
         return try {
+            var lastStatus = 0
             val entries = mutableListOf<AmfiSchemeQuote>()
-            val statusCode = httpClient.streamLines(AMFI_NAV_ALL_URL) { line ->
-                parseNavAllLine(line)?.let(entries::add)
+            for (feedUrl in listOf(PORTAL_NAV_ALL_URL, AMFI_NAV_ALL_URL)) {
+                entries.clear()
+                lastStatus = runCatching {
+                    httpClient.streamLines(feedUrl) { line ->
+                        parseNavAllLine(line)?.let(entries::add)
+                    }
+                }.getOrElse { ce ->
+                    if (ce is CancellationException) throw ce
+                    0
+                }
+                if (lastStatus in 200..299 && entries.isNotEmpty()) {
+                    val index = buildIndex(entries, nowMillis)
+                    saveToDisk(index)
+                    memoryIndex = index
+                    return Result.success(index)
+                }
             }
-            if (statusCode in 200..299 && entries.isNotEmpty()) {
-                val index = buildIndex(entries, nowMillis)
-                saveToDisk(index)
-                memoryIndex = index
-                Result.success(index)
-            } else if (cached != null) {
+            if (cached != null) {
                 Result.success(cached)
             } else {
-                Result.failure(IllegalStateException("AMFI feed returned HTTP $statusCode with ${entries.size} schemes."))
+                Result.failure(IllegalStateException("AMFI feed returned HTTP $lastStatus with ${entries.size} schemes."))
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -184,11 +253,12 @@ class AmfiNavIndexStore internal constructor(
     }
 
     companion object {
+        const val PORTAL_NAV_ALL_URL = "https://portal.amfiindia.com/spages/NAVAll.txt"
         const val AMFI_NAV_ALL_URL = "https://www.amfiindia.com/spages/NAVAll.txt"
         private const val HEADER_PREFIX = "#FETCHED_AT="
         private val IST_ZONE = ZoneId.of("Asia/Kolkata")
         private val AMFI_PUBLISH_CUTOFF = LocalTime.of(21, 30)
-        private val AMFI_DATE_FORMAT = DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH)
+        private val AMFI_DATE_FORMAT = DateTimeFormatter.ofPattern("d-MMM-yyyy", Locale.ENGLISH)
         private val ISIN_REGEX = Regex("^IN[A-Z0-9]{10}$")
 
         /**
@@ -219,17 +289,29 @@ class AmfiNavIndexStore internal constructor(
 
             val isin1 = normalizeIsin(parts[1])
             val isin2 = normalizeIsin(parts[2])
-            val name = parts[3].trim().takeIf(String::isNotBlank) ?: return null
-            val navStr = parts[4].trim().replace(",", "")
+            val baseName = parts[3].trim().takeIf(String::isNotBlank) ?: return null
+
+            // Supports both legacy 6-column format (...;Scheme Name;NAV;Date) and
+            // current 8-column format (...;Scheme Name;Plan;Option;NAV;Date).
+            val navStr = parts[parts.size - 2].trim().replace(",", "")
             val nav = navStr.toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO } ?: return null
-            val date = runCatching { LocalDate.parse(parts[5].trim(), AMFI_DATE_FORMAT) }.getOrNull()
+            val date = runCatching { LocalDate.parse(parts[parts.size - 1].trim(), AMFI_DATE_FORMAT) }.getOrNull()
                 ?: return null
+
+            val displayName = if (parts.size >= 8) {
+                val extras = parts.subList(4, parts.size - 2)
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() && it != "-" && !baseName.contains(it, ignoreCase = true) }
+                if (extras.isEmpty()) baseName else "$baseName - ${extras.joinToString(" - ")}"
+            } else {
+                baseName
+            }
 
             return AmfiSchemeQuote(
                 schemeCode = code,
                 isinPrimary = isin1,
                 isinReinvestment = isin2,
-                schemeName = name,
+                schemeName = displayName,
                 nav = nav,
                 navDate = date,
             )

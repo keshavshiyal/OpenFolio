@@ -25,7 +25,7 @@ class GrokAiProvider internal constructor(
     private val delayFn: suspend (Long) -> Unit,
     private val defaultModelName: String = DEFAULT_MODEL_NAME,
     private val httpPostFn: (suspend (endpointUrl: String, apiKey: String, requestBody: String) -> AiHttpPostResult)? = null,
-) : ContextualAiProvider {
+) : ContextualAiProvider, IdentifierLookupAiProvider {
 
     @Inject
     constructor() : this(
@@ -65,10 +65,7 @@ class GrokAiProvider internal constructor(
         }.toString()
     }
 
-    internal fun parseChatCompletionResponseJson(
-        responseBody: String,
-        documentId: String,
-    ): ParsedAiResponse {
+    internal fun extractChatCompletionContent(responseBody: String): Pair<String, String> {
         val root = JSONObject(responseBody)
         val choices = root.optJSONArray("choices")
         if (choices == null || choices.length() == 0) {
@@ -83,6 +80,14 @@ class GrokAiProvider internal constructor(
         if (finishReason == FINISH_REASON_CONTENT_FILTER) {
             throw IllegalStateException("Content generation blocked by Grok safety filter.")
         }
+        return content to finishReason
+    }
+
+    internal fun parseChatCompletionResponseJson(
+        responseBody: String,
+        documentId: String,
+    ): ParsedAiResponse {
+        val (content, finishReason) = extractChatCompletionContent(responseBody)
 
         if (finishReason == FINISH_REASON_LENGTH) {
             if (content.isBlank()) {
@@ -223,6 +228,46 @@ class GrokAiProvider internal constructor(
                     Log.e("GrokAiProvider", "Grok API call failed: ${exception::class.java.simpleName}")
                 }
             }
+            Result.failure(exception)
+        }
+    }
+
+    override suspend fun lookupAssetIdentifiers(
+        assets: List<AiAssetLookupQuery>,
+        apiKey: String,
+        modelName: String?,
+    ): Result<List<AiAssetIdentifierMatch>> = withContext(Dispatchers.IO) {
+        try {
+            if (assets.isEmpty()) return@withContext Result.success(emptyList())
+            require(apiKey.isNotBlank()) { "Grok API key must not be blank." }
+
+            val resolvedModelName = resolveModelName(modelName)
+            val requestBody = buildChatCompletionRequestJson(
+                modelName = resolvedModelName,
+                systemPrompt = AiExtractionCodec.buildIdentifierLookupSystemPrompt(),
+                userPrompt = AiExtractionCodec.buildIdentifierLookupUserPrompt(assets),
+            )
+            val endpointUrl = buildEndpointUrl()
+            val matches = AiExtractionCodec.executeWithRetry(delayFn = delayFn) {
+                val httpResult = httpPostFn?.invoke(endpointUrl, apiKey, requestBody)
+                    ?: AiExtractionCodec.executeHttpPost(
+                        endpointUrl = endpointUrl,
+                        headers = mapOf("Authorization" to "Bearer $apiKey"),
+                        requestBody = requestBody,
+                    )
+                if (httpResult.statusCode !in 200..299) {
+                    throw AiApiHttpException(
+                        statusCode = httpResult.statusCode,
+                        message = parseHttpErrorMessage(httpResult.statusCode, httpResult.body),
+                    )
+                }
+                val (content, _) = extractChatCompletionContent(httpResult.body)
+                AiExtractionCodec.parseIdentifierLookupResponse(content)
+            }
+            Result.success(matches)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (exception: Throwable) {
             Result.failure(exception)
         }
     }

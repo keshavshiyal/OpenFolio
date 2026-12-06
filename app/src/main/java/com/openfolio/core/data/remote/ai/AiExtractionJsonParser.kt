@@ -5,6 +5,7 @@ import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.utils.AssetNameNormalizer
 import com.openfolio.core.utils.DateParser
 import com.openfolio.core.utils.FinancialNumberParser
+import com.openfolio.core.utils.PiiRedactor
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
@@ -475,4 +476,116 @@ internal object AiExtractionCodec {
         - sourcePage (integer, optional): The page number (N) from the "--- PAGE N ---" header where this transaction appears.
         - confidence (integer 0-100): Assign a confidence score of 95-100 if you clearly find the asset name, quantity, and price. Assign 80-94 if one field is missing. Assign below 80 only if the data is ambiguous.
         """.trimIndent()
+
+    fun buildIdentifierLookupSystemPrompt(): String =
+        """
+        You are a financial security reference-data specialist. Given a list of public security/asset names, classes, and currencies, identify their official public market identifiers.
+        Return ONLY valid JSON without markdown fences or prose:
+        {
+          "matches": [
+            {
+              "assetId": "exact assetId from input",
+              "isin": "12-char ISIN if known (e.g. INE002A01018 or INF879O01027), else null",
+              "ticker": "exchange trading symbol without suffix (e.g. RELIANCE, AAPL, BTC), else null",
+              "yahooSymbol": "Yahoo Finance chart symbol (e.g. RELIANCE.NS, TCS.NS, AAPL, GOLDBEES.NS), else null",
+              "amfiSchemeCode": "numeric AMFI scheme code for Indian MUTUAL_FUND (e.g. 122639), else null",
+              "coingeckoId": "lowercase CoinGecko coin id for CRYPTO (e.g. bitcoin, ethereum), else null",
+              "exchange": "primary exchange (e.g. NSE, BSE, NASDAQ, NYSE, AMFI, COINGECKO), else null",
+              "confidence": 90
+            }
+          ]
+        }
+
+        Rules:
+        1. Only provide identifiers you are confident match the exact asset (never guess random ISINs or scheme codes).
+        2. For Indian equities/ETFs/REITs/SGBs (currency INR), prefer NSE `.NS` Yahoo symbols (or `.BO` if BSE-only).
+        3. For Indian Mutual Funds, prioritize `amfiSchemeCode` and `isin` (`INF...`), distinguishing Direct vs Regular and Growth vs IDCW if indicated.
+        4. For Crypto, prioritize lowercase `coingeckoId` and uppercase `ticker`.
+        5. If an existing ISIN or ticker is provided in input, preserve or refine it and resolve the missing Yahoo symbol / AMFI code.
+        """.trimIndent()
+
+    fun buildIdentifierLookupUserPrompt(assets: List<AiAssetLookupQuery>): String {
+        val array = JSONArray()
+        for (item in assets) {
+            array.put(
+                JSONObject().apply {
+                    put("assetId", item.assetId)
+                    put("name", PiiRedactor.redactForAi(item.displayName).trim())
+                    put("assetClass", item.assetClass)
+                    put("currency", item.currency)
+                    item.existingIsin?.takeIf(String::isNotBlank)?.let { put("existingIsin", it) }
+                    item.existingTicker?.takeIf(String::isNotBlank)?.let { put("existingTicker", it) }
+                },
+            )
+        }
+        return JSONObject().put("assets", array).toString()
+    }
+
+    fun parseIdentifierLookupResponse(responseText: String): List<AiAssetIdentifierMatch> {
+        var cleaned = responseText.trim()
+            .removePrefix("```json")
+            .removePrefix("```JSON")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+
+        val firstBrace = cleaned.indexOf('{')
+        val firstBracket = cleaned.indexOf('[')
+        val objects: List<JSONObject> = when {
+            firstBrace >= 0 && (firstBracket < 0 || firstBrace < firstBracket) -> {
+                val sliced = cleaned.substring(firstBrace)
+                val obj = runCatching { JSONObject(sliced) }.getOrNull()
+                val arr = obj?.optJSONArray("matches") ?: obj?.optJSONArray("assets")
+                if (arr != null) {
+                    buildList(arr.length()) {
+                        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(::add)
+                    }
+                } else {
+                    salvageCompleteJsonObjects(sliced)
+                }
+            }
+            firstBracket >= 0 -> {
+                val sliced = cleaned.substring(firstBracket)
+                val arr = runCatching { JSONArray(sliced) }.getOrNull()
+                if (arr != null) {
+                    buildList(arr.length()) {
+                        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(::add)
+                    }
+                } else {
+                    salvageCompleteJsonObjects(sliced)
+                }
+            }
+            else -> emptyList()
+        }
+
+        return objects.mapNotNull { obj ->
+            val assetId = obj.optClean("assetId") ?: obj.optClean("id") ?: return@mapNotNull null
+            val rawIsin = obj.optClean("isin")?.uppercase()
+            val validIsin = rawIsin?.let(AssetNameNormalizer::extractIsin)
+            val ticker = obj.optClean("ticker")?.uppercase()?.takeIf { it.length in 1..20 && !it.contains(' ') }
+            val yahooSymbol = obj.optClean("yahooSymbol")?.uppercase()?.takeIf { it.length in 1..24 && !it.contains(' ') }
+            val amfiCode = obj.optClean("amfiSchemeCode")?.filter(Char::isDigit)?.takeIf(String::isNotBlank)
+            val coingeckoId = obj.optClean("coingeckoId")?.lowercase()?.takeIf { it.matches(Regex("^[a-z0-9-]{1,64}$")) }
+            val exchange = obj.optClean("exchange")?.uppercase()
+            val confidence = obj.optInt("confidence", 80).coerceIn(0, 100)
+
+            if (validIsin == null && ticker == null && yahooSymbol == null && amfiCode == null && coingeckoId == null) {
+                return@mapNotNull null
+            }
+
+            AiAssetIdentifierMatch(
+                assetId = assetId,
+                isin = validIsin,
+                ticker = ticker,
+                yahooSymbol = yahooSymbol,
+                amfiSchemeCode = amfiCode,
+                coingeckoId = coingeckoId,
+                exchange = exchange,
+                confidence = confidence,
+            )
+        }
+    }
+
+    private fun JSONObject.optClean(key: String): String? =
+        optString(key, "").trim().takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
 }

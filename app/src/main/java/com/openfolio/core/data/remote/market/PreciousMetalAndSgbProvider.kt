@@ -164,9 +164,71 @@ class PreciousMetalAndSgbProvider(
         val primary = fetchFromGoldPriceOrg(metal, currency, goldBasis)
         if (primary != null) return primary
 
+        // Secondary: gold-api.com keyless spot JSON in USD/oz * FX (avoids Yahoo rate-limit contention)
+        val secondary = fetchFromGoldApi(metal, currency, goldBasis, fxRatesToBase, baseCurrency)
+        if (secondary != null) return secondary
+
         // Fallback: Yahoo Finance futures GC=F (Gold) / SI=F (Silver) in USD/oz * FX
         return fetchFromYahooFutures(metal, currency, goldBasis, fxRatesToBase, baseCurrency)
     }
+
+    private suspend fun fetchFromGoldApi(
+        metal: MetalKind,
+        currency: String,
+        goldBasis: GoldPriceBasis,
+        fxRatesToBase: Map<String, BigDecimal>,
+        baseCurrency: String,
+    ): SpotPerGram? {
+        val code = if (metal == MetalKind.GOLD) "XAU" else "XAG"
+        val url = "https://api.gold-api.com/price/$code"
+        return try {
+            val resp = httpClient.get(url)
+            if (resp.statusCode !in 200..299) return null
+            parseGoldApiResponse(resp.body, metal, currency, goldBasis, fxRatesToBase, baseCurrency)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    internal fun parseGoldApiResponse(
+        body: String,
+        metal: MetalKind,
+        currency: String,
+        goldBasis: GoldPriceBasis,
+        fxRatesToBase: Map<String, BigDecimal>,
+        baseCurrency: String,
+    ): SpotPerGram? = runCatching {
+        val root = JSONObject(body)
+        val usdOzPrice = root.optDouble("price", Double.NaN).takeIf { !it.isNaN() && it > 0.0 } ?: return null
+        val usdToTarget = MarketCurrencyConverter.conversionRate(
+            fromCurrency = "USD",
+            toCurrency = currency,
+            baseCurrency = baseCurrency,
+            fxRatesToBase = fxRatesToBase,
+        ) ?: return null
+
+        var perGram = BigDecimal.valueOf(usdOzPrice)
+            .multiply(usdToTarget)
+            .divide(TROY_OUNCE_GRAMS, 2, RoundingMode.HALF_UP)
+        var source = SOURCE_GOLD_SPOT
+
+        if (metal == MetalKind.GOLD && currency.equals("INR", ignoreCase = true) && goldBasis == GoldPriceBasis.INDIA_LANDED_PARITY) {
+            perGram = perGram.multiply(INDIA_LANDED_MULTIPLIER).setScale(2, RoundingMode.HALF_UP)
+            source = SOURCE_GOLD_INDIA_PARITY
+        }
+
+        val now = nowMillisProvider()
+        val today = Instant.ofEpochMilli(now).atZone(ZoneOffset.UTC).toLocalDate()
+        SpotPerGram(
+            pricePerGram = perGram,
+            prevClosePerGram = null,
+            timestampMillis = now,
+            priceDate = today,
+            source = source,
+        )
+    }.getOrNull()
 
     private suspend fun fetchFromGoldPriceOrg(
         metal: MetalKind,

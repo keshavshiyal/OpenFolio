@@ -483,4 +483,98 @@ class SettingsViewModelTest {
         verify(scheduler).cancelPeriodicSync()
         verify(syncUseCase).syncPortfolioPrices(forceRefresh = true, targetAssetIds = null)
     }
+
+    @Test
+    fun identifierResolutionWorkflowResolvesTogglesAndAppliesSelectedSuggestions() = runTest {
+        val resolver = mock<com.openfolio.core.domain.market.ResolveAssetIdentifiersUseCase>()
+        val syncUseCase = mock<com.openfolio.core.domain.market.MarketPriceSyncUseCase>()
+        whenever(syncUseCase.syncState).thenReturn(MutableStateFlow(com.openfolio.core.domain.market.MarketSyncState()))
+
+        val stockSuggestion = com.openfolio.core.domain.market.AssetIdentifierSuggestion(
+            assetId = "a_stock",
+            assetName = "Infosys Limited",
+            assetClass = com.openfolio.core.data.local.entity.AssetClass.STOCK,
+            currency = "INR",
+            currentIdentifiers = com.openfolio.core.data.local.AssetIdentifiers(),
+            suggestedTicker = "INFY",
+            suggestedYahooSymbol = "INFY.NS",
+            confidence = 92,
+            sourceLabel = "Yahoo Search",
+            isVerifiedOnline = true,
+            verificationNote = "Live quote: 1910.25",
+        )
+        val mfSuggestion = com.openfolio.core.domain.market.AssetIdentifierSuggestion(
+            assetId = "a_mf",
+            assetName = "Parag Parikh Flexi Cap",
+            assetClass = com.openfolio.core.data.local.entity.AssetClass.MUTUAL_FUND,
+            currency = "INR",
+            currentIdentifiers = com.openfolio.core.data.local.AssetIdentifiers(),
+            suggestedAmfiSchemeCode = "122639",
+            suggestedIsin = "INF879O01027",
+            confidence = 65,
+            sourceLabel = "Gemini AI",
+            isVerifiedOnline = false,
+            verificationNote = "Unverified",
+        )
+        val candidateEntity = com.openfolio.core.data.local.entity.AssetEntity(
+            id = "a_stock",
+            assetClass = com.openfolio.core.data.local.entity.AssetClass.STOCK,
+            displayName = "Infosys Limited",
+        )
+        whenever(resolver.findCandidateAssets(includeUnquotedWithPartialId = true))
+            .thenReturn(listOf(candidateEntity, candidateEntity.copy(id = "a_mf")))
+            .thenReturn(listOf(candidateEntity.copy(id = "a_mf")))
+        whenever(resolver.resolveIdentifiers(mode = com.openfolio.core.domain.market.IdentifierLookupMode.PUBLIC_CATALOG))
+            .thenReturn(
+                Result.success(
+                    com.openfolio.core.domain.market.IdentifierResolutionResult(
+                        suggestions = listOf(stockSuggestion, mfSuggestion),
+                        scannedAssetCount = 2,
+                        statusMessage = "Found 2 matches (1 verified live).",
+                    ),
+                ),
+            )
+        whenever(resolver.applySuggestions(listOf(stockSuggestion))).thenReturn(1)
+        whenever(syncUseCase.syncPortfolioPrices(forceRefresh = true, targetAssetIds = setOf("a_stock")))
+            .thenReturn(com.openfolio.core.domain.market.MarketSyncSummary(updatedCount = 1, statusMessage = "Updated 1 holding"))
+
+        val viewModel = SettingsViewModel(
+            settingsRepository = repository,
+            databaseExporter = databaseExporter,
+            context = context,
+            ioDispatcher = testDispatcher,
+            marketPriceSyncUseCase = syncUseCase,
+            resolveAssetIdentifiersUseCase = resolver,
+        )
+        advanceUntilIdle()
+
+        assertEquals(2, viewModel.uiState.value.candidateIdentifierAssetsCount)
+
+        viewModel.resolveMissingIdentifiers(com.openfolio.core.domain.market.IdentifierLookupMode.PUBLIC_CATALOG)
+        advanceUntilIdle()
+
+        assertEquals(2, viewModel.uiState.value.identifierSuggestions.size)
+        // Verified high-confidence match auto-selected; low-confidence unverified excluded by default
+        assertEquals(setOf("a_stock"), viewModel.uiState.value.selectedSuggestionAssetIds)
+
+        viewModel.toggleIdentifierSuggestionSelection("a_mf")
+        assertEquals(setOf("a_stock", "a_mf"), viewModel.uiState.value.selectedSuggestionAssetIds)
+        viewModel.toggleIdentifierSuggestionSelection("a_mf")
+        assertEquals(setOf("a_stock"), viewModel.uiState.value.selectedSuggestionAssetIds)
+
+        viewModel.applySelectedIdentifierSuggestions(syncPricesAfter = true)
+        advanceUntilIdle()
+
+        verify(resolver).applySuggestions(listOf(stockSuggestion))
+        verify(syncUseCase).syncPortfolioPrices(forceRefresh = true, targetAssetIds = setOf("a_stock"))
+        assertEquals(listOf(mfSuggestion), viewModel.uiState.value.identifierSuggestions)
+        assertEquals(1, viewModel.uiState.value.candidateIdentifierAssetsCount)
+        assertTrue(viewModel.uiState.value.identifierResolutionMessage?.contains("Updated 1 holding") == true)
+
+        whenever(resolver.resolveIdentifiers(mode = com.openfolio.core.domain.market.IdentifierLookupMode.AI_ASSISTED))
+            .thenReturn(Result.failure(IllegalStateException("Gemini key missing")))
+        viewModel.resolveMissingIdentifiers(com.openfolio.core.domain.market.IdentifierLookupMode.AI_ASSISTED)
+        advanceUntilIdle()
+        assertEquals("Gemini key missing", viewModel.uiState.value.identifierResolutionError)
+    }
 }

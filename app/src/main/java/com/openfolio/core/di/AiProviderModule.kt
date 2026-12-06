@@ -1,6 +1,7 @@
 package com.openfolio.core.di
 
 import com.openfolio.core.data.remote.ai.AiProvider
+import com.openfolio.core.data.remote.ai.IdentifierLookupAiProvider
 import com.openfolio.core.data.remote.ai.RoutingAiProvider
 import dagger.Binds
 import dagger.Module
@@ -16,4 +17,10 @@ abstract class AiProviderModule {
     abstract fun bindAiProvider(
         provider: RoutingAiProvider,
     ): AiProvider
+
+    @Binds
+    @Singleton
+    abstract fun bindIdentifierLookupAiProvider(
+        provider: RoutingAiProvider,
+    ): IdentifierLookupAiProvider
 }

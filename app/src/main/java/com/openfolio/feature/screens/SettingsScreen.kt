@@ -24,11 +24,14 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,6 +58,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SettingsBrightness
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
@@ -70,6 +74,8 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -119,7 +125,9 @@ import com.openfolio.core.data.local.export.CsvReportType
 import com.openfolio.core.data.remote.ai.AiProviderType
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.data.repository.ThemeMode
+import com.openfolio.core.domain.market.AssetIdentifierSuggestion
 import com.openfolio.core.domain.market.GoldPriceBasis
+import com.openfolio.core.domain.market.IdentifierLookupMode
 import com.openfolio.core.ui.components.CircleHeaderIconButton
 import com.openfolio.core.ui.components.GroupedListCard
 import com.openfolio.core.ui.components.OpenFolioScreenHeader
@@ -128,7 +136,9 @@ import com.openfolio.core.ui.components.StatusPill
 import com.openfolio.core.ui.components.currencySymbolFor
 import com.openfolio.core.ui.components.withTabularFigures
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
+import com.openfolio.feature.assets.toDisplayTitle
 import com.openfolio.feature.settings.SettingsEvent
+import com.openfolio.feature.settings.SettingsUiState
 import com.openfolio.feature.settings.SettingsViewModel
 import kotlinx.coroutines.launch
 
@@ -142,6 +152,7 @@ private enum class BackupExportMode {
 
 private enum class SettingsSheet {
     CURRENCY,
+    IDENTIFIER_LOOKUP,
     ENCRYPTED_BACKUP,
     JSON_EXPORT,
     LEGAL_DOSSIER,
@@ -539,6 +550,25 @@ fun SettingsScreen(
                         text = "Privacy preserved: only public ticker symbols, ISINs, or CoinGecko IDs are queried. Holding quantities, invested amounts, and personal data never leave your device.",
                     )
                 }
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                SettingsNavigationRow(
+                    icon = Icons.Filled.Search,
+                    iconTint = colors.infoGlyph,
+                    iconBg = colors.infoSubtle,
+                    title = "Find Missing Asset Identifiers",
+                    subtitle = "Auto-resolve ISIN, ticker & AMFI codes via AI or online catalogs",
+                    trailingPill = if (uiState.candidateIdentifierAssetsCount > 0) {
+                        "${uiState.candidateIdentifierAssetsCount} Unlinked"
+                    } else {
+                        "Lookup"
+                    },
+                    onClick = {
+                        viewModel.refreshIdentifierCandidateCount()
+                        activeSheet = SettingsSheet.IDENTIFIER_LOOKUP
+                    },
+                )
             }
 
             // Section 2: AI Extraction (BYOK)
@@ -785,6 +815,15 @@ fun SettingsScreen(
                                 viewModel.onBaseCurrencySelected(code)
                                 activeSheet = null
                             },
+                        )
+                    }
+                    SettingsSheet.IDENTIFIER_LOOKUP -> {
+                        IdentifierLookupSheetContent(
+                            uiState = uiState,
+                            onResolveWithAi = { viewModel.resolveMissingIdentifiers(IdentifierLookupMode.AI_ASSISTED) },
+                            onResolveOnline = { viewModel.resolveMissingIdentifiers(IdentifierLookupMode.PUBLIC_CATALOG) },
+                            onToggleSelection = viewModel::toggleIdentifierSuggestionSelection,
+                            onApplySelected = { viewModel.applySelectedIdentifierSuggestions(syncPricesAfter = true) },
                         )
                     }
                     SettingsSheet.ENCRYPTED_BACKUP -> {
@@ -2168,4 +2207,294 @@ private fun BackupRestorePasswordDialog(
             }
         },
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun IdentifierLookupSheetContent(
+    uiState: SettingsUiState,
+    onResolveWithAi: () -> Unit,
+    onResolveOnline: () -> Unit,
+    onToggleSelection: (String) -> Unit,
+    onApplySelected: () -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+    val hasActiveAiKey = when (uiState.aiProvider) {
+        AiProviderType.GEMINI -> uiState.apiKey.isNotBlank()
+        AiProviderType.GROK -> uiState.grokApiKey.isNotBlank()
+    }
+    val busy = uiState.isResolvingIdentifiers || uiState.isApplyingIdentifiers
+
+    Text(
+        text = "Find Asset Identifiers",
+        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+        color = colors.content,
+    )
+    Text(
+        text = "Discover missing ISINs, exchange tickers, Yahoo symbols, AMFI codes, and CoinGecko IDs for your unlinked holdings.",
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.muted,
+    )
+
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        StatusPill(
+            label = if (uiState.candidateIdentifierAssetsCount > 0) {
+                "${uiState.candidateIdentifierAssetsCount} Unlinked Holdings"
+            } else {
+                "All Holdings Linked"
+            },
+            foreground = if (uiState.candidateIdentifierAssetsCount > 0) colors.warningGlyph else colors.gainGlyph,
+            background = if (uiState.candidateIdentifierAssetsCount > 0) colors.warningSubtle else colors.gainSubtle,
+        )
+        StatusPill(
+            label = "Active AI: ${uiState.aiProvider.displayName}",
+            foreground = colors.brand,
+            background = colors.brandSubtle,
+        )
+    }
+
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Button(
+            onClick = onResolveWithAi,
+            enabled = !busy && hasActiveAiKey,
+            modifier = Modifier
+                .weight(1f)
+                .widthIn(min = 148.dp)
+                .height(48.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.brand,
+                contentColor = colors.onAccent,
+            ),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            if (uiState.isResolvingIdentifiers && uiState.activeLookupMode == IdentifierLookupMode.AI_ASSISTED) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    color = colors.onAccent,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Searching AI…", maxLines = 1)
+            } else {
+                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Lookup with AI", maxLines = 1)
+            }
+        }
+        OutlinedButton(
+            onClick = onResolveOnline,
+            enabled = !busy,
+            modifier = Modifier
+                .weight(1f)
+                .widthIn(min = 148.dp)
+                .height(48.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
+            border = BorderStroke(1.dp, colors.brand),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            if (uiState.isResolvingIdentifiers && uiState.activeLookupMode == IdentifierLookupMode.PUBLIC_CATALOG) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    color = colors.brand,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Searching…", maxLines = 1)
+            } else {
+                Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Online Catalogs", maxLines = 1)
+            }
+        }
+    }
+
+    if (!hasActiveAiKey) {
+        Text(
+            text = "Configure your ${uiState.aiProvider.displayName} API key in AI Extraction below to use AI Lookup, or use Online Catalogs for free.",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.muted,
+        )
+    }
+
+    uiState.identifierResolutionError?.let { errorMsg ->
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = colors.lossSubtle,
+        ) {
+            Text(
+                text = errorMsg,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.lossGlyph,
+                modifier = Modifier.padding(12.dp),
+            )
+        }
+    }
+
+    uiState.identifierResolutionMessage?.let { statusMsg ->
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = colors.brandSubtle,
+        ) {
+            Text(
+                text = statusMsg,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.content,
+                modifier = Modifier.padding(12.dp),
+            )
+        }
+    }
+
+    if (uiState.identifierSuggestions.isNotEmpty()) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 280.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(
+                items = uiState.identifierSuggestions,
+                key = { it.assetId },
+            ) { suggestion ->
+                IdentifierSuggestionCard(
+                    suggestion = suggestion,
+                    selected = suggestion.assetId in uiState.selectedSuggestionAssetIds,
+                    onToggle = { onToggleSelection(suggestion.assetId) },
+                )
+            }
+        }
+
+        val selectedCount = uiState.identifierSuggestions.count { it.assetId in uiState.selectedSuggestionAssetIds }
+        Button(
+            onClick = onApplySelected,
+            enabled = !busy && selectedCount > 0,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.brand,
+                contentColor = colors.onAccent,
+            ),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            if (uiState.isApplyingIdentifiers) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    color = colors.onAccent,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Applying & Syncing…")
+            } else {
+                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Apply ($selectedCount) & Sync Prices")
+            }
+        }
+    }
+
+    SecurityNoteBanner(
+        icon = Icons.Filled.Lock,
+        text = "Only public asset names, asset classes, and currencies are queried—quantities, values, and account details stay on your device.",
+    )
+}
+
+@Composable
+private fun IdentifierSuggestionCard(
+    suggestion: AssetIdentifierSuggestion,
+    selected: Boolean,
+    onToggle: () -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+    val summaryParts = buildList {
+        suggestion.suggestedIsin?.let { add("ISIN: $it") }
+        suggestion.suggestedTicker?.let { add("Ticker: $it") }
+        suggestion.suggestedYahooSymbol?.let { add("Yahoo: $it") }
+        suggestion.suggestedAmfiSchemeCode?.let { add("AMFI: $it") }
+        suggestion.suggestedCoingeckoId?.let { add("CoinGecko: $it") }
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onToggle),
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surfaceSubtle,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) colors.brand else colors.border,
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Checkbox(
+                checked = selected,
+                onCheckedChange = { onToggle() },
+                colors = CheckboxDefaults.colors(
+                    checkedColor = colors.brand,
+                    uncheckedColor = colors.muted,
+                ),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = suggestion.assetName,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.content,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    StatusPill(
+                        label = if (suggestion.isVerifiedOnline) "Verified" else "Unverified",
+                        foreground = if (suggestion.isVerifiedOnline) colors.gainGlyph else colors.warningGlyph,
+                        background = if (suggestion.isVerifiedOnline) colors.gainSubtle else colors.warningSubtle,
+                    )
+                }
+                Text(
+                    text = "${suggestion.assetClass.toDisplayTitle()} • ${suggestion.sourceLabel}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted,
+                )
+                if (summaryParts.isNotEmpty()) {
+                    Text(
+                        text = summaryParts.joinToString("  •  "),
+                        style = MaterialTheme.typography.labelSmall.withTabularFigures(),
+                        color = colors.content,
+                    )
+                }
+                suggestion.verificationNote?.let { note ->
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.labelSmall.withTabularFigures(),
+                        color = if (suggestion.isVerifiedOnline) colors.gainGlyph else colors.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
 }

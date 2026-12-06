@@ -456,4 +456,32 @@ class PortfolioValuationEngineTest {
         val snoozedRes = PortfolioValuationEngine.evaluateAsset(houseSnoozed, listOf(buyHouse), asOfDate = LocalDate.of(2025, 8, 1))
         assertFalse(snoozedRes.needsManualValuationReminder)
     }
+
+    @Test
+    fun newerAssetCurrentPriceOverridesOlderValuationSnapshot() {
+        val stock = asset("rel", EngineAssetClass.STOCK).copy(
+            currentPrice = BigDecimal("3100.00"),
+            currentPriceUpdatedAt = 2_000L,
+            currentPriceSource = "YAHOO_FINANCE",
+        )
+        val buyStock = txn("b1", "rel", EngineTransactionType.BUY, LocalDate.of(2024, 1, 1), "10", "2500", "25000")
+        val olderManualVal = EngineValuationPoint(
+            id = "v1",
+            assetId = "rel",
+            valuationDate = LocalDate.of(2026, 12, 6),
+            unitPrice = BigDecimal("2800.00"),
+            totalValue = BigDecimal("28000.00"),
+            source = "MANUAL",
+            createdAt = 1_000L,
+        )
+
+        val res = PortfolioValuationEngine.evaluateAsset(
+            asset = stock,
+            transactions = listOf(buyStock),
+            valuations = listOf(olderManualVal),
+            asOfDate = LocalDate.of(2026, 12, 6),
+        )
+        assertEquals(0, BigDecimal("31000.00").compareTo(res.currentValue))
+        assertEquals("YAHOO_FINANCE", res.priceSource)
+    }
 }

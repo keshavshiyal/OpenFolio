@@ -281,4 +281,32 @@ class AssetsViewModelTest {
         assertEquals(0, BigDecimal("30000.00").compareTo(stockModel.unrealizedPnL!!))
         assertEquals(0, BigDecimal("5000.00").compareTo(stockModel.dayChangeAmount!!))
     }
+
+    @Test
+    fun mapsDisplayIdentifierAndBadgeSymbolFromAssetIdentifiers() = runTest {
+        assetsFlow.value = listOf(
+            stock1.copy(identifiersJson = """{"yahooSymbol":"RELIANCE.NS","ticker":"RELIANCE","isin":"INE002A01018"}"""),
+            mf1.copy(identifiersJson = """{"amfiSchemeCode":"122639"}"""),
+            stock2,
+        )
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        val stockGroup = viewModel.uiState.value.groupedAssets.first { it.assetClass == AssetClass.STOCK }.assets
+        val linkedStock = stockGroup.first { it.id == stock1.id }
+        val unlinkedStock = stockGroup.first { it.id == stock2.id }
+        val mfModel = viewModel.uiState.value.groupedAssets.first { it.assetClass == AssetClass.MUTUAL_FUND }.assets.single()
+
+        assertEquals("RELIANCE.NS", linkedStock.displayIdentifier)
+        assertEquals("RELI", linkedStock.badgeSymbol)
+        assertTrue(linkedStock.hasMarketKey)
+
+        assertEquals("AMFI 122639", mfModel.displayIdentifier)
+        assertEquals("PPF", mfModel.badgeSymbol)
+        assertTrue(mfModel.hasMarketKey)
+
+        assertEquals(null, unlinkedStock.displayIdentifier)
+        assertEquals("TCS", unlinkedStock.badgeSymbol)
+        assertFalse(unlinkedStock.hasMarketKey)
+    }
 }

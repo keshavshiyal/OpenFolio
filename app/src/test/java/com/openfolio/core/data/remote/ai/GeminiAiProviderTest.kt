@@ -837,4 +837,65 @@ class GeminiAiProviderTest {
         assertEquals("-2500.50", malformedDraft.netAmount)
         assertEquals(65, malformedDraft.confidence)
     }
+
+    @Test
+    fun lookupAssetIdentifiersUsesGoogleSearchGroundingAndFallsBackOn400() = runBlocking {
+        val requestedBodies = mutableListOf<String>()
+        val provider = GeminiAiProvider(
+            delayFn = { },
+            generateContentFn = null,
+            httpPostFn = { _, _, body ->
+                requestedBodies.add(body)
+                if (requestedBodies.size == 1) {
+                    GeminiAiProvider.HttpPostResult(
+                        400,
+                        """{"error":{"code":400,"message":"Search grounding unsupported","status":"INVALID_ARGUMENT"}}""",
+                    )
+                } else {
+                    GeminiAiProvider.HttpPostResult(
+                        200,
+                        """
+                        {
+                          "candidates": [
+                            {
+                              "finishReason": "STOP",
+                              "content": {
+                                "parts": [
+                                  {
+                                    "text": "[{\"assetId\":\"a1\",\"isin\":\"INE009A01021\",\"ticker\":\"INFY\",\"yahooSymbol\":\"INFY.NS\",\"exchange\":\"NSE\",\"confidence\":95}]"
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+            },
+        )
+
+        val result = provider.lookupAssetIdentifiers(
+            assets = listOf(
+                AiAssetLookupQuery(
+                    assetId = "a1",
+                    displayName = "Infosys PAN ABCDE1234F",
+                    assetClass = "STOCK",
+                    currency = "INR",
+                ),
+            ),
+            apiKey = "AIza-test",
+        ).getOrThrow()
+
+        assertEquals(2, requestedBodies.size)
+        assertTrue(requestedBodies[0].contains("google_search"))
+        assertFalse(requestedBodies[1].contains("google_search"))
+        assertFalse(requestedBodies[1].contains("ABCDE1234F"))
+        val match = result.single()
+        assertEquals("a1", match.assetId)
+        assertEquals("INE009A01021", match.isin)
+        assertEquals("INFY.NS", match.yahooSymbol)
+        assertEquals("NSE", match.exchange)
+        assertEquals(95, match.confidence)
+    }
 }

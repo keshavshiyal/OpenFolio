@@ -727,18 +727,25 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
         marketQuote?.unitPrice?.takeIf { it > BigDecimal.ZERO }?.let { price ->
             return ResolvedPrice(price, ValuationMethod.MARKET_QUOTE, marketQuote.source, marketQuote.asOfTimestampMillis)
         }
-        if (latestValuation != null) {
-            val valUnitPrice = latestValuation.unitPrice?.takeIf { it > BigDecimal.ZERO }
-                ?: if (finalQuantity > BigDecimal.ZERO && latestValuation.totalValue > BigDecimal.ZERO) {
-                    latestValuation.totalValue.divide(finalQuantity, 8, RoundingMode.HALF_UP)
+        val valCandidate = latestValuation?.let { lv ->
+            val valUnitPrice = lv.unitPrice?.takeIf { it > BigDecimal.ZERO }
+                ?: if (finalQuantity > BigDecimal.ZERO && lv.totalValue > BigDecimal.ZERO) {
+                    lv.totalValue.divide(finalQuantity, 8, RoundingMode.HALF_UP)
                 } else null
-            if (valUnitPrice != null) {
-                return ResolvedPrice(valUnitPrice, ValuationMethod.VALUATION_SNAPSHOT, latestValuation.source, latestValuation.createdAt)
+            valUnitPrice?.let {
+                ResolvedPrice(it, ValuationMethod.VALUATION_SNAPSHOT, lv.source, lv.createdAt)
             }
         }
-        asset.currentPrice?.takeIf { it > BigDecimal.ZERO }?.let { price ->
-            return ResolvedPrice(price, ValuationMethod.MARKET_QUOTE, asset.currentPriceSource ?: "MANUAL", asset.currentPriceUpdatedAt)
+        val assetCandidate = asset.currentPrice?.takeIf { it > BigDecimal.ZERO }?.let { price ->
+            ResolvedPrice(price, ValuationMethod.MARKET_QUOTE, asset.currentPriceSource ?: "MANUAL", asset.currentPriceUpdatedAt)
         }
+        if (valCandidate != null && assetCandidate != null) {
+            val valTs = valCandidate.updatedAt ?: 0L
+            val assetTs = assetCandidate.updatedAt ?: 0L
+            return if (valTs > 0L && assetTs > valTs) assetCandidate else valCandidate
+        }
+        if (valCandidate != null) return valCandidate
+        if (assetCandidate != null) return assetCandidate
         if (latestTxnValuation != null) {
             val txnUnitPrice = latestTxnValuation.unitPrice?.takeIf { it > BigDecimal.ZERO }
                 ?: if (finalQuantity > BigDecimal.ZERO && latestTxnValuation.netAmount > BigDecimal.ZERO) {

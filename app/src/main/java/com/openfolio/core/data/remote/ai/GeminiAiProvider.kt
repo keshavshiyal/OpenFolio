@@ -25,7 +25,7 @@ class GeminiAiProvider internal constructor(
     private val generateContentFn: (suspend (apiKey: String, rawText: String) -> String)?,
     private val defaultModelName: String = DEFAULT_MODEL_NAME,
     private val httpPostFn: (suspend (endpointUrl: String, apiKey: String, requestBody: String) -> HttpPostResult)? = null,
-) : ContextualAiProvider {
+) : ContextualAiProvider, IdentifierLookupAiProvider {
 
     @Inject
     constructor() : this(
@@ -64,9 +64,12 @@ class GeminiAiProvider internal constructor(
         modelName: String,
         systemPrompt: String,
         userPrompt: String,
+        useGoogleSearchGrounding: Boolean = false,
     ): String {
         val generationConfig = JSONObject().apply {
-            put("responseMimeType", "application/json")
+            if (!useGoogleSearchGrounding) {
+                put("responseMimeType", "application/json")
+            }
             put("maxOutputTokens", maxOutputTokensForModel(modelName))
             if (supportsLegacyTemperature(modelName)) {
                 put("temperature", 0.0)
@@ -88,13 +91,13 @@ class GeminiAiProvider internal constructor(
             put("systemInstruction", systemInstruction)
             put("contents", JSONArray().put(userContent))
             put("generationConfig", generationConfig)
+            if (useGoogleSearchGrounding) {
+                put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+            }
         }.toString()
     }
 
-    internal fun parseGenerateContentResponseJson(
-        responseBody: String,
-        documentId: String,
-    ): ParsedAiResponse {
+    internal fun extractCandidateText(responseBody: String): Pair<String, String> {
         val root = JSONObject(responseBody)
         val candidates = root.optJSONArray("candidates")
         if (candidates == null || candidates.length() == 0) {
@@ -129,6 +132,14 @@ class GeminiAiProvider internal constructor(
         if (finishReason in BLOCKED_FINISH_REASONS) {
             throw IllegalStateException("Content generation blocked. Reason: $finishReason")
         }
+        return responseText to finishReason
+    }
+
+    internal fun parseGenerateContentResponseJson(
+        responseBody: String,
+        documentId: String,
+    ): ParsedAiResponse {
+        val (responseText, finishReason) = extractCandidateText(responseBody)
 
         if (finishReason == FINISH_REASON_MAX_TOKENS) {
             if (responseText.isBlank()) {
@@ -245,6 +256,72 @@ class GeminiAiProvider internal constructor(
                     Log.e("GeminiAiProvider", "Gemini API call failed: ${exception::class.java.simpleName}")
                 }
             }
+            Result.failure(exception)
+        }
+    }
+
+    override suspend fun lookupAssetIdentifiers(
+        assets: List<AiAssetLookupQuery>,
+        apiKey: String,
+        modelName: String?,
+    ): Result<List<AiAssetIdentifierMatch>> = withContext(Dispatchers.IO) {
+        try {
+            if (assets.isEmpty()) return@withContext Result.success(emptyList())
+            require(apiKey.isNotBlank()) { "API key must not be blank." }
+
+            val resolvedModelName = resolveModelName(modelName)
+            val systemPrompt = AiExtractionCodec.buildIdentifierLookupSystemPrompt()
+            val userPrompt = AiExtractionCodec.buildIdentifierLookupUserPrompt(assets)
+
+            val matches = executeWithRetry {
+                if (generateContentFn != null) {
+                    val text = generateContentFn.invoke(apiKey, "$systemPrompt\n\n$userPrompt")
+                    AiExtractionCodec.parseIdentifierLookupResponse(text)
+                } else {
+                    val endpointUrl = buildEndpointUrl(resolvedModelName)
+                    val groundedBody = buildGenerateContentRequestJson(
+                        modelName = resolvedModelName,
+                        systemPrompt = systemPrompt,
+                        userPrompt = userPrompt,
+                        useGoogleSearchGrounding = true,
+                    )
+                    var httpResult = httpPostFn?.invoke(endpointUrl, apiKey, groundedBody)
+                        ?: AiExtractionCodec.executeHttpPost(
+                            endpointUrl = endpointUrl,
+                            headers = mapOf("x-goog-api-key" to apiKey),
+                            requestBody = groundedBody,
+                        ).let { HttpPostResult(it.statusCode, it.body) }
+
+                    // Fallback to standard JSON-mode if model/endpoint rejects search grounding tool
+                    if (httpResult.statusCode == 400) {
+                        val plainBody = buildGenerateContentRequestJson(
+                            modelName = resolvedModelName,
+                            systemPrompt = systemPrompt,
+                            userPrompt = userPrompt,
+                            useGoogleSearchGrounding = false,
+                        )
+                        httpResult = httpPostFn?.invoke(endpointUrl, apiKey, plainBody)
+                            ?: AiExtractionCodec.executeHttpPost(
+                                endpointUrl = endpointUrl,
+                                headers = mapOf("x-goog-api-key" to apiKey),
+                                requestBody = plainBody,
+                            ).let { HttpPostResult(it.statusCode, it.body) }
+                    }
+
+                    if (httpResult.statusCode !in 200..299) {
+                        throw GeminiApiHttpException(
+                            statusCode = httpResult.statusCode,
+                            message = parseHttpErrorMessage(httpResult.statusCode, httpResult.body),
+                        )
+                    }
+                    val (text, _) = extractCandidateText(httpResult.body)
+                    AiExtractionCodec.parseIdentifierLookupResponse(text)
+                }
+            }
+            Result.success(matches)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (exception: Throwable) {
             Result.failure(exception)
         }
     }

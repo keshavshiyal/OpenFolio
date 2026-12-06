@@ -76,6 +76,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -86,6 +87,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -421,6 +423,12 @@ private fun AssetsContent(
                     val expanded = isGroupExpanded(group.assetClass)
                     val groupColor = colors.chartPalette[groupIndex % colors.chartPalette.size]
 
+                    if (groupIndex > 0) {
+                        item(key = "group_spacer_${group.assetClass.name}") {
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                    }
+
                     item(key = "group_card_${group.assetClass.name}") {
                         AssetClassGroupCard(
                             group = group,
@@ -440,12 +448,15 @@ private fun AssetsContent(
                                 items = group.assets,
                                 key = { it.id },
                             ) { asset ->
-                                AssetCard(
-                                    asset = asset,
-                                    showValues = uiState.showValues,
-                                    compactMode = compactMode,
-                                    onClick = { onAssetClick(asset.id) },
-                                )
+                                IndentedGroupChildContainer(accentColor = groupColor) {
+                                    AssetCard(
+                                        asset = asset,
+                                        accentColor = groupColor,
+                                        showValues = uiState.showValues,
+                                        compactMode = compactMode,
+                                        onClick = { onAssetClick(asset.id) },
+                                    )
+                                }
                             }
                         } else {
                             val rows = group.assets.chunked(2)
@@ -453,27 +464,31 @@ private fun AssetsContent(
                                 items = rows,
                                 key = { row -> row.joinToString("_") { it.id } },
                             ) { rowAssets ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    AssetCard(
-                                        asset = rowAssets[0],
-                                        showValues = uiState.showValues,
-                                        compactMode = compactMode,
-                                        onClick = { onAssetClick(rowAssets[0].id) },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (rowAssets.size > 1) {
+                                IndentedGroupChildContainer(accentColor = groupColor) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
                                         AssetCard(
-                                            asset = rowAssets[1],
+                                            asset = rowAssets[0],
+                                            accentColor = groupColor,
                                             showValues = uiState.showValues,
                                             compactMode = compactMode,
-                                            onClick = { onAssetClick(rowAssets[1].id) },
+                                            onClick = { onAssetClick(rowAssets[0].id) },
                                             modifier = Modifier.weight(1f),
                                         )
-                                    } else {
-                                        Spacer(modifier = Modifier.weight(1f))
+                                        if (rowAssets.size > 1) {
+                                            AssetCard(
+                                                asset = rowAssets[1],
+                                                accentColor = groupColor,
+                                                showValues = uiState.showValues,
+                                                compactMode = compactMode,
+                                                onClick = { onAssetClick(rowAssets[1].id) },
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        } else {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
                                     }
                                 }
                             }
@@ -663,6 +678,34 @@ private fun AssetFilterPill(
 }
 
 @Composable
+private fun IndentedGroupChildContainer(
+    accentColor: Color,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val railX = 5.dp.toPx()
+                val verticalInset = 4.dp.toPx()
+                if (size.height > verticalInset * 2f) {
+                    drawLine(
+                        color = accentColor.copy(alpha = 0.36f),
+                        start = Offset(railX, verticalInset),
+                        end = Offset(railX, size.height - verticalInset),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+            .padding(start = 14.dp),
+    ) {
+        content()
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun AssetClassGroupCard(
     group: AssetGroup,
     portfolioTotalValue: BigDecimal,
@@ -672,6 +715,7 @@ private fun AssetClassGroupCard(
     onToggleExpand: () -> Unit,
 ) {
     val colors = LocalOpenFolioColors.current
+    val typography = MaterialTheme.typography
     val gainLoss = group.totalUnrealizedPnL ?: group.totalRealizedPnL
     val returnPct = if (group.totalInvested > BigDecimal.ZERO) {
         gainLoss.multiply(BigDecimal("100"))
@@ -687,188 +731,219 @@ private fun AssetClassGroupCard(
     } else {
         0f
     }
+    val weightPercentLabel = if (portfolioTotalValue > BigDecimal.ZERO && group.totalCurrentValue > BigDecimal.ZERO) {
+        group.totalCurrentValue
+            .multiply(BigDecimal("100"))
+            .divide(portfolioTotalValue, 1, RoundingMode.HALF_UP)
+            .stripTrailingZeros()
+            .toPlainString()
+    } else {
+        null
+    }
 
-    SectionSurfaceCard(
-        cornerRadius = 18.dp,
-        contentPadding = PaddingValues(16.dp),
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfaceSubtle,
+        border = BorderStroke(
+            width = 1.dp,
+            color = accentColor.copy(alpha = if (colors.isDark) 0.42f else 0.28f),
+        ),
         onClick = onToggleExpand,
-        modifier = Modifier.animateContentSize(),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(accentColor.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = assetClassIcon(group.assetClass),
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = group.title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = colors.content,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${group.assets.size} holding${if (group.assets.size == 1) "" else "s"} • " +
-                        if (showValues) formatCurrency(group.totalCurrentValue, group.baseCurrency) else "— — —",
-                    style = MaterialTheme.typography.bodySmall.withTabularFigures(),
-                    color = colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (returnPct != null && showValues) {
-                    val isPos = returnPct >= BigDecimal.ZERO
-                    DeltaIndicator(
-                        text = "${returnPct.abs().toPlainString()}%",
-                        isPositive = isPos,
-                        textStyle = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(accentColor.copy(alpha = if (colors.isDark) 0.14f else 0.08f))
+                .drawBehind {
+                    drawRect(
+                        color = accentColor,
+                        topLeft = Offset.Zero,
+                        size = Size(4.dp.toPx(), size.height),
                     )
                 }
-                Icon(
-                    imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (expanded) "Collapse" else "Expand",
-                    tint = colors.muted,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-        HorizontalDivider(thickness = 1.dp, color = colors.divider)
-        Spacer(modifier = Modifier.height(10.dp))
-
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            if (maxWidth < 310.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Invested", style = MaterialTheme.typography.labelSmall, color = colors.muted)
-                            MoneyText(
-                                amount = group.totalInvested,
-                                showValues = showValues,
-                                style = MoneyTextStyle.Body,
-                                currencyCode = group.baseCurrency,
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                            Text("Current Value", style = MaterialTheme.typography.labelSmall, color = colors.muted)
-                            MoneyText(
-                                amount = group.totalCurrentValue,
-                                showValues = showValues,
-                                style = MoneyTextStyle.Body,
-                                currencyCode = group.baseCurrency,
-                            )
-                        }
-                    }
-                    Column {
-                        Text(
-                            text = if (group.totalUnrealizedPnL != null) "Gain / Loss" else "Realized P&L",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.muted,
-                        )
-                        RealizedPnLDisplay(
-                            realizedPnL = gainLoss,
-                            showValues = showValues,
-                            currencyCode = group.baseCurrency,
-                        )
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Invested", style = MaterialTheme.typography.labelSmall, color = colors.muted)
-                        MoneyText(
-                            amount = group.totalInvested,
-                            showValues = showValues,
-                            style = MoneyTextStyle.Body,
-                            currencyCode = group.baseCurrency,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Current Value", style = MaterialTheme.typography.labelSmall, color = colors.muted)
-                        MoneyText(
-                            amount = group.totalCurrentValue,
-                            showValues = showValues,
-                            style = MoneyTextStyle.Body,
-                            currencyCode = group.baseCurrency,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.End,
-                    ) {
-                        Text(
-                            text = if (group.totalUnrealizedPnL != null) "Gain / Loss" else "Realized P&L",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.muted,
-                        )
-                        RealizedPnLDisplay(
-                            realizedPnL = gainLoss,
-                            showValues = showValues,
-                            currencyCode = group.baseCurrency,
-                        )
-                    }
-                }
-            }
-        }
-
-        if (weightFraction > 0f) {
-            Spacer(modifier = Modifier.height(10.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(colors.surfaceSubtle),
+                .padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(weightFraction)
-                        .height(4.dp)
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(accentColor.copy(alpha = if (colors.isDark) 0.24f else 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = assetClassIcon(group.assetClass),
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = group.title,
+                        style = typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.content,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50.dp),
+                            color = colors.surface,
+                            border = BorderStroke(1.dp, colors.border),
+                        ) {
+                            Text(
+                                text = "${group.assets.size} holding${if (group.assets.size == 1) "" else "s"}",
+                                style = typography.labelSmall.withTabularFigures(),
+                                color = colors.muted,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (weightPercentLabel != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50.dp))
+                                    .background(accentColor.copy(alpha = if (colors.isDark) 0.24f else 0.14f))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "$weightPercentLabel% share",
+                                    style = typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).withTabularFigures(),
+                                    color = accentColor,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    MoneyText(
+                        amount = group.totalCurrentValue,
+                        showValues = showValues,
+                        textStyleOverride = typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        currencyCode = group.baseCurrency,
+                        color = colors.content,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (returnPct != null && showValues) {
+                        val isPos = returnPct >= BigDecimal.ZERO
+                        DeltaIndicator(
+                            text = "${returnPct.abs().toPlainString()}%",
+                            isPositive = isPos,
+                            textStyle = typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            contentDescription = if (expanded) "Collapse" else "Expand",
+                            tint = colors.content,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
+            if (weightFraction > 0f) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
                         .clip(CircleShape)
-                        .background(accentColor),
-                )
+                        .background(colors.surface.copy(alpha = 0.85f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(weightFraction)
+                            .height(5.dp)
+                            .clip(CircleShape)
+                            .background(accentColor),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(thickness = 1.dp, color = colors.border.copy(alpha = 0.7f))
+            Spacer(modifier = Modifier.height(8.dp))
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Invested",
+                        style = typography.labelSmall,
+                        color = colors.muted,
+                    )
+                    MoneyText(
+                        amount = group.totalInvested,
+                        showValues = showValues,
+                        textStyleOverride = typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        currencyCode = group.baseCurrency,
+                        color = colors.content,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = if (group.totalUnrealizedPnL != null) "Unrealized" else "Realized",
+                        style = typography.labelSmall,
+                        color = colors.muted,
+                    )
+                    RealizedPnLDisplay(
+                        realizedPnL = gainLoss,
+                        showValues = showValues,
+                        currencyCode = group.baseCurrency,
+                        textStyleOverride = typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AssetCard(
     asset: AssetUiModel,
+    accentColor: Color,
     showValues: Boolean,
     compactMode: Boolean,
     onClick: () -> Unit,
@@ -877,262 +952,195 @@ private fun AssetCard(
     val colors = LocalOpenFolioColors.current
     val typography = MaterialTheme.typography
     val isNonUnitized = asset.assetClass in NON_UNITIZED_CLASSES
+    val isMarketTrackable = asset.assetClass in MARKET_TRACKED_IDENTIFIER_CLASSES &&
+        asset.status == AssetStatus.ACTIVE &&
+        asset.totalQuantity > BigDecimal.ZERO
 
-    SectionSurfaceCard(
-        modifier = modifier,
-        cornerRadius = 16.dp,
-        contentPadding = PaddingValues(if (compactMode) 12.dp else 16.dp),
+    val statusBadgeText = when {
+        asset.status == AssetStatus.SOLD ||
+            (!isNonUnitized && asset.totalQuantity.compareTo(BigDecimal.ZERO) == 0 && asset.totalInvested.compareTo(BigDecimal.ZERO) == 0) ->
+            "Sold Out"
+        asset.status == AssetStatus.MATURED -> "Matured"
+        asset.status == AssetStatus.CLOSED -> "Closed"
+        else -> null
+    }
+    val methodTag = when (asset.valuationMethod) {
+        ValuationMethod.FIXED_INCOME_ACCRUAL -> "Accrued"
+        ValuationMethod.DEPRECIATION_MODEL -> "IDV"
+        ValuationMethod.LIABILITY_AMORTIZATION -> "Liability"
+        ValuationMethod.APPRAISAL -> "Appraised"
+        ValuationMethod.BALANCE_LEDGER -> "Balance"
+        else -> null
+    }
+    val subtitleText = listOfNotNull(
+        asset.displayIdentifier ?: asset.assetClass.toDisplayTitle(),
+        methodTag,
+    ).joinToString(" • ")
+
+    val badgeLabel = asset.badgeSymbol
+        ?.takeIf { it.isNotBlank() }
+        ?: asset.displayName.filter { it.isLetterOrDigit() }.take(3).uppercase().ifBlank { "AST" }
+
+    val firstColLabel = when {
+        asset.isLiability -> "OUTSTANDING"
+        asset.assetClass == AssetClass.CASH -> "BALANCE"
+        isNonUnitized -> "PRINCIPAL"
+        else -> "QTY"
+    }
+    val firstColValueText = if (!showValues) {
+        "— — —"
+    } else if (asset.isLiability || isNonUnitized) {
+        formatCurrency(asset.currentValue ?: asset.totalInvested, asset.currency)
+    } else {
+        formatQuantityDisplay(asset.totalQuantity)
+    }
+    val avgCostText = if (
+        showValues &&
+        !compactMode &&
+        !isNonUnitized &&
+        !asset.isLiability &&
+        asset.averageCost > BigDecimal.ZERO
+    ) {
+        "Avg ${formatCurrency(asset.averageCost, asset.currency)}"
+    } else {
+        null
+    }
+
+    val secondColLabel = if (asset.isLiability) "SANCTIONED" else "INVESTED"
+    val showUnrealized = asset.unrealizedPnL != null
+    val thirdColLabel = when {
+        showUnrealized && asset.xirrPercent != null -> "GAIN • XIRR"
+        showUnrealized -> "UNREALIZED"
+        asset.isLiability -> "INTEREST"
+        asset.valuationMethod == ValuationMethod.FIXED_INCOME_ACCRUAL -> "INCOME"
+        else -> "REALIZED"
+    }
+    val thirdColAmount = when {
+        showUnrealized -> asset.unrealizedPnL!!
+        asset.isLiability -> asset.realizedPnL
+        asset.valuationMethod == ValuationMethod.FIXED_INCOME_ACCRUAL ->
+            asset.totalIncome.add(asset.realizedPnL)
+        else -> asset.realizedPnL
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.border),
         onClick = onClick,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(if (compactMode) 8.dp else 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(if (compactMode) 11.dp else 13.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compactMode) 8.dp else 10.dp),
         ) {
-            // Row 1: Name, Class Badge, Status
+            // Top Identity + Value Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Surface(
+                    modifier = Modifier.size(if (compactMode) 32.dp else 36.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = accentColor.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.26f)),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = badgeLabel,
+                            style = typography.labelSmall.copy(fontWeight = FontWeight.Bold).withTabularFigures(),
+                            color = accentColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
                     Text(
                         text = asset.displayName,
-                        style = typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        style = typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.content,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    val methodTag = when (asset.valuationMethod) {
-                        ValuationMethod.FIXED_INCOME_ACCRUAL -> " • Accrued"
-                        ValuationMethod.DEPRECIATION_MODEL -> " • IDV"
-                        ValuationMethod.LIABILITY_AMORTIZATION -> " • Liability"
-                        ValuationMethod.APPRAISAL -> " • Appraised"
-                        ValuationMethod.BALANCE_LEDGER -> " • Balance"
-                        else -> ""
-                    }
                     Text(
-                        text = "${asset.assetClass.toDisplayTitle()}$methodTag",
-                        style = typography.labelSmall,
+                        text = subtitleText,
+                        style = typography.labelSmall.withTabularFigures(),
                         color = colors.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    val hasStatusBadges = statusBadgeText != null ||
+                        asset.isPriceStale ||
+                        asset.needsManualValuationReminder ||
+                        (isMarketTrackable && !asset.hasMarketKey)
+                    if (hasStatusBadges) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (statusBadgeText != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50.dp))
+                                        .background(colors.surfaceSubtle)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = statusBadgeText,
+                                        style = typography.labelSmall,
+                                        color = colors.muted,
+                                    )
+                                }
+                            } else if (asset.isPriceStale) {
+                                StatusPill(
+                                    label = formatStaleAgeBadge(asset.priceAgeHours),
+                                    foreground = colors.warningGlyph,
+                                    background = colors.warningSubtle,
+                                    leadingIcon = Icons.Filled.Schedule,
+                                )
+                            } else if (asset.needsManualValuationReminder) {
+                                val months = ((asset.daysSinceLastValuation ?: 180L) / 30L).coerceAtLeast(1L)
+                                StatusPill(
+                                    label = "Update (${months}mo)",
+                                    foreground = colors.infoGlyph,
+                                    background = colors.infoSubtle,
+                                    leadingIcon = Icons.Filled.Schedule,
+                                )
+                            } else if (isMarketTrackable && !asset.hasMarketKey) {
+                                StatusPill(
+                                    label = "Unlinked",
+                                    foreground = colors.warningGlyph,
+                                    background = colors.warningSubtle,
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    val statusBadgeText = when {
-                        asset.status == AssetStatus.SOLD || (!isNonUnitized && asset.totalQuantity.compareTo(BigDecimal.ZERO) == 0 && asset.totalInvested.compareTo(BigDecimal.ZERO) == 0) -> "Sold Out"
-                        asset.status == AssetStatus.MATURED -> "Matured"
-                        asset.status == AssetStatus.CLOSED -> "Closed"
-                        else -> null
-                    }
-                    if (statusBadgeText != null) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50.dp))
-                                .background(colors.surfaceSubtle)
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                text = statusBadgeText,
-                                style = typography.labelSmall,
-                                color = colors.muted,
-                            )
-                        }
-                    } else if (asset.isPriceStale) {
-                        StatusPill(
-                            label = formatStaleAgeBadge(asset.priceAgeHours),
-                            foreground = colors.warningGlyph,
-                            background = colors.warningSubtle,
-                            leadingIcon = Icons.Filled.Schedule,
-                        )
-                    } else if (asset.needsManualValuationReminder) {
-                        val months = ((asset.daysSinceLastValuation ?: 180L) / 30L).coerceAtLeast(1L)
-                        StatusPill(
-                            label = "Update (${months}mo)",
-                            foreground = colors.infoGlyph,
-                            background = colors.infoSubtle,
-                            leadingIcon = Icons.Filled.Schedule,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = colors.muted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-
-            // Row 2: Metrics Grid
-            val firstColLabel = when {
-                asset.isLiability -> "OUTSTANDING"
-                asset.assetClass == AssetClass.CASH -> "BALANCE"
-                isNonUnitized -> "PRINCIPAL"
-                else -> "HOLDINGS"
-            }
-            val firstColValueText = if (!showValues) {
-                "— — —"
-            } else if (asset.isLiability || isNonUnitized) {
-                formatCurrency(asset.currentValue ?: asset.totalInvested, asset.currency)
-            } else {
-                formatQuantityDisplay(asset.totalQuantity)
-            }
-            val secondColLabel = if (asset.isLiability) "SANCTIONED" else "INVESTED"
-            val thirdColLabel = when {
-                asset.isLiability -> "INTEREST PAID"
-                asset.valuationMethod == ValuationMethod.FIXED_INCOME_ACCRUAL -> "INCOME"
-                else -> "REALIZED P&L"
-            }
-            val thirdColAmount = when {
-                asset.isLiability -> asset.realizedPnL
-                asset.valuationMethod == ValuationMethod.FIXED_INCOME_ACCRUAL ->
-                    asset.totalIncome.add(asset.realizedPnL)
-                else -> asset.realizedPnL
-            }
-
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                if (maxWidth < 300.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = firstColLabel,
-                                    style = typography.labelSmall,
-                                    color = colors.muted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = firstColValueText,
-                                    style = typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold).withTabularFigures(),
-                                    color = colors.content,
-                                )
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                horizontalAlignment = Alignment.End,
-                            ) {
-                                Text(
-                                    text = secondColLabel,
-                                    style = typography.labelSmall,
-                                    color = colors.muted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                MoneyText(
-                                    amount = asset.totalInvested,
-                                    showValues = showValues,
-                                    style = MoneyTextStyle.Body,
-                                    currencyCode = asset.currency,
-                                )
-                            }
-                        }
-                        Column {
-                            Text(
-                                text = thirdColLabel,
-                                style = typography.labelSmall,
-                                color = colors.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            RealizedPnLDisplay(
-                                realizedPnL = thirdColAmount,
-                                showValues = showValues,
-                                currencyCode = asset.currency,
-                            )
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = firstColLabel,
-                                style = typography.labelSmall,
-                                color = colors.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = firstColValueText,
-                                style = typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold).withTabularFigures(),
-                                color = colors.content,
-                            )
-                        }
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = secondColLabel,
-                                style = typography.labelSmall,
-                                color = colors.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            MoneyText(
-                                amount = asset.totalInvested,
-                                showValues = showValues,
-                                style = MoneyTextStyle.Body,
-                                currencyCode = asset.currency,
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            horizontalAlignment = Alignment.End,
-                        ) {
-                            Text(
-                                text = thirdColLabel,
-                                style = typography.labelSmall,
-                                color = colors.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            RealizedPnLDisplay(
-                                realizedPnL = thirdColAmount,
-                                showValues = showValues,
-                                currencyCode = asset.currency,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Row 3: Live Current Value / Accrued Value, Unrealized P&L & XIRR
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = colors.surfaceSubtle,
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (asset.isLiability) "REMAINING DEBT" else "CURRENT VALUE",
-                            style = typography.labelSmall,
-                            color = colors.muted,
-                        )
                         if (asset.currentValue != null) {
                             MoneyText(
                                 amount = asset.currentValue,
                                 showValues = showValues,
-                                style = MoneyTextStyle.Body,
+                                textStyleOverride = typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 currencyCode = asset.currency,
+                                color = colors.content,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             if (showValues && asset.dayChangePercent != null) {
                                 val isDayUp = asset.dayChangePercent >= BigDecimal.ZERO
@@ -1144,48 +1152,217 @@ private fun AssetCard(
                             }
                         } else {
                             Text(
-                                text = "Unquoted (Tap to update)",
-                                style = typography.bodySmall.copy(fontWeight = FontWeight.Medium).withTabularFigures(),
+                                text = "Unquoted",
+                                style = typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.muted,
+                            )
+                            Text(
+                                text = "Tap to update",
+                                style = typography.labelSmall,
                                 color = colors.muted,
                             )
                         }
                     }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.muted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
 
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.End,
-                    ) {
-                        Text(
-                            text = if (asset.xirrPercent != null) "UNREALIZED • XIRR" else "UNREALIZED P&L",
-                            style = typography.labelSmall,
-                            color = colors.muted,
-                            textAlign = TextAlign.End,
-                        )
-                        if (asset.unrealizedPnL != null) {
-                            RealizedPnLDisplay(
-                                realizedPnL = asset.unrealizedPnL,
-                                showValues = showValues,
+            // Compact Child Metric Strip
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = colors.surfaceSubtle,
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    val stacked = maxWidth < 280.dp
+                    if (stacked) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                HoldingMetricTextColumn(
+                                    label = firstColLabel,
+                                    value = firstColValueText,
+                                    secondaryValue = avgCostText,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                HoldingMetricMoneyColumn(
+                                    label = secondColLabel,
+                                    amount = asset.totalInvested,
+                                    currencyCode = asset.currency,
+                                    showValues = showValues,
+                                    alignEnd = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            HoldingMetricGainColumn(
+                                label = thirdColLabel,
+                                amount = thirdColAmount,
+                                percent = if (showUnrealized) asset.unrealizedPnLPercent else null,
+                                xirrPercent = asset.xirrPercent,
                                 currencyCode = asset.currency,
-                                percent = asset.unrealizedPnLPercent,
-                            )
-                        } else {
-                            Text(
-                                text = "— — —",
-                                style = typography.bodySmall.copy(fontWeight = FontWeight.Medium).withTabularFigures(),
-                                color = colors.muted,
+                                showValues = showValues,
+                                alignEnd = false,
                             )
                         }
-                        if (showValues && asset.xirrPercent != null) {
-                            val xirrPos = asset.xirrPercent >= BigDecimal.ZERO
-                            DeltaIndicator(
-                                text = "XIRR ${asset.xirrPercent.abs().setScale(1, RoundingMode.HALF_UP).toPlainString()}%",
-                                isPositive = xirrPos,
-                                textStyle = typography.labelSmall,
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            HoldingMetricTextColumn(
+                                label = firstColLabel,
+                                value = firstColValueText,
+                                secondaryValue = avgCostText,
+                                modifier = Modifier.weight(1f),
+                            )
+                            HoldingMetricMoneyColumn(
+                                label = secondColLabel,
+                                amount = asset.totalInvested,
+                                currencyCode = asset.currency,
+                                showValues = showValues,
+                                alignEnd = false,
+                                modifier = Modifier.weight(1f),
+                            )
+                            HoldingMetricGainColumn(
+                                label = thirdColLabel,
+                                amount = thirdColAmount,
+                                percent = if (showUnrealized) asset.unrealizedPnLPercent else null,
+                                xirrPercent = asset.xirrPercent,
+                                currencyCode = asset.currency,
+                                showValues = showValues,
+                                alignEnd = true,
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HoldingMetricTextColumn(
+    label: String,
+    value: String,
+    secondaryValue: String?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalOpenFolioColors.current
+    val typography = MaterialTheme.typography
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = typography.labelSmall,
+            color = colors.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = value,
+            style = typography.bodySmall.copy(fontWeight = FontWeight.SemiBold).withTabularFigures(),
+            color = colors.content,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (secondaryValue != null) {
+            Text(
+                text = secondaryValue,
+                style = typography.labelSmall.withTabularFigures(),
+                color = colors.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HoldingMetricMoneyColumn(
+    label: String,
+    amount: BigDecimal,
+    currencyCode: String,
+    showValues: Boolean,
+    alignEnd: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalOpenFolioColors.current
+    val typography = MaterialTheme.typography
+    Column(
+        modifier = modifier,
+        horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = label,
+            style = typography.labelSmall,
+            color = colors.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        MoneyText(
+            amount = amount,
+            showValues = showValues,
+            textStyleOverride = typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+            currencyCode = currencyCode,
+            color = colors.content,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun HoldingMetricGainColumn(
+    label: String,
+    amount: BigDecimal,
+    percent: BigDecimal?,
+    xirrPercent: BigDecimal?,
+    currencyCode: String,
+    showValues: Boolean,
+    alignEnd: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalOpenFolioColors.current
+    val typography = MaterialTheme.typography
+    Column(
+        modifier = modifier,
+        horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = label,
+            style = typography.labelSmall,
+            color = colors.muted,
+            textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        RealizedPnLDisplay(
+            realizedPnL = amount,
+            showValues = showValues,
+            currencyCode = currencyCode,
+            percent = percent,
+            textStyleOverride = typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+        )
+        if (showValues && xirrPercent != null) {
+            val xirrPos = xirrPercent >= BigDecimal.ZERO
+            DeltaIndicator(
+                text = "XIRR ${xirrPercent.abs().setScale(1, RoundingMode.HALF_UP).toPlainString()}%",
+                isPositive = xirrPos,
+                textStyle = typography.labelSmall,
+            )
         }
     }
 }
@@ -1303,6 +1480,14 @@ private val NON_UNITIZED_CLASSES = setOf(
     AssetClass.CREDIT_CARD,
 )
 
+private val MARKET_TRACKED_IDENTIFIER_CLASSES = setOf(
+    AssetClass.STOCK,
+    AssetClass.MUTUAL_FUND,
+    AssetClass.CRYPTO,
+    AssetClass.REIT_INVIT,
+    AssetClass.ESOP_RSU,
+)
+
 @Composable
 fun RealizedPnLDisplay(
     realizedPnL: BigDecimal,
@@ -1310,6 +1495,7 @@ fun RealizedPnLDisplay(
     modifier: Modifier = Modifier,
     currencyCode: String = "INR",
     percent: BigDecimal? = null,
+    textStyleOverride: TextStyle? = null,
 ) {
     val colors = LocalOpenFolioColors.current
     val typography = MaterialTheme.typography
@@ -1333,12 +1519,17 @@ fun RealizedPnLDisplay(
             showValues = showValues,
             style = MoneyTextStyle.Body,
             currencyCode = currencyCode,
+            textStyleOverride = textStyleOverride,
+            color = colors.content,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         if (showValues && percent != null) {
             Text(
                 text = "(${percent.abs().setScale(1, RoundingMode.HALF_UP).toPlainString()}%)",
                 style = typography.labelSmall.withTabularFigures(),
                 color = colors.muted,
+                maxLines = 1,
             )
         }
     }

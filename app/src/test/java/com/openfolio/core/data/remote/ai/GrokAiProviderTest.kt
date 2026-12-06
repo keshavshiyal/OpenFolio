@@ -186,4 +186,49 @@ class GrokAiProviderTest {
         }
         assertTrue(cancelled)
     }
+
+    @Test
+    fun lookupAssetIdentifiersParsesStructuredMatchesAndRedactsPii() = runBlocking {
+        var capturedRequest = ""
+        val provider = GrokAiProvider(
+            delayFn = { _ -> },
+            httpPostFn = { _, _, body ->
+                capturedRequest = body
+                AiHttpPostResult(
+                    200,
+                    """
+                    {
+                      "choices": [
+                        {
+                          "finish_reason": "stop",
+                          "message": {
+                            "content": "{\"matches\":[{\"assetId\":\"c1\",\"ticker\":\"BTC\",\"coingeckoId\":\"bitcoin\",\"exchange\":\"COINGECKO\",\"confidence\":96}]}"
+                          }
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+            },
+        )
+
+        val matches = provider.lookupAssetIdentifiers(
+            assets = listOf(
+                AiAssetLookupQuery(
+                    assetId = "c1",
+                    displayName = "Bitcoin Wallet PAN ABCDE1234F",
+                    assetClass = "CRYPTO",
+                    currency = "INR",
+                ),
+            ),
+            apiKey = "xai-test-key",
+        ).getOrThrow()
+
+        assertFalse(capturedRequest.contains("ABCDE1234F"))
+        val match = matches.single()
+        assertEquals("c1", match.assetId)
+        assertEquals("BTC", match.ticker)
+        assertEquals("bitcoin", match.coingeckoId)
+        assertEquals(96, match.confidence)
+    }
 }

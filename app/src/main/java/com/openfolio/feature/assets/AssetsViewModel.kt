@@ -84,6 +84,8 @@ data class AssetUiModel(
     val needsManualValuationReminder: Boolean = false,
     val daysSinceLastValuation: Long? = null,
     val hasMarketKey: Boolean = false,
+    val displayIdentifier: String? = null,
+    val badgeSymbol: String? = null,
 )
 
 data class AssetGroup(
@@ -405,6 +407,17 @@ class AssetsViewModel @Inject constructor(
                 fallbackAssetId = asset.id,
             )
 
+            val displayIdentifier = decodedIds.yahooSymbol
+                ?: decodedIds.ticker
+                ?: decodedIds.amfiSchemeCode?.let { "AMFI $it" }
+                ?: decodedIds.coingeckoId?.uppercase()
+                ?: decodedIds.isin
+            val badgeSymbol = resolveBadgeSymbol(
+                ticker = decodedIds.ticker,
+                yahooSymbol = decodedIds.yahooSymbol,
+                displayName = asset.displayName,
+            )
+
             AssetUiModel(
                 id = asset.id,
                 displayName = asset.displayName,
@@ -434,6 +447,8 @@ class AssetsViewModel @Inject constructor(
                 hasMarketKey = decodedIds.hasAnyMarketKey ||
                     asset.assetClass == AssetClass.GOLD ||
                     asset.assetClass == AssetClass.SGB,
+                displayIdentifier = displayIdentifier,
+                badgeSymbol = badgeSymbol,
             )
         }
 
@@ -511,6 +526,39 @@ class AssetsViewModel @Inject constructor(
             totalPortfolioLiabilities = portfolio.totalLiabilities,
             marketSyncState = syncState,
         )
+    }
+
+    private fun resolveBadgeSymbol(
+        ticker: String?,
+        yahooSymbol: String?,
+        displayName: String,
+    ): String {
+        val symbolCandidate = (ticker ?: yahooSymbol)
+            ?.substringBefore('.')
+            ?.substringBefore('-')
+            ?.trim()
+            ?.filter { it.isLetterOrDigit() }
+        if (!symbolCandidate.isNullOrBlank()) {
+            return symbolCandidate.take(4).uppercase()
+        }
+
+        val words = displayName
+            .trim()
+            .split(Regex("[\\s\\-_/()]+"))
+            .map { token -> token.filter { it.isLetterOrDigit() } }
+            .filter { it.isNotBlank() }
+
+        if (words.isEmpty()) return "AST"
+
+        val firstWord = words.first()
+        if (firstWord.length in 2..4 && firstWord.all { it.isUpperCase() || it.isDigit() }) {
+            return firstWord
+        }
+        return if (words.size >= 2) {
+            words.take(3).joinToString("") { it.first().uppercase() }
+        } else {
+            firstWord.take(3).uppercase()
+        }
     }
 
     private companion object {

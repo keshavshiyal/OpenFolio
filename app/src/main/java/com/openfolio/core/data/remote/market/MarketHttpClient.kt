@@ -55,7 +55,7 @@ class UrlConnectionMarketHttpClient @Inject constructor() : MarketHttpClient {
         headers: Map<String, String>,
         timeoutMs: Int,
     ): MarketHttpResponse = withContext(Dispatchers.IO) {
-        val connection = openSecureConnection(url, headers, timeoutMs)
+        val connection = openFollowedConnection(url, headers, timeoutMs)
         val job = currentCoroutineContext()[Job]
         val cancelHandle = job?.invokeOnCompletion { cause ->
             if (cause is CancellationException) {
@@ -93,7 +93,7 @@ class UrlConnectionMarketHttpClient @Inject constructor() : MarketHttpClient {
         timeoutMs: Int,
         onLine: (String) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
-        val connection = openSecureConnection(url, headers, timeoutMs)
+        val connection = openFollowedConnection(url, headers, timeoutMs)
         val job = currentCoroutineContext()[Job]
         val cancelHandle = job?.invokeOnCompletion { cause ->
             if (cause is CancellationException) {
@@ -124,6 +124,32 @@ class UrlConnectionMarketHttpClient @Inject constructor() : MarketHttpClient {
         }
     }
 
+    private fun openFollowedConnection(
+        initialUrl: String,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+    ): HttpURLConnection {
+        var currentUrl = initialUrl
+        for (hop in 0..MAX_REDIRECTS) {
+            val connection = openSecureConnection(currentUrl, headers, timeoutMs)
+            val status = connection.responseCode
+            if (status !in REDIRECT_STATUS_CODES || hop == MAX_REDIRECTS) {
+                return connection
+            }
+            val location = connection.getHeaderField("Location")?.trim().orEmpty()
+            if (location.isBlank()) {
+                return connection
+            }
+            val nextUrl = URL(URL(currentUrl), location).toString()
+            runCatching { connection.disconnect() }
+            require(nextUrl.startsWith("https://", ignoreCase = true)) {
+                "Only HTTPS redirects are permitted for market data requests."
+            }
+            currentUrl = nextUrl
+        }
+        error("Exceeded maximum redirect hops.")
+    }
+
     private fun openSecureConnection(
         url: String,
         headers: Map<String, String>,
@@ -136,10 +162,11 @@ class UrlConnectionMarketHttpClient @Inject constructor() : MarketHttpClient {
             requestMethod = "GET"
             connectTimeout = timeoutMs
             readTimeout = timeoutMs
-            instanceFollowRedirects = true
+            instanceFollowRedirects = false
             doInput = true
             setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
             setRequestProperty("Accept", "application/json, text/plain, */*")
+            setRequestProperty("Accept-Language", "en-US,en;q=0.9")
             setRequestProperty("Accept-Encoding", "gzip")
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
         }
@@ -156,6 +183,9 @@ class UrlConnectionMarketHttpClient @Inject constructor() : MarketHttpClient {
         headerValue?.trim()?.toLongOrNull()?.takeIf { it > 0L }
 
     private companion object {
-        const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 14) OpenFolio/1.0"
+        const val DEFAULT_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        const val MAX_REDIRECTS = 5
+        val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
     }
 }

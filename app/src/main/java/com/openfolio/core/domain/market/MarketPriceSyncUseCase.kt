@@ -225,6 +225,7 @@ class MarketPriceSyncUseCase(
                     val existing = assetsById[patch.assetId] ?: continue
                     val mergedIds = AssetIdentifiersCodec.merge(
                         existingJson = existing.identifiersJson,
+                        isin = patch.isin,
                         yahooSymbol = patch.yahooSymbol,
                         amfiSchemeCode = patch.amfiSchemeCode,
                         coingeckoId = patch.coingeckoId,

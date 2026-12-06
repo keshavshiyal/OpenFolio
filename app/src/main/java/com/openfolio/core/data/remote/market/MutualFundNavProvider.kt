@@ -67,7 +67,19 @@ class MutualFundNavProvider(
             val schemeCode = ids.amfiSchemeCode
             val isin = ids.isin
 
-            if (schemeCode == null && isin == null) {
+            val amfiMatch = if (index != null) {
+                schemeCode?.let { index.bySchemeCode[it] }
+                    ?: isin?.let { index.byIsin[it] }
+                    ?: if (schemeCode == null && isin == null) {
+                        index.findBestSchemeByName(asset.displayName)
+                    } else {
+                        null
+                    }
+            } else {
+                null
+            }
+
+            if (schemeCode == null && isin == null && amfiMatch == null) {
                 errors.add(
                     AssetPriceError.MissingIdentifier(
                         assetId = asset.id,
@@ -77,18 +89,15 @@ class MutualFundNavProvider(
                 continue
             }
 
-            val amfiMatch = if (index != null) {
-                schemeCode?.let { index.bySchemeCode[it] } ?: isin?.let { index.byIsin[it] }
-            } else {
-                null
-            }
-
             if (amfiMatch != null) {
-                if (schemeCode == null) {
+                val resolvedIsinPatch = if (isin == null) amfiMatch.isinPrimary else null
+                val resolvedCodePatch = if (schemeCode == null) amfiMatch.schemeCode else null
+                if (resolvedIsinPatch != null || resolvedCodePatch != null) {
                     patches.add(
                         AssetIdentifierPatch(
                             assetId = asset.id,
-                            amfiSchemeCode = amfiMatch.schemeCode,
+                            isin = resolvedIsinPatch,
+                            amfiSchemeCode = resolvedCodePatch,
                         ),
                     )
                 }

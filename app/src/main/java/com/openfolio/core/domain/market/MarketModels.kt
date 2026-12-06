@@ -48,13 +48,15 @@ sealed interface AssetPriceError {
 
 data class AssetIdentifierPatch(
     val assetId: String,
+    val isin: String? = null,
     val yahooSymbol: String? = null,
     val amfiSchemeCode: String? = null,
     val coingeckoId: String? = null,
     val exchange: String? = null,
 ) {
     val isEmpty: Boolean
-        get() = yahooSymbol.isNullOrBlank() &&
+        get() = isin.isNullOrBlank() &&
+            yahooSymbol.isNullOrBlank() &&
             amfiSchemeCode.isNullOrBlank() &&
             coingeckoId.isNullOrBlank() &&
             exchange.isNullOrBlank()

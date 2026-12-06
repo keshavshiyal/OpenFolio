@@ -17,8 +17,11 @@ import com.openfolio.core.data.local.export.LegalDossierGenerator
 import com.openfolio.core.data.remote.ai.AiProviderType
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.data.repository.ThemeMode
+import com.openfolio.core.domain.market.AssetIdentifierSuggestion
 import com.openfolio.core.domain.market.GoldPriceBasis
+import com.openfolio.core.domain.market.IdentifierLookupMode
 import com.openfolio.core.domain.market.MarketPriceSyncUseCase
+import com.openfolio.core.domain.market.ResolveAssetIdentifiersUseCase
 import com.openfolio.core.worker.MarketPriceSyncScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -76,6 +79,14 @@ data class SettingsUiState(
     val lastMarketSyncAtMillis: Long? = null,
     val lastMarketSyncSummary: String? = null,
     val isSyncingMarketPrices: Boolean = false,
+    val candidateIdentifierAssetsCount: Int = 0,
+    val isResolvingIdentifiers: Boolean = false,
+    val isApplyingIdentifiers: Boolean = false,
+    val activeLookupMode: IdentifierLookupMode? = null,
+    val identifierSuggestions: List<AssetIdentifierSuggestion> = emptyList(),
+    val selectedSuggestionAssetIds: Set<String> = emptySet(),
+    val identifierResolutionMessage: String? = null,
+    val identifierResolutionError: String? = null,
 )
 
 sealed interface SettingsEvent {
@@ -99,6 +110,7 @@ class SettingsViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
     private val marketPriceSyncUseCase: MarketPriceSyncUseCase? = null,
     private val marketPriceSyncScheduler: MarketPriceSyncScheduler? = null,
+    private val resolveAssetIdentifiersUseCase: ResolveAssetIdentifiersUseCase? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -241,6 +253,7 @@ class SettingsViewModel @Inject constructor(
             }
         }
         loadDatabaseSummary()
+        refreshIdentifierCandidateCount()
     }
 
     private inline fun tryStartStateTransition(
@@ -451,6 +464,139 @@ class SettingsViewModel @Inject constructor(
                     summary.statusMessage ?: "Market quote refresh complete.",
                 ),
             )
+        }
+    }
+
+    fun refreshIdentifierCandidateCount() {
+        val resolver = resolveAssetIdentifiersUseCase ?: return
+        viewModelScope.launch(ioDispatcher) {
+            runCatching { resolver.findCandidateAssets(includeUnquotedWithPartialId = true).size }
+                .onSuccess { count ->
+                    _uiState.update { it.copy(candidateIdentifierAssetsCount = count) }
+                }
+        }
+    }
+
+    fun resolveMissingIdentifiers(mode: IdentifierLookupMode) {
+        val resolver = resolveAssetIdentifiersUseCase ?: return
+        if (!tryStartStateTransition(
+                { it.isResolvingIdentifiers || it.isApplyingIdentifiers },
+                {
+                    it.copy(
+                        isResolvingIdentifiers = true,
+                        activeLookupMode = mode,
+                        identifierResolutionError = null,
+                        identifierResolutionMessage = null,
+                    )
+                },
+            )
+        ) {
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                val result = resolver.resolveIdentifiers(mode = mode)
+                result.fold(
+                    onSuccess = { resolved ->
+                        val defaultSelected = resolved.suggestions
+                            .filter { it.isVerifiedOnline || it.confidence >= 80 }
+                            .map { it.assetId }
+                            .toSet()
+                            .ifEmpty { resolved.suggestions.map { it.assetId }.toSet() }
+                        _uiState.update {
+                            it.copy(
+                                identifierSuggestions = resolved.suggestions,
+                                selectedSuggestionAssetIds = defaultSelected,
+                                identifierResolutionMessage = resolved.statusMessage,
+                                identifierResolutionError = null,
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(
+                                identifierResolutionError = err.message ?: "Failed to resolve asset identifiers.",
+                            )
+                        }
+                    },
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isResolvingIdentifiers = false,
+                        activeLookupMode = null,
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleIdentifierSuggestionSelection(assetId: String) {
+        _uiState.update { state ->
+            val next = if (assetId in state.selectedSuggestionAssetIds) {
+                state.selectedSuggestionAssetIds - assetId
+            } else {
+                state.selectedSuggestionAssetIds + assetId
+            }
+            state.copy(selectedSuggestionAssetIds = next)
+        }
+    }
+
+    fun applySelectedIdentifierSuggestions(syncPricesAfter: Boolean = true) {
+        val resolver = resolveAssetIdentifiersUseCase ?: return
+        val snapshot = _uiState.value
+        val toApply = snapshot.identifierSuggestions.filter { it.assetId in snapshot.selectedSuggestionAssetIds }
+        if (toApply.isEmpty()) return
+        if (!tryStartStateTransition(
+                { it.isApplyingIdentifiers || it.isResolvingIdentifiers },
+                { it.copy(isApplyingIdentifiers = true, identifierResolutionError = null) },
+            )
+        ) {
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                val updatedCount = resolver.applySuggestions(toApply)
+                val remaining = snapshot.identifierSuggestions.filterNot { it.assetId in snapshot.selectedSuggestionAssetIds }
+                val remainingCount = runCatching {
+                    resolver.findCandidateAssets(includeUnquotedWithPartialId = true).size
+                }.getOrDefault(0)
+
+                val syncMessage = if (syncPricesAfter && updatedCount > 0 && marketPriceSyncUseCase != null) {
+                    val appliedIds = toApply.map { it.assetId }.toSet()
+                    val summary = marketPriceSyncUseCase.syncPortfolioPrices(
+                        forceRefresh = true,
+                        targetAssetIds = appliedIds,
+                    )
+                    summary.statusMessage?.let { " • $it" }.orEmpty()
+                } else {
+                    ""
+                }
+
+                _uiState.update {
+                    it.copy(
+                        identifierSuggestions = remaining,
+                        selectedSuggestionAssetIds = remaining.map { s -> s.assetId }.toSet(),
+                        candidateIdentifierAssetsCount = remainingCount,
+                        identifierResolutionMessage = "Saved identifiers for $updatedCount holding${if (updatedCount == 1) "" else "s"}$syncMessage",
+                    )
+                }
+                _events.emit(
+                    SettingsEvent.ShowSnackbar(
+                        "Saved identifiers for $updatedCount holding${if (updatedCount == 1) "" else "s"}$syncMessage",
+                    ),
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(identifierResolutionError = t.message ?: "Failed to save identifiers.")
+                }
+            } finally {
+                _uiState.update { it.copy(isApplyingIdentifiers = false) }
+            }
         }
     }
 

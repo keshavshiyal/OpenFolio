@@ -283,4 +283,114 @@ class MarketProvidersTest {
         assertEquals(0, BigDecimal("8734.40").compareTo(sgbQuote.unitPrice))
         assertTrue(res.errors.isEmpty())
     }
+
+    @Test
+    fun amfiNavIndexParsesEightColumnNavAllAndMatchesSchemeNameLocally() = runTest {
+        val tempDir = Files.createTempDirectory("amfi_8col_test").toFile()
+        try {
+            val cacheFile = File(tempDir, "amfi_nav_index.tsv")
+            val nowMs = Instant.parse("2026-12-04T16:30:00Z").toEpochMilli()
+            val http = FakeHttpClient(
+                lineRoutes = mapOf(
+                    "NAVAll.txt" to (200 to listOf(
+                        "Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;Net Asset Value;Date",
+                        "135762;INF846K01WO1;-;Axis Children's Fund;Direct Plan;Growth Option;31.6725;04-Dec-2026",
+                        "122639;INF879O01027;-;Parag Parikh Flexi Cap Fund;Direct Plan;Growth Option;88.4521;04-Dec-2026",
+                    )),
+                ),
+            )
+            val store = AmfiNavIndexStore(cacheFile, http) { nowMs }
+            val mfProvider = MutualFundNavProvider(store, http) { nowMs }
+
+            val withIsin = AssetEntity(
+                id = "axis_child",
+                assetClass = AssetClass.MUTUAL_FUND,
+                displayName = "Axis Childrens Fund",
+                currency = "INR",
+                identifiersJson = """{"isin":"INF846K01WO1"}""",
+            )
+            val withoutIdentifiers = AssetEntity(
+                id = "ppfas_name_only",
+                assetClass = AssetClass.MUTUAL_FUND,
+                displayName = "Parag Parikh Flexi Cap Direct Growth",
+                currency = "INR",
+            )
+
+            val res = mfProvider.fetchQuotes(listOf(withIsin, withoutIdentifiers), emptyMap(), "INR")
+            assertEquals(2, res.quotes.size)
+            assertEquals(0, BigDecimal("31.6725").compareTo(res.quotes.first { it.assetId == "axis_child" }.unitPrice))
+            assertEquals(0, BigDecimal("88.4521").compareTo(res.quotes.first { it.assetId == "ppfas_name_only" }.unitPrice))
+            assertEquals("122639", res.identifierPatches.first { it.assetId == "ppfas_name_only" }.amfiSchemeCode)
+            assertEquals("INF879O01027", res.identifierPatches.first { it.assetId == "ppfas_name_only" }.isin)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stockProviderRetriesSearch429OnMirrorAndDoesNotReportIsinAsMissingIdentifier() = runTest {
+        val http = object : MarketHttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): MarketHttpResponse =
+                when {
+                    url.contains("query1.finance.yahoo.com/v1/finance/search") ->
+                        MarketHttpResponse(429, "", retryAfterSeconds = 1L)
+                    url.contains("query2.finance.yahoo.com/v1/finance/search") && url.contains("INE002A01018") ->
+                        MarketHttpResponse(200, """{"quotes":[{"symbol":"RELIANCE.NS","quoteType":"EQUITY","exchange":"NSI"}]}""")
+                    url.contains("chart/RELIANCE.NS") ->
+                        MarketHttpResponse(200, """{"chart":{"result":[{"meta":{"regularMarketPrice":2955.0,"currency":"INR"}}]}}""")
+                    url.contains("v1/finance/search") ->
+                        MarketHttpResponse(429, "", retryAfterSeconds = 2L)
+                    else -> MarketHttpResponse(404, "{}")
+                }
+
+            override suspend fun streamLines(url: String, headers: Map<String, String>, timeoutMs: Int, onLine: (String) -> Unit): Int = 404
+        }
+
+        val provider = StockMarketPriceProvider(http, delayFn = {})
+        val reliance = AssetEntity(
+            id = "rel",
+            assetClass = AssetClass.STOCK,
+            displayName = "Reliance",
+            currency = "INR",
+            identifiersJson = """{"isin":"INE002A01018"}""",
+        )
+        val res1 = provider.fetchQuotes(listOf(reliance), emptyMap(), "INR")
+        assertEquals(1, res1.quotes.size)
+        assertEquals(0, BigDecimal("2955.0").compareTo(res1.quotes.single().unitPrice))
+
+        val throttledAsset = AssetEntity(
+            id = "infy",
+            assetClass = AssetClass.STOCK,
+            displayName = "Infosys",
+            currency = "INR",
+            identifiersJson = """{"isin":"INE009A01021"}""",
+        )
+        val res2 = provider.fetchQuotes(listOf(throttledAsset), emptyMap(), "INR")
+        assertTrue(res2.quotes.isEmpty())
+        assertTrue(res2.errors.single() is AssetPriceError.RateLimited)
+    }
+
+    @Test
+    fun goldProviderFallsBackToGoldApiWhenGoldPriceOrgReturns403() = runTest {
+        val settings = mock<SettingsRepository>()
+        whenever(settings.getGoldPriceBasis()).thenReturn(GoldPriceBasis.INTERNATIONAL_SPOT)
+
+        val http = FakeHttpClient(
+            routes = mapOf(
+                "goldprice.org" to MarketHttpResponse(403, ""),
+                "api.gold-api.com/price/XAU" to MarketHttpResponse(
+                    200,
+                    """{"currency":"USD","price":3110.34768,"symbol":"XAU"}""",
+                ),
+            ),
+        )
+        val stockProvider = StockMarketPriceProvider(http, delayFn = {})
+        val metalProvider = PreciousMetalAndSgbProvider(http, stockProvider, settings)
+        val gold = AssetEntity(id = "gold", assetClass = AssetClass.GOLD, displayName = "24K Gold", currency = "INR")
+
+        val res = metalProvider.fetchQuotes(listOf(gold), mapOf("USD" to BigDecimal("85.0")), "INR")
+        assertEquals(1, res.quotes.size)
+        // 3110.34768 * 85 / 31.1034768 = 8500.00
+        assertEquals(0, BigDecimal("8500.00").compareTo(res.quotes.single().unitPrice))
+    }
 }

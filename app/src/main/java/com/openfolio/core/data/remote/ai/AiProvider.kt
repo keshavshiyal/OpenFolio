@@ -124,6 +124,26 @@ data class AiExtractionBatchResult(
     val carryOverContext: AiCarryOverContext = AiCarryOverContext(),
 )
 
+data class AiAssetLookupQuery(
+    val assetId: String,
+    val displayName: String,
+    val assetClass: String,
+    val currency: String,
+    val existingIsin: String? = null,
+    val existingTicker: String? = null,
+)
+
+data class AiAssetIdentifierMatch(
+    val assetId: String,
+    val isin: String? = null,
+    val ticker: String? = null,
+    val yahooSymbol: String? = null,
+    val amfiSchemeCode: String? = null,
+    val coingeckoId: String? = null,
+    val exchange: String? = null,
+    val confidence: Int = 80,
+)
+
 interface AiProvider {
     suspend fun extractTransactions(
         rawText: String,
@@ -148,4 +168,12 @@ interface ContextualAiProvider : TruncationAwareAiProvider {
         priorContext: AiCarryOverContext? = null,
         modelName: String? = null,
     ): Result<AiExtractionBatchResult>
+}
+
+interface IdentifierLookupAiProvider {
+    suspend fun lookupAssetIdentifiers(
+        assets: List<AiAssetLookupQuery>,
+        apiKey: String,
+        modelName: String? = null,
+    ): Result<List<AiAssetIdentifierMatch>>
 }
