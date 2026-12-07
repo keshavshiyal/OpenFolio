@@ -89,16 +89,16 @@ interface TransactionDao {
     @Query("SELECT * FROM txn WHERE accountId = :accountId ORDER BY tradeDate DESC, createdAt DESC")
     fun getByAccountId(accountId: String): Flow<List<TransactionEntity>>
 
-    @Query("SELECT grossAmount FROM txn WHERE type IN ('BUY', 'TRANSFER_IN', 'INTEREST', 'DIVIDEND')")
+    @Query("SELECT grossAmount FROM txn WHERE status != 'DRAFT' AND type IN ('BUY', 'TRANSFER_IN', 'INTEREST', 'DIVIDEND')")
     fun getTotalAssetAmountsFlow(): Flow<List<BigDecimal>>
 
-    @Query("SELECT grossAmount FROM txn WHERE type IN ('FEE', 'TAX', 'CHARGE')")
+    @Query("SELECT grossAmount FROM txn WHERE status != 'DRAFT' AND type IN ('FEE', 'TAX', 'CHARGE')")
     fun getTotalLiabilityAmountsFlow(): Flow<List<BigDecimal>>
 
     @Query("SELECT COUNT(*) FROM txn")
     fun getTotalTransactionCount(): Flow<Int>
 
-    @Query("SELECT * FROM txn ORDER BY createdAt DESC, tradeDate DESC LIMIT :limit")
+    @Query("SELECT * FROM txn WHERE status != 'DRAFT' ORDER BY createdAt DESC, tradeDate DESC LIMIT :limit")
     fun getRecentTransactions(limit: Int = 5): Flow<List<TransactionEntity>>
 
     @Query("""
@@ -106,10 +106,10 @@ interface TransactionDao {
                t.grossAmount AS grossAmount
         FROM txn t
         LEFT JOIN asset a ON t.assetId = a.id
-        WHERE t.type IN ('BUY', 'DIVIDEND', 'INTEREST')
+        WHERE t.status != 'DRAFT' AND t.type IN ('BUY', 'DIVIDEND', 'INTEREST')
     """)
     fun getAllocationEntriesFlow(): Flow<List<AllocationEntryRow>>
 
-    @Query("SELECT tradeDate, type, grossAmount FROM txn ORDER BY tradeDate ASC")
+    @Query("SELECT tradeDate, type, grossAmount FROM txn WHERE status != 'DRAFT' ORDER BY tradeDate ASC")
     fun getDailyDeltaEntriesFlow(): Flow<List<DailyDeltaEntryRow>>
 }

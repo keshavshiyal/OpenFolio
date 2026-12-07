@@ -50,8 +50,12 @@ class XlsxExtractor @Inject constructor(
 
                 val worksheetEntry = findWorksheetEntry(zipFile, parser)
                 val sheetHandler = SheetHandler(sharedStrings, rowLimit = MAX_WORKSHEET_ROWS)
-                openBoundedZipEntryStream(zipFile, worksheetEntry, MAX_XML_ENTRY_BYTES).use { input ->
-                    parser.parse(input, sheetHandler)
+                try {
+                    openBoundedZipEntryStream(zipFile, worksheetEntry, MAX_XML_ENTRY_BYTES).use { input ->
+                        parser.parse(input, sheetHandler)
+                    }
+                } catch (_: MaxRowsReachedException) {
+                    // Bounds check enforced cleanly when sheet hits MAX_WORKSHEET_ROWS
                 }
 
                 val allRows = sheetHandler.allRows

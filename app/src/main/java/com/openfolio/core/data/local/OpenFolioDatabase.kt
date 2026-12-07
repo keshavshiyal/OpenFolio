@@ -4,6 +4,7 @@ import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.openfolio.core.data.local.dao.AccountDao
 import com.openfolio.core.data.local.dao.AssetDao
 import com.openfolio.core.data.local.dao.AssetValuationDao
@@ -60,11 +61,16 @@ abstract class OpenFolioDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "openfolio.db"
-        const val SCHEMA_VERSION = 1
+        const val SCHEMA_VERSION = 2
 
-        /**
-         * Treated as baseline v1 schema; future schema bumps must add explicit [Migration] entries here.
-         */
-        val MIGRATIONS: Array<Migration> = emptyArray()
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `asset` ADD COLUMN `notes` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `draft_transactions` ADD COLUMN `currency` TEXT NOT NULL DEFAULT 'INR'")
+                db.execSQL("ALTER TABLE `draft_transactions` ADD COLUMN `boundingBoxJson` TEXT DEFAULT NULL")
+            }
+        }
+
+        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2)
     }
 }

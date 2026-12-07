@@ -29,6 +29,7 @@ internal object AssetLedgerSynchronizer {
             status = AssetStatus.CLOSED,
         )
         val txns = transactionDao.getByAssetIdOnce(assetId)
+            .filter { it.status != com.openfolio.core.data.local.entity.TransactionStatus.DRAFT }
         val valuations = assetValuationDao?.let {
             runCatching { it.getByAssetIdOnce(assetId) }.getOrDefault(emptyList())
         }.orEmpty()

@@ -12,9 +12,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONException
-import org.json.JSONObject
 
 /**
  * xAI Grok API (BYOK) provider implementing [ContextualAiProvider] via xAI's
@@ -43,122 +40,30 @@ class GrokAiProvider internal constructor(
         modelName: String,
         systemPrompt: String,
         userPrompt: String,
-    ): String {
-        val messages = JSONArray()
-            .put(
-                JSONObject()
-                    .put("role", "system")
-                    .put("content", systemPrompt),
-            )
-            .put(
-                JSONObject()
-                    .put("role", "user")
-                    .put("content", userPrompt),
-            )
+    ): String = OpenAiChatCompletionsSupport.buildChatCompletionRequestJson(
+        modelName = resolveModelName(modelName),
+        systemPrompt = systemPrompt,
+        userPrompt = userPrompt,
+    )
 
-        return JSONObject().apply {
-            put("model", resolveModelName(modelName))
-            put("messages", messages)
-            put("temperature", 0.0)
-            put("max_tokens", MAX_OUTPUT_TOKENS)
-            put("response_format", JSONObject().put("type", "json_object"))
-        }.toString()
-    }
-
-    internal fun extractChatCompletionContent(responseBody: String): Pair<String, String> {
-        val root = JSONObject(responseBody)
-        val choices = root.optJSONArray("choices")
-        if (choices == null || choices.length() == 0) {
-            throw IllegalStateException("Grok API returned no completion choices.")
-        }
-        val choice = choices.optJSONObject(0)
-            ?: throw IllegalStateException("Grok API returned an invalid choice object.")
-        val finishReason = choice.optString("finish_reason", "").trim().lowercase()
-        val messageObj = choice.optJSONObject("message")
-        val content = extractMessageContent(messageObj)
-
-        if (finishReason == FINISH_REASON_CONTENT_FILTER) {
-            throw IllegalStateException("Content generation blocked by Grok safety filter.")
-        }
-        return content to finishReason
-    }
+    internal fun extractChatCompletionContent(responseBody: String): Pair<String, String> =
+        OpenAiChatCompletionsSupport.extractChatCompletionContent(responseBody, providerLabel = "Grok")
 
     internal fun parseChatCompletionResponseJson(
         responseBody: String,
         documentId: String,
-    ): ParsedAiResponse {
-        val (content, finishReason) = extractChatCompletionContent(responseBody)
+    ): ParsedAiResponse = OpenAiChatCompletionsSupport.parseChatCompletionResponseJson(
+        responseBody = responseBody,
+        documentId = documentId,
+        providerLabel = "Grok",
+    )
 
-        if (finishReason == FINISH_REASON_LENGTH) {
-            if (content.isBlank()) {
-                return ParsedAiResponse(drafts = emptyList(), wasTruncated = true)
-            }
-            return try {
-                AiExtractionCodec.parseJsonResponseWithMetadata(content, documentId).copy(wasTruncated = true)
-            } catch (_: JSONException) {
-                ParsedAiResponse(drafts = emptyList(), wasTruncated = true)
-            }
-        }
-
-        if (content.isBlank()) {
-            if (finishReason.isNotBlank() && finishReason != FINISH_REASON_STOP) {
-                throw IllegalStateException("Grok generation stopped unexpectedly. Reason: $finishReason")
-            }
-            return ParsedAiResponse(drafts = emptyList(), wasTruncated = false)
-        }
-
-        return AiExtractionCodec.parseJsonResponseWithMetadata(content, documentId)
-    }
-
-    private fun extractMessageContent(messageObj: JSONObject?): String {
-        if (messageObj == null) return ""
-        val raw = messageObj.opt("content")
-        return when (raw) {
-            is String -> raw.trim()
-            is JSONArray -> buildString {
-                for (i in 0 until raw.length()) {
-                    val part = raw.optJSONObject(i) ?: continue
-                    val text = part.optString("text", "")
-                    if (text.isNotEmpty()) append(text)
-                }
-            }.trim()
-            else -> ""
-        }
-    }
-
-    internal fun parseHttpErrorMessage(statusCode: Int, responseBody: String): String {
-        val trimmed = responseBody.trim()
-        if (trimmed.isNotEmpty()) {
-            val parsed = runCatching {
-                val root = JSONObject(trimmed)
-                val errorVal = root.opt("error")
-                when (errorVal) {
-                    is JSONObject -> {
-                        val code = errorVal.optString("code", "").trim()
-                        val msg = errorVal.optString("message", "").trim()
-                        when {
-                            code.isNotEmpty() && msg.isNotEmpty() -> "HTTP $statusCode ($code): $msg"
-                            msg.isNotEmpty() -> "HTTP $statusCode: $msg"
-                            else -> null
-                        }
-                    }
-                    is String -> {
-                        val code = root.optString("code", "").trim()
-                        val msg = errorVal.trim()
-                        when {
-                            code.isNotEmpty() && msg.isNotEmpty() -> "HTTP $statusCode ($code): $msg"
-                            msg.isNotEmpty() -> "HTTP $statusCode: $msg"
-                            else -> null
-                        }
-                    }
-                    else -> root.optString("message", "").trim().takeIf { it.isNotEmpty() }
-                        ?.let { "HTTP $statusCode: $it" }
-                }
-            }.getOrNull()
-            if (parsed != null) return parsed
-        }
-        return "HTTP $statusCode from Grok API"
-    }
+    internal fun parseHttpErrorMessage(statusCode: Int, responseBody: String): String =
+        OpenAiChatCompletionsSupport.parseHttpErrorMessage(
+            statusCode = statusCode,
+            responseBody = responseBody,
+            providerLabel = "Grok",
+        )
 
     override suspend fun extractTransactions(
         rawText: String,
@@ -275,9 +180,5 @@ class GrokAiProvider internal constructor(
     companion object {
         const val DEFAULT_MODEL_NAME = "grok-4.3"
         const val GROK_CHAT_COMPLETIONS_URL = "https://api.x.ai/v1/chat/completions"
-        private const val MAX_OUTPUT_TOKENS = 32_768
-        private const val FINISH_REASON_STOP = "stop"
-        private const val FINISH_REASON_LENGTH = "length"
-        private const val FINISH_REASON_CONTENT_FILTER = "content_filter"
     }
 }

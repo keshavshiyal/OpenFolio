@@ -1,10 +1,15 @@
 package com.openfolio.feature.assets
 
 import androidx.lifecycle.SavedStateHandle
+import com.openfolio.core.data.local.entity.AccountEntity
+import com.openfolio.core.data.local.entity.AccountType
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
 import com.openfolio.core.data.local.entity.TransactionEntity
+import com.openfolio.core.data.local.entity.TransactionStatus
+import com.openfolio.core.data.local.entity.TransactionType
+import java.time.LocalDate
 import com.openfolio.core.domain.calculator.RecalculationResult
 import com.openfolio.core.domain.repository.AssetRepository
 import kotlinx.coroutines.Dispatchers
@@ -308,5 +313,84 @@ class AssetsViewModelTest {
         assertEquals(null, unlinkedStock.displayIdentifier)
         assertEquals("TCS", unlinkedStock.badgeSymbol)
         assertFalse(unlinkedStock.hasMarketKey)
+    }
+
+    @Test
+    fun groupsAssetsByAccountAndExcludesDraftTransactionsFromTotals() = runTest {
+        val localAssets = MutableStateFlow(listOf(stock1, mf1))
+        val localAccounts = MutableStateFlow(
+            listOf(
+                AccountEntity(
+                    id = "acct-zerodha",
+                    name = "Zerodha Kite",
+                    type = AccountType.BROKER,
+                    institution = "Zerodha",
+                    currency = "INR",
+                ),
+            ),
+        )
+        val localTxns = MutableStateFlow(
+            listOf(
+                TransactionEntity(
+                    id = "tx-confirmed",
+                    accountId = "acct-zerodha",
+                    assetId = stock1.id,
+                    type = TransactionType.BUY,
+                    tradeDate = LocalDate.of(2025, 1, 10),
+                    quantity = BigDecimal("100"),
+                    unitPrice = BigDecimal("2500.00"),
+                    grossAmount = BigDecimal("250000.00"),
+                    netAmount = BigDecimal("250000.00"),
+                    currency = "INR",
+                    fingerprint = "fp-1",
+                    status = TransactionStatus.CONFIRMED,
+                ),
+                TransactionEntity(
+                    id = "tx-draft-should-exclude",
+                    accountId = "acct-zerodha",
+                    assetId = stock1.id,
+                    type = TransactionType.BUY,
+                    tradeDate = LocalDate.of(2025, 2, 1),
+                    quantity = BigDecimal("500"),
+                    unitPrice = BigDecimal("2500.00"),
+                    grossAmount = BigDecimal("1250000.00"),
+                    netAmount = BigDecimal("1250000.00"),
+                    currency = "INR",
+                    fingerprint = "fp-draft",
+                    status = TransactionStatus.DRAFT,
+                ),
+            ),
+        )
+        val accountRepo = object : AssetRepository by fakeRepository {
+            override fun getAllAssets(): Flow<List<AssetEntity>> = localAssets
+            override fun getAllAccounts(): Flow<List<AccountEntity>> = localAccounts
+            override fun getAllTransactions(): Flow<List<TransactionEntity>> = localTxns
+        }
+        val vm = AssetsViewModel(
+            assetRepository = accountRepo,
+            defaultDispatcher = testDispatcher,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        // Confirm draft transaction did not inflate stock1 quantity/invested
+        val stockModel = vm.uiState.value.groupedAssets.first { it.assetClass == AssetClass.STOCK }.assets.single()
+        assertEquals(0, BigDecimal("100").compareTo(stockModel.totalQuantity))
+        assertEquals(0, BigDecimal("250000.00").compareTo(stockModel.totalInvested))
+
+        // Switch to By Account grouping
+        vm.onSelectGroupingMode(AssetGroupingMode.BY_ACCOUNT)
+        advanceUntilIdle()
+
+        val accountGroups = vm.uiState.value.groupedAssets
+        assertEquals(AssetGroupingMode.BY_ACCOUNT, vm.uiState.value.groupingMode)
+        assertEquals(2, accountGroups.size)
+        val zerodhaGroup = accountGroups.first { it.title == "Zerodha Kite" }
+        assertTrue(zerodhaGroup.isAccountGroup)
+        assertEquals(listOf(stock1.id), zerodhaGroup.assets.map { it.id })
+        val unassignedGroup = accountGroups.first { it.title == "Default / Manual Account" }
+        assertEquals(listOf(mf1.id), unassignedGroup.assets.map { it.id })
     }
 }

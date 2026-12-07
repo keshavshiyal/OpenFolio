@@ -170,4 +170,27 @@ interface DocumentDao {
 
     @Query("UPDATE documents SET extractedTextPath = :path, extractedText = :preview WHERE id = :id")
     suspend fun markLegacyTextMigrated(id: String, path: String, preview: String)
+
+    @Query(
+        """
+        SELECT DISTINCT d.id, d.fileName, d.localPath, d.fileHash, d.fileSize, d.importDate, d.extractionStatus,
+               CASE WHEN length(d.extractedText) > 4000 THEN substr(d.extractedText, 1, 500) ELSE d.extractedText END AS extractedText,
+               d.status, d.assetClass, d.extractedTextPath, d.pageCount, d.processedPages, d.carryOverContextJson, d.extractionError
+        FROM documents d
+        INNER JOIN txn t ON t.documentId = d.id
+        WHERE t.assetId = :assetId
+        ORDER BY d.importDate DESC
+        """,
+    )
+    fun getDocumentsForAsset(assetId: String): Flow<List<DocumentEntity>>
+
+    @Query(
+        """
+        SELECT id, fileName, localPath, fileHash, fileSize, importDate, extractionStatus,
+               CASE WHEN length(extractedText) > 4000 THEN substr(extractedText, 1, 500) ELSE extractedText END AS extractedText,
+               status, assetClass, extractedTextPath, pageCount, processedPages, carryOverContextJson, extractionError
+        FROM documents WHERE id IN (:ids)
+        """,
+    )
+    suspend fun getDocumentsByIdsOnce(ids: List<String>): List<DocumentEntity>
 }

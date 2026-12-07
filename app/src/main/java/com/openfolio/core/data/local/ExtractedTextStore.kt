@@ -11,6 +11,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import javax.inject.Inject
 import javax.inject.Singleton
+import org.json.JSONArray
 
 /**
  * File-backed sidecar storage for extracted document text, keeping multi-megabyte PDF text
@@ -162,9 +163,48 @@ class ExtractedTextStore internal constructor(
         if (file.exists()) {
             file.delete()
         }
+        val boundsFile = boundsFileFor(documentId)
+        if (boundsFile.exists()) {
+            boundsFile.delete()
+        }
+    }
+
+    fun writeBounds(documentId: String, boundsByPage: Map<Int, List<PageLineBox>>) {
+        if (boundsByPage.isEmpty()) return
+        if (!directory.exists()) {
+            directory.mkdirs()
+        }
+        val array = JSONArray()
+        boundsByPage.keys.sorted().forEach { page ->
+            boundsByPage[page].orEmpty().forEach { box ->
+                array.put(box.toJsonObject())
+            }
+        }
+        if (array.length() == 0) return
+        val target = boundsFileFor(documentId)
+        val rawOut = FileOutputStream(target)
+        val encryptedOut = fileCrypto?.encryptingOutputStream(rawOut) ?: rawOut
+        BufferedWriter(OutputStreamWriter(encryptedOut, Charsets.UTF_8), BUFFER_SIZE).use { writer ->
+            writer.write(array.toString())
+        }
+    }
+
+    fun readBounds(documentId: String): Map<Int, List<PageLineBox>> {
+        val target = boundsFileFor(documentId)
+        if (!target.exists()) return emptyMap()
+        val raw = runCatching {
+            openReader(target).use { it.readText() }
+        }.getOrNull().orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return PageLineBox.fromJsonArray(raw).groupBy { it.page }
     }
 
     fun pathFor(documentId: String): String = fileFor(documentId).absolutePath
+
+    fun boundsFileFor(documentId: String): File {
+        requireValidDocumentId(documentId)
+        return File(directory, "$documentId.bounds")
+    }
 
     @PublishedApi
     internal fun openReader(file: File): BufferedReader {
@@ -174,6 +214,11 @@ class ExtractedTextStore internal constructor(
 
     @PublishedApi
     internal fun fileFor(documentId: String): File {
+        requireValidDocumentId(documentId)
+        return File(directory, "$documentId.txt")
+    }
+
+    private fun requireValidDocumentId(documentId: String) {
         require(
             documentId.isNotBlank() &&
                 !documentId.contains('/') &&
@@ -182,7 +227,6 @@ class ExtractedTextStore internal constructor(
         ) {
             "Invalid documentId for sidecar storage: $documentId"
         }
-        return File(directory, "$documentId.txt")
     }
 
     @PublishedApi

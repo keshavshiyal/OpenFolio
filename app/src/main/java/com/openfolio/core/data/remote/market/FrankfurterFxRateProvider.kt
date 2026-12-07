@@ -28,10 +28,10 @@ class FrankfurterFxRateProvider @Inject constructor(
         val cleanBase = baseCurrency.trim().uppercase()
         val cleanTargets = targetCurrencies
             .map { it.trim().uppercase() }
-            .filter { it.length == 3 && !it.equals(cleanBase, ignoreCase = true) }
+            .filter { CURRENCY_CODE_REGEX.matches(it) && !it.equals(cleanBase, ignoreCase = true) }
             .toSet()
 
-        if (cleanBase.length != 3) {
+        if (!CURRENCY_CODE_REGEX.matches(cleanBase)) {
             return Result.failure(IllegalArgumentException("Invalid base currency: $baseCurrency"))
         }
         if (cleanTargets.isEmpty()) {
@@ -191,6 +191,7 @@ class FrankfurterFxRateProvider @Inject constructor(
     companion object {
         const val SOURCE_FRANKFURTER = "FRANKFURTER"
         const val SOURCE_ER_API = "OPEN_ER_API"
+        private val CURRENCY_CODE_REGEX = Regex("^[A-Z]{3}$")
         private val USD_TO_AED_PEG = BigDecimal("3.6725")
     }
 }

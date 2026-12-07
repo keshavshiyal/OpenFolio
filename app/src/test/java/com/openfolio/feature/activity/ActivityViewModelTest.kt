@@ -57,6 +57,10 @@ class ActivityViewModelTest {
         override suspend fun getTransactionsForAssetOnce(assetId: String): List<TransactionEntity> = emptyList()
         override suspend fun saveTransaction(transaction: TransactionEntity) {}
         override suspend fun updateTransaction(transaction: TransactionEntity) {}
+        var confirmedDraftIds = mutableListOf<String>()
+        override suspend fun confirmDraftTransaction(transactionId: String) {
+            confirmedDraftIds.add(transactionId)
+        }
         override suspend fun deleteTransaction(transactionId: String) {
             deletedTransactionIds.add(transactionId)
         }
@@ -507,5 +511,56 @@ class ActivityViewModelTest {
         val transferItem = vm.uiState.value.transactions.first { it.transaction.id == "tx-transfer" }
         assertNull(transferItem.realizedPnL)
         assertEquals(0, BigDecimal.ZERO.compareTo(vm.uiState.value.totalRealizedGain))
+    }
+
+    @Test
+    fun filtersDraftsAndConfirmedTransactionsComputesProvenanceAndExcludesDraftsFromKpiTotals() = runTest {
+        val draftTx = buyNmdc.copy(
+            id = "tx-draft-ai",
+            netAmount = BigDecimal("99999.00"),
+            documentId = "doc-ai-1",
+            confidence = 0.91,
+            status = TransactionStatus.DRAFT,
+        )
+        val parsedTx = buyMf.copy(
+            id = "tx-parsed-csv",
+            documentId = "doc-csv-1",
+            confidence = null,
+            status = TransactionStatus.CONFIRMED,
+        )
+        transactionsFlow.value = listOf(buyNmdc, parsedTx, draftTx)
+
+        val vm = createViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect {}
+        }
+        advanceUntilIdle()
+
+        val initialState = vm.uiState.value
+        assertEquals(1, initialState.draftCount)
+        assertEquals(2, initialState.totalCount)
+        assertEquals(0, BigDecimal("5100.00").compareTo(initialState.totalBuyVolume))
+        assertTrue(initialState.dayGroupedTransactions.isNotEmpty())
+
+        assertEquals(
+            ActivityProvenance.MANUAL,
+            initialState.transactions.first { it.transaction.id == buyNmdc.id }.provenance,
+        )
+        assertEquals(
+            ActivityProvenance.AI_EXTRACTED,
+            initialState.transactions.first { it.transaction.id == draftTx.id }.provenance,
+        )
+        assertEquals(
+            ActivityProvenance.STRUCTURED,
+            initialState.transactions.first { it.transaction.id == parsedTx.id }.provenance,
+        )
+
+        vm.onSelectStatusFilter(ActivityStatusFilter.DRAFT)
+        advanceUntilIdle()
+        assertEquals(listOf(draftTx.id), vm.uiState.value.filteredTransactions.map { it.transaction.id })
+
+        vm.onSelectStatusFilter(ActivityStatusFilter.CONFIRMED)
+        advanceUntilIdle()
+        assertEquals(listOf(buyNmdc.id, parsedTx.id), vm.uiState.value.filteredTransactions.map { it.transaction.id })
     }
 }

@@ -85,6 +85,15 @@ class MarketPriceSyncUseCase(
         forceRefresh: Boolean = false,
         targetAssetIds: Set<String>? = null,
     ): MarketSyncSummary {
+        if (settingsRepository.getLocalOnlyMode()) {
+            val msg = "Local-Only Mode active — external market sync skipped"
+            _syncState.update { it.copy(isSyncing = false, lastSummaryMessage = msg) }
+            return MarketSyncSummary(
+                wasOfflineOrSkipped = true,
+                syncedAtMillis = nowMillisProvider(),
+                statusMessage = msg,
+            )
+        }
         if (!connectivityChecker.isConnected()) {
             val msg = "Offline — showing cached prices"
             _syncState.update { it.copy(isSyncing = false, lastErrorMessage = msg) }

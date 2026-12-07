@@ -134,9 +134,12 @@ class CsvReportExporterImpl @Inject constructor(
     ): CsvReportExportResult {
         val assetsById = assets.associateBy { it.id }
         val docsById = documents.associateBy { it.id }
+        val activeTransactions = transactions.filter {
+            it.status != com.openfolio.core.data.local.entity.TransactionStatus.DRAFT
+        }
         val portfolio = PortfolioValuationEngine.evaluatePortfolio(
             assets = assets.map { it.toEngineAsset() },
-            transactionsByAsset = transactions.map { it.toEngineTransaction() }.groupBy { it.assetId },
+            transactionsByAsset = activeTransactions.map { it.toEngineTransaction() }.groupBy { it.assetId },
             valuationsByAsset = valuations.map { it.toEngineValuationPoint() }.groupBy { it.assetId },
             fxRatesToBase = fxRates.buildFxRateMap("INR"),
             baseCurrency = "INR",
@@ -145,7 +148,14 @@ class CsvReportExporterImpl @Inject constructor(
         val writer = BufferedWriter(OutputStreamWriter(outputStream, StandardCharsets.UTF_8))
         var rowCount = 0
 
-        Rfc4180CsvWriter(writer).use { csv ->
+        fun Rfc4180CsvWriter.writeSafeRow(fields: Array<String>) {
+            writeNext(Array(fields.size) { idx -> sanitizeCsvCell(fields[idx]) })
+        }
+
+        Rfc4180CsvWriter(writer).use { rawCsv ->
+            val csv = object {
+                fun writeNext(fields: Array<String>) = rawCsv.writeSafeRow(fields)
+            }
             when (reportType) {
                 CsvReportType.CURRENT_HOLDINGS -> {
                     csv.writeNext(
@@ -223,7 +233,7 @@ class CsvReportExporterImpl @Inject constructor(
                             "XIRR (%)",
                         ),
                     )
-                    val txnsByAsset = transactions.groupBy { it.assetId }
+                    val txnsByAsset = activeTransactions.groupBy { it.assetId }
                     for (asset in assets.sortedBy { it.displayName.lowercase() }) {
                         val assetTxns = txnsByAsset[asset.id].orEmpty()
                         val summary = portfolio.assetSummaries[asset.id]
@@ -490,11 +500,11 @@ class CsvReportExporterImpl @Inject constructor(
                         .flatMap { it.transactionGains.entries }
                         .associate { it.key to it.value }
                     val fallbackDetailed = if (detailedGains.isEmpty()) {
-                        FifoCostBasisCalculator.calculateTransactionGainsDetailed(transactions, assetsById)
+                        FifoCostBasisCalculator.calculateTransactionGainsDetailed(activeTransactions, assetsById)
                     } else {
                         null
                     }
-                    val events = transactions
+                    val events = activeTransactions
                         .filter {
                             it.type in setOf(
                                 TransactionType.SELL,
@@ -554,7 +564,7 @@ class CsvReportExporterImpl @Inject constructor(
                     }
                 }
             }
-            csv.flush()
+            rawCsv.flush()
         }
 
         return CsvReportExportResult(
@@ -590,10 +600,23 @@ class CsvReportExporterImpl @Inject constructor(
     }
 
     private companion object {
+        val NUMERIC_CELL_REGEX = Regex("^-\\d+(\\.\\d+)?$")
         val LIABILITY_TRANSACTION_TYPES = setOf(
             TransactionType.FEE,
             TransactionType.TAX,
             TransactionType.CHARGE,
         )
+
+        fun sanitizeCsvCell(value: String): String {
+            if (value.isEmpty()) return value
+            val first = value[0]
+            if (first == '=' || first == '+' || first == '@' || first == '\t' || first == '\r' || first == '\n') {
+                return "'$value"
+            }
+            if (first == '-' && !NUMERIC_CELL_REGEX.matches(value.trim())) {
+                return "'$value"
+            }
+            return value
+        }
     }
 }

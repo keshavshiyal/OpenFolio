@@ -11,7 +11,12 @@ import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.openfolio.core.data.local.DatabasePassphraseProvider
 import com.openfolio.core.data.local.PdfPasswordStore
+import com.openfolio.core.data.remote.ai.AiProviderType
+import com.openfolio.core.data.remote.ai.OpenAiChatCompletionsSupport
+import com.openfolio.core.data.repository.SettingsRepository
+import com.openfolio.core.domain.market.NetworkConnectivityChecker
 import com.openfolio.core.domain.repository.DocumentRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -23,9 +28,30 @@ class DocumentImportWorker @AssistedInject constructor(
     @Assisted workerParams: WorkerParameters,
     private val documentRepository: DocumentRepository,
     private val pdfPasswordStore: PdfPasswordStore,
+    private val databasePassphraseProvider: DatabasePassphraseProvider? = null,
+    private val connectivityChecker: NetworkConnectivityChecker? = null,
+    private val settingsRepository: SettingsRepository? = null,
 ) : CoroutineWorker(appContext, workerParams) {
 
+    internal constructor(
+        appContext: Context,
+        workerParams: WorkerParameters,
+        documentRepository: DocumentRepository,
+        pdfPasswordStore: PdfPasswordStore,
+    ) : this(
+        appContext = appContext,
+        workerParams = workerParams,
+        documentRepository = documentRepository,
+        pdfPasswordStore = pdfPasswordStore,
+        databasePassphraseProvider = null,
+        connectivityChecker = null,
+        settingsRepository = null,
+    )
+
     override suspend fun doWork(): Result {
+        if (databasePassphraseProvider != null && !databasePassphraseProvider.isDatabaseReady()) {
+            return Result.failure()
+        }
         val documentId = inputData.getString(KEY_DOCUMENT_ID)?.takeIf(String::isNotBlank)
             ?: return Result.failure()
         val mode = inputData.getString(KEY_MODE) ?: MODE_LOCAL_EXTRACT
@@ -63,7 +89,8 @@ class DocumentImportWorker @AssistedInject constructor(
                         onProgress = onProgress,
                     )
                     if (extractionResult.isSuccess) {
-                        if (documentRepository.hasGeminiApiKey()) {
+                        val canRunAiNow = shouldAutoRunAiInLocalExtract()
+                        if (canRunAiNow && documentRepository.hasGeminiApiKey()) {
                             com.openfolio.core.utils.runSuspendCatching {
                                 documentRepository.processNextAiBatch(
                                     documentId = documentId,
@@ -106,6 +133,19 @@ class DocumentImportWorker @AssistedInject constructor(
         } finally {
             pdfPasswordStore.clear(documentId)
         }
+    }
+
+    private fun shouldAutoRunAiInLocalExtract(): Boolean {
+        val repo = settingsRepository ?: return connectivityChecker?.isConnected() ?: true
+        val provider = runCatching { repo.getAiProviderType() }.getOrDefault(AiProviderType.GEMINI)
+        val localTarget = when (provider) {
+            AiProviderType.OLLAMA -> OpenAiChatCompletionsSupport.isLocalOrLoopbackUrl(repo.getOllamaBaseUrl())
+            AiProviderType.OPENAI_COMPATIBLE -> OpenAiChatCompletionsSupport.isLocalOrLoopbackUrl(repo.getOpenAiBaseUrl())
+            else -> false
+        }
+        if (repo.getLocalOnlyMode() && !localTarget) return false
+        if (localTarget) return true
+        return connectivityChecker?.isConnected() ?: true
     }
 
     private suspend fun trySetForeground(

@@ -70,6 +70,7 @@ fun OpenFolioApp() {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showNavigationChrome = currentRoute != OpenFolioRoutes.REVIEW_ROUTE &&
+        currentRoute?.startsWith("review/") != true &&
         currentRoute != OpenFolioRoutes.ASSET_DETAIL_ROUTE &&
         currentRoute?.startsWith("asset_detail") != true
 
@@ -203,7 +204,10 @@ fun OpenFolioApp() {
                     NavHost(
                         navController = navController,
                         startDestination = AppDestination.Home.route,
-                        modifier = if (currentRoute == OpenFolioRoutes.REVIEW_ROUTE) {
+                        modifier = if (
+                            currentRoute == OpenFolioRoutes.REVIEW_ROUTE ||
+                            currentRoute?.startsWith("review/") == true
+                        ) {
                             Modifier.fillMaxSize()
                         } else {
                             Modifier
@@ -222,6 +226,9 @@ fun OpenFolioApp() {
                                 onAssetClick = { assetId ->
                                     navController.navigate(OpenFolioRoutes.assetDetail(assetId))
                                 },
+                                onOpenDocumentPage = { documentId, page ->
+                                    navController.navigate(OpenFolioRoutes.review(documentId, page))
+                                },
                                 compactMode = compactMode,
                             )
                         }
@@ -233,6 +240,9 @@ fun OpenFolioApp() {
                                     navController.navigate(OpenFolioRoutes.assetDetail(assetId))
                                 },
                                 onImportClick = { navigateToDestination(AppDestination.Inbox) },
+                                onOpenDocumentPage = { documentId, page ->
+                                    navController.navigate(OpenFolioRoutes.review(documentId, page))
+                                },
                                 compactMode = compactMode,
                             )
                         }
@@ -248,6 +258,9 @@ fun OpenFolioApp() {
                             AssetDetailScreen(
                                 viewModel = assetDetailViewModel,
                                 onBack = { navController.popBackStack() },
+                                onOpenDocumentPage = { documentId, page ->
+                                    navController.navigate(OpenFolioRoutes.review(documentId, page))
+                                },
                             )
                         }
                         composable(AppDestination.Activity.route) {
@@ -257,6 +270,9 @@ fun OpenFolioApp() {
                                 onNavigateToInbox = { navigateToDestination(AppDestination.Inbox) },
                                 onNavigateToAsset = { assetId ->
                                     navController.navigate(OpenFolioRoutes.assetDetail(assetId))
+                                },
+                                onOpenDocumentPage = { documentId, page ->
+                                    navController.navigate(OpenFolioRoutes.review(documentId, page))
                                 },
                                 compactMode = compactMode,
                             )
@@ -279,10 +295,18 @@ fun OpenFolioApp() {
                         }
                         composable(
                             route = OpenFolioRoutes.REVIEW_ROUTE,
-                            arguments = listOf(navArgument("documentId") { type = NavType.StringType }),
+                            arguments = listOf(
+                                navArgument("documentId") { type = NavType.StringType },
+                                navArgument("page") {
+                                    type = NavType.IntType
+                                    defaultValue = 0
+                                    nullable = false
+                                },
+                            ),
                         ) { entry ->
                             val reviewViewModel: ReviewViewModel = hiltViewModel()
                             val documentId = entry.arguments?.getString("documentId").orEmpty()
+                            val initialPage = entry.arguments?.getInt("page")?.takeIf { it > 0 }
                             val reviewUiState by reviewViewModel.uiState.collectAsStateWithLifecycle()
                             val reviewDrafts by reviewViewModel.drafts.collectAsStateWithLifecycle()
                             val reviewDraftReviewItems by reviewViewModel.draftReviewItems.collectAsStateWithLifecycle()
@@ -294,9 +318,11 @@ fun OpenFolioApp() {
                             val passwordError by reviewViewModel.passwordError.collectAsStateWithLifecycle()
                             val unlockedPassword by reviewViewModel.unlockedPassword.collectAsStateWithLifecycle()
                             val activeAiProviderLabel by reviewViewModel.activeAiProviderLabel.collectAsStateWithLifecycle()
+                            val focusedPreviewPage by reviewViewModel.focusedPreviewPage.collectAsStateWithLifecycle()
+                            val focusedHighlightBox by reviewViewModel.focusedHighlightBox.collectAsStateWithLifecycle()
 
-                            LaunchedEffect(documentId) {
-                                reviewViewModel.ensureDocumentLoaded(documentId)
+                            LaunchedEffect(documentId, initialPage) {
+                                reviewViewModel.ensureDocumentLoaded(documentId, initialPage = initialPage)
                             }
                             ReviewScreen(
                                 uiState = reviewUiState,
@@ -324,6 +350,20 @@ fun OpenFolioApp() {
                                 onSaveDraftWithDetails = { id, a, t, q, p, amt, cls, brk ->
                                     reviewViewModel.saveDraft(id, a, t, q, p, amt, cls, brk)
                                 },
+                                onSaveDraftWithFullDetails = { id, a, t, q, p, amt, cls, brk, tradeDateMillis, currency ->
+                                    reviewViewModel.saveDraft(
+                                        draftId = id,
+                                        assetName = a,
+                                        transactionType = t,
+                                        quantity = q,
+                                        price = p,
+                                        netAmount = amt,
+                                        assetClass = cls,
+                                        broker = brk,
+                                        tradeDateMillis = tradeDateMillis,
+                                        currency = currency,
+                                    )
+                                },
                                 onSaveConfirmed = { reviewViewModel.saveConfirmed() },
                                 onSaveComplete = { navController.popBackStack() },
                                 onNavigateToInbox = { navController.popBackStack() },
@@ -331,12 +371,16 @@ fun OpenFolioApp() {
                                 onDismissMissingApiKey = reviewViewModel::dismissMissingApiKeyDialog,
                                 onDismissError = reviewViewModel::clearErrorMessage,
                                 onToggleDraftSelection = reviewViewModel::toggleDraftSelection,
+                                onToggleRejectAsDraft = reviewViewModel::toggleRejectAsDraft,
                                 onSkipAllDuplicates = reviewViewModel::skipAllDuplicates,
                                 onSelectAllDrafts = reviewViewModel::selectAllDrafts,
                                 onConfirmSkipDuplicatesAndSave = reviewViewModel::confirmSkipDuplicatesAndSave,
                                 onConfirmSaveAllAnyway = reviewViewModel::confirmSaveAllAnyway,
                                 onDismissDuplicatePrompt = reviewViewModel::dismissDuplicatePrompt,
                                 onUpdateAllAssetClass = reviewViewModel::updateAllDraftsAssetClass,
+                                onFocusDraftOnPreview = reviewViewModel::focusDraftOnPreview,
+                                previewTargetPage = focusedPreviewPage,
+                                previewHighlightBox = focusedHighlightBox,
                                 aiProviderLabel = activeAiProviderLabel,
                             )
                         }

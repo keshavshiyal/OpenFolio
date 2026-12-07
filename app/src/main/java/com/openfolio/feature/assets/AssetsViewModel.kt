@@ -5,12 +5,14 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.openfolio.core.data.local.AssetIdentifiersCodec
+import com.openfolio.core.data.local.entity.AccountEntity
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
 import com.openfolio.core.data.local.entity.AssetValuationEntity
 import com.openfolio.core.data.local.entity.FxRateEntity
 import com.openfolio.core.data.local.entity.TransactionEntity
+import com.openfolio.core.data.local.entity.TransactionStatus
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.di.DefaultDispatcher
 import com.openfolio.core.domain.calculator.buildFxRateMap
@@ -32,6 +34,9 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.math.BigDecimal
 import java.math.RoundingMode
 import javax.inject.Inject
+import com.openfolio.core.domain.model.SourceTrailUiState
+import com.openfolio.core.domain.usecase.SourceTrailUseCase
+import com.openfolio.core.ui.components.SourceTrailStateHolder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +60,11 @@ enum class AssetSortOption(val displayName: String) {
     REALIZED_PNL_DESC("Realized P&L (High–Low)"),
     XIRR_DESC("XIRR (High–Low)"),
     QUANTITY_DESC("Quantity (High–Low)"),
+}
+
+enum class AssetGroupingMode(val label: String) {
+    BY_CLASS("By Class"),
+    BY_ACCOUNT("By Account"),
 }
 
 data class AssetUiModel(
@@ -86,6 +96,7 @@ data class AssetUiModel(
     val hasMarketKey: Boolean = false,
     val displayIdentifier: String? = null,
     val badgeSymbol: String? = null,
+    val primaryAccountId: String? = null,
 )
 
 data class AssetGroup(
@@ -97,15 +108,20 @@ data class AssetGroup(
     val totalCurrentValue: BigDecimal = totalInvested,
     val totalUnrealizedPnL: BigDecimal? = null,
     val baseCurrency: String = "INR",
+    val groupKey: String = assetClass.name,
+    val isAccountGroup: Boolean = false,
 )
 
 data class AssetsUiState(
     val isLoading: Boolean = false,
     val searchQuery: String = "",
     val selectedClass: AssetClass? = null,
+    val selectedAccountId: String? = null,
+    val groupingMode: AssetGroupingMode = AssetGroupingMode.BY_CLASS,
     val sortOption: AssetSortOption = AssetSortOption.NAME_ASC,
     val showValues: Boolean = true,
     val availableClasses: List<AssetClass> = emptyList(),
+    val availableAccounts: List<AccountEntity> = emptyList(),
     val groupedAssets: List<AssetGroup> = emptyList(),
     val totalPortfolioInvested: BigDecimal = BigDecimal.ZERO,
     val totalPortfolioRealizedPnL: BigDecimal = BigDecimal.ZERO,
@@ -152,6 +168,7 @@ class AssetsViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
     @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val marketPriceSyncUseCase: MarketPriceSyncUseCase? = null,
+    private val sourceTrailUseCase: SourceTrailUseCase? = null,
 ) : ViewModel() {
 
     private val _searchQuery = savedStateHandle.getStateFlow(KEY_SEARCH_QUERY, "")
@@ -159,6 +176,14 @@ class AssetsViewModel @Inject constructor(
         savedStateHandle.get<String?>(KEY_SELECTED_CLASS)?.let {
             runCatching { AssetClass.valueOf(it) }.getOrNull()
         },
+    )
+    private val _selectedAccountId = MutableStateFlow(
+        savedStateHandle.get<String?>(KEY_SELECTED_ACCOUNT),
+    )
+    private val _groupingMode = MutableStateFlow(
+        savedStateHandle.get<String?>(KEY_GROUPING_MODE)?.let {
+            runCatching { AssetGroupingMode.valueOf(it) }.getOrNull()
+        } ?: AssetGroupingMode.BY_CLASS,
     )
     private val _sortOption = MutableStateFlow(
         savedStateHandle.get<String?>(KEY_SORT_OPTION)?.let {
@@ -169,6 +194,8 @@ class AssetsViewModel @Inject constructor(
     private val _ingestionState = MutableStateFlow<IngestionState>(IngestionState.Idle)
     val ingestionState: StateFlow<IngestionState> = _ingestionState.asStateFlow()
     private val _isRecordingManual = MutableStateFlow(false)
+    private val sourceTrailHolder = SourceTrailStateHolder(viewModelScope, sourceTrailUseCase)
+    val sourceTrailState: StateFlow<SourceTrailUiState?> = sourceTrailHolder.state
 
     private val _pendingAssetClass = MutableStateFlow(
         savedStateHandle.get<String?>(KEY_PENDING_ASSET_CLASS)?.let {
@@ -189,33 +216,47 @@ class AssetsViewModel @Inject constructor(
         val transactions: List<TransactionEntity>,
         val valuations: List<AssetValuationEntity>,
         val fxRates: List<FxRateEntity>,
+        val accounts: List<AccountEntity>,
         val baseCurrency: String,
     )
 
     private data class FilterBundle(
         val query: String,
         val selectedClass: AssetClass?,
+        val selectedAccountId: String?,
+        val groupingMode: AssetGroupingMode,
         val sortOption: AssetSortOption,
         val showValues: Boolean,
     )
 
     private val engineBundleFlow = combine(
-        assetRepository.getAllAssets(),
-        assetRepository.getAllTransactions(),
-        assetRepository.getAllValuations(),
-        assetRepository.getAllFxRates(),
-        settingsRepository?.baseCurrencyFlow ?: kotlinx.coroutines.flow.flowOf("INR"),
-    ) { assets, transactions, valuations, fxRates, baseCurrency ->
-        EngineBundle(assets, transactions, valuations, fxRates, baseCurrency)
+        combine(
+            assetRepository.getAllAssets(),
+            assetRepository.getAllTransactions(),
+            assetRepository.getAllValuations(),
+            assetRepository.getAllFxRates(),
+            settingsRepository?.baseCurrencyFlow ?: kotlinx.coroutines.flow.flowOf("INR"),
+        ) { assets, transactions, valuations, fxRates, baseCurrency ->
+            EngineBundle(assets, transactions, valuations, fxRates, emptyList(), baseCurrency)
+        },
+        assetRepository.getAllAccounts(),
+    ) { bundle, accounts ->
+        bundle.copy(accounts = accounts)
     }
 
     private val filterBundleFlow = combine(
-        _searchQuery,
-        _selectedClass,
-        _sortOption,
-        settingsRepository?.showValuesFlow ?: _localShowValues,
-    ) { query, selectedClass, sortOption, showValues ->
-        FilterBundle(query, selectedClass, sortOption, showValues)
+        combine(
+            _searchQuery,
+            _selectedClass,
+            _sortOption,
+            settingsRepository?.showValuesFlow ?: _localShowValues,
+        ) { query, selectedClass, sortOption, showValues ->
+            FilterBundle(query, selectedClass, null, AssetGroupingMode.BY_CLASS, sortOption, showValues)
+        },
+        _groupingMode,
+        _selectedAccountId,
+    ) { base, groupingMode, selectedAccountId ->
+        base.copy(groupingMode = groupingMode, selectedAccountId = selectedAccountId)
     }
 
     private val marketSyncStateFlow = marketPriceSyncUseCase?.syncState ?: kotlinx.coroutines.flow.flowOf(MarketSyncState())
@@ -240,6 +281,23 @@ class AssetsViewModel @Inject constructor(
     fun onSelectAssetClass(assetClass: AssetClass?) {
         _selectedClass.value = assetClass
         savedStateHandle[KEY_SELECTED_CLASS] = assetClass?.name
+    }
+
+    fun onSelectGroupingMode(mode: AssetGroupingMode) {
+        _groupingMode.value = mode
+        savedStateHandle[KEY_GROUPING_MODE] = mode.name
+        if (mode == AssetGroupingMode.BY_CLASS) {
+            _selectedAccountId.value = null
+            savedStateHandle[KEY_SELECTED_ACCOUNT] = null
+        } else {
+            _selectedClass.value = null
+            savedStateHandle[KEY_SELECTED_CLASS] = null
+        }
+    }
+
+    fun onSelectAccountId(accountId: String?) {
+        _selectedAccountId.value = accountId
+        savedStateHandle[KEY_SELECTED_ACCOUNT] = accountId
     }
 
     fun onSelectSortOption(sortOption: AssetSortOption) {
@@ -328,6 +386,19 @@ class AssetsViewModel @Inject constructor(
         _ingestionState.value = IngestionState.Idle
     }
 
+    fun openAssetSourceTrail(assetId: String) {
+        val state = uiState.value
+        sourceTrailHolder.openForAsset(
+            assetId = assetId,
+            netWorth = state.totalPortfolioCurrentValue,
+            currency = state.baseCurrency,
+        )
+    }
+
+    fun dismissSourceTrail() {
+        sourceTrailHolder.dismiss()
+    }
+
     fun toggleValuesVisibility() {
         if (settingsRepository != null) {
             viewModelScope.launch {
@@ -357,13 +428,22 @@ class AssetsViewModel @Inject constructor(
         val allAssets = engine.assets
         val query = filter.query
         val selectedClass = filter.selectedClass
+        val selectedAccountId = filter.selectedAccountId
+        val groupingMode = filter.groupingMode
         val sortOption = filter.sortOption
         val showValues = filter.showValues
         val availableClasses = allAssets.map { it.assetClass }.distinct().sortedBy { it.name }
+        val confirmedTxns = engine.transactions.filter { it.status != TransactionStatus.DRAFT }
+        val accountsById = engine.accounts.associateBy { it.id }
+
+        val primaryAccountByAssetId = confirmedTxns
+            .sortedWith(compareByDescending<TransactionEntity> { it.tradeDate }.thenByDescending { it.createdAt })
+            .groupBy { it.assetId }
+            .mapValues { (_, txns) -> txns.firstOrNull()?.accountId }
 
         val portfolio = PortfolioValuationEngine.evaluatePortfolio(
             assets = allAssets.map { it.toEngineAsset() },
-            transactionsByAsset = engine.transactions.map { it.toEngineTransaction() }.groupBy { it.assetId },
+            transactionsByAsset = confirmedTxns.map { it.toEngineTransaction() }.groupBy { it.assetId },
             valuationsByAsset = engine.valuations.map { it.toEngineValuationPoint() }.groupBy { it.assetId },
             fxRatesToBase = engine.fxRates.buildFxRateMap(engine.baseCurrency),
             baseCurrency = engine.baseCurrency,
@@ -375,21 +455,24 @@ class AssetsViewModel @Inject constructor(
             allAssets
         } else {
             allAssets.filter {
+                val accountName = primaryAccountByAssetId[it.id]?.let { acctId -> accountsById[acctId]?.name }
                 it.displayName.contains(trimmedQuery, ignoreCase = true) ||
                     it.assetClass.name.contains(trimmedQuery, ignoreCase = true) ||
-                    it.assetClass.toDisplayTitle().contains(trimmedQuery, ignoreCase = true)
+                    it.assetClass.toDisplayTitle().contains(trimmedQuery, ignoreCase = true) ||
+                    accountName?.contains(trimmedQuery, ignoreCase = true) == true
             }
         }
 
-        // Filter by selected asset class
-        val classFiltered = if (selectedClass == null) {
-            queryFiltered
-        } else {
-            queryFiltered.filter { it.assetClass == selectedClass }
+        // Filter by selected class or account
+        val filteredAssets = queryFiltered.filter { asset ->
+            val matchesClass = selectedClass == null || asset.assetClass == selectedClass
+            val matchesAccount = selectedAccountId == null ||
+                (primaryAccountByAssetId[asset.id] ?: UNASSIGNED_ACCOUNT_ID) == selectedAccountId
+            matchesClass && matchesAccount
         }
 
         // Map to UI models
-        val uiModels = classFiltered.map { asset ->
+        val uiModels = filteredAssets.map { asset ->
             val summary = portfolio.assetSummaries[asset.id]
             val currentValue = summary?.let { s ->
                 if (s.hasMarketOrAppraisedValue || s.valuationMethod != ValuationMethod.COST_BASIS_FALLBACK) {
@@ -449,6 +532,7 @@ class AssetsViewModel @Inject constructor(
                     asset.assetClass == AssetClass.SGB,
                 displayIdentifier = displayIdentifier,
                 badgeSymbol = badgeSymbol,
+                primaryAccountId = primaryAccountByAssetId[asset.id],
             )
         }
 
@@ -473,32 +557,73 @@ class AssetsViewModel @Inject constructor(
         val sortedModels = uiModels.sortedWith(comparator)
 
         // Group by asset class visually
-        val grouped = sortedModels
-            .groupBy { it.assetClass }
-            .map { (assetClass, assetsInGroup) ->
-                val groupInvested = assetsInGroup.fold(BigDecimal.ZERO) { acc, a -> acc.add(a.totalInvested) }
-                val groupRealized = assetsInGroup.fold(BigDecimal.ZERO) { acc, a -> acc.add(a.realizedPnL) }
-                val groupValue = assetsInGroup.fold(BigDecimal.ZERO) { acc, a ->
-                    acc.add(a.currentValueBase ?: a.totalInvested)
+        val grouped = if (groupingMode == AssetGroupingMode.BY_ACCOUNT) {
+            sortedModels
+                .groupBy { it.primaryAccountId ?: UNASSIGNED_ACCOUNT_ID }
+                .map { (accountId, assetsInGroup) ->
+                    val account = accountsById[accountId]
+                    val title = when {
+                        account == null -> "Default / Manual Account"
+                        !account.institution.isNullOrBlank() &&
+                            !account.name.contains(account.institution, ignoreCase = true) ->
+                            "${account.name} (${account.institution})"
+                        else -> account.name
+                    }
+                    val groupInvested = assetsInGroup.fold(BigDecimal.ZERO) { acc, a -> acc.add(a.totalInvested) }
+                    val groupRealized = assetsInGroup.fold(BigDecimal.ZERO) { acc, a -> acc.add(a.realizedPnL) }
+                    val groupValue = assetsInGroup.fold(BigDecimal.ZERO) { acc, a ->
+                        acc.add(a.currentValueBase ?: a.totalInvested)
+                    }
+                    val unrealizedItems = assetsInGroup.mapNotNull { it.unrealizedPnL }
+                    val groupUnrealized = if (unrealizedItems.isNotEmpty()) {
+                        unrealizedItems.fold(BigDecimal.ZERO) { acc, v -> acc.add(v) }
+                    } else {
+                        null
+                    }
+                    AssetGroup(
+                        assetClass = assetsInGroup.firstOrNull()?.assetClass ?: AssetClass.STOCK,
+                        title = title,
+                        assets = assetsInGroup,
+                        totalInvested = groupInvested,
+                        totalRealizedPnL = groupRealized,
+                        totalCurrentValue = groupValue,
+                        totalUnrealizedPnL = groupUnrealized,
+                        baseCurrency = engine.baseCurrency,
+                        groupKey = "acct_$accountId",
+                        isAccountGroup = true,
+                    )
                 }
-                val unrealizedItems = assetsInGroup.mapNotNull { it.unrealizedPnL }
-                val groupUnrealized = if (unrealizedItems.isNotEmpty()) {
-                    unrealizedItems.fold(BigDecimal.ZERO) { acc, v -> acc.add(v) }
-                } else {
-                    null
+                .sortedBy { it.title }
+        } else {
+            sortedModels
+                .groupBy { it.assetClass }
+                .map { (assetClass, assetsInGroup) ->
+                    val groupInvested = assetsInGroup.fold(BigDecimal.ZERO) { acc, a -> acc.add(a.totalInvested) }
+                    val groupRealized = assetsInGroup.fold(BigDecimal.ZERO) { acc, a -> acc.add(a.realizedPnL) }
+                    val groupValue = assetsInGroup.fold(BigDecimal.ZERO) { acc, a ->
+                        acc.add(a.currentValueBase ?: a.totalInvested)
+                    }
+                    val unrealizedItems = assetsInGroup.mapNotNull { it.unrealizedPnL }
+                    val groupUnrealized = if (unrealizedItems.isNotEmpty()) {
+                        unrealizedItems.fold(BigDecimal.ZERO) { acc, v -> acc.add(v) }
+                    } else {
+                        null
+                    }
+                    AssetGroup(
+                        assetClass = assetClass,
+                        title = assetClass.toDisplayTitle(),
+                        assets = assetsInGroup,
+                        totalInvested = groupInvested,
+                        totalRealizedPnL = groupRealized,
+                        totalCurrentValue = groupValue,
+                        totalUnrealizedPnL = groupUnrealized,
+                        baseCurrency = engine.baseCurrency,
+                        groupKey = assetClass.name,
+                        isAccountGroup = false,
+                    )
                 }
-                AssetGroup(
-                    assetClass = assetClass,
-                    title = assetClass.toDisplayTitle(),
-                    assets = assetsInGroup,
-                    totalInvested = groupInvested,
-                    totalRealizedPnL = groupRealized,
-                    totalCurrentValue = groupValue,
-                    totalUnrealizedPnL = groupUnrealized,
-                    baseCurrency = engine.baseCurrency,
-                )
-            }
-            .sortedBy { it.title }
+                .sortedBy { it.title }
+        }
 
         val totalInvested = allAssets.fold(BigDecimal.ZERO) { acc, a ->
             acc.add(portfolio.assetSummaries[a.id]?.totalInvested ?: a.totalInvested)
@@ -512,9 +637,12 @@ class AssetsViewModel @Inject constructor(
             isLoading = false,
             searchQuery = query,
             selectedClass = selectedClass,
+            selectedAccountId = selectedAccountId,
+            groupingMode = groupingMode,
             sortOption = sortOption,
             showValues = showValues,
             availableClasses = availableClasses,
+            availableAccounts = engine.accounts,
             groupedAssets = grouped,
             totalPortfolioInvested = totalInvested,
             totalPortfolioRealizedPnL = totalRealized,
@@ -564,7 +692,10 @@ class AssetsViewModel @Inject constructor(
     private companion object {
         const val KEY_SEARCH_QUERY = "assets_search_query"
         const val KEY_SELECTED_CLASS = "assets_selected_class"
+        const val KEY_SELECTED_ACCOUNT = "assets_selected_account"
+        const val KEY_GROUPING_MODE = "assets_grouping_mode"
         const val KEY_SORT_OPTION = "assets_sort_option"
         const val KEY_PENDING_ASSET_CLASS = "assets_pending_asset_class"
+        const val UNASSIGNED_ACCOUNT_ID = "__unassigned__"
     }
 }

@@ -7,6 +7,7 @@ import com.openfolio.core.data.local.dao.AssetDao
 import com.openfolio.core.data.local.dao.TransactionDao
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.TransactionEntity
+import com.openfolio.core.data.local.entity.TransactionStatus
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.di.DefaultDispatcher
@@ -27,6 +28,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
+import com.openfolio.core.domain.model.SourceTrailUiState
+import com.openfolio.core.domain.usecase.SourceTrailUseCase
+import com.openfolio.core.ui.components.SourceTrailStateHolder
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -39,6 +43,7 @@ class ActivityViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository? = null,
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
     @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val sourceTrailUseCase: SourceTrailUseCase? = null,
 ) : ViewModel() {
 
     val searchQuery: StateFlow<String> = savedStateHandle.getStateFlow(KEY_SEARCH_QUERY, "")
@@ -64,7 +69,16 @@ class ActivityViewModel @Inject constructor(
     )
     val selectedDateRange: StateFlow<ActivityDateRange> = _selectedDateRange.asStateFlow()
 
+    private val _selectedStatusFilter = MutableStateFlow(
+        savedStateHandle.get<String?>(KEY_STATUS_FILTER)?.let {
+            runCatching { ActivityStatusFilter.valueOf(it) }.getOrNull()
+        } ?: ActivityStatusFilter.ALL,
+    )
+    val selectedStatusFilter: StateFlow<ActivityStatusFilter> = _selectedStatusFilter.asStateFlow()
+
     private val _localShowValues = MutableStateFlow(true)
+    private val sourceTrailHolder = SourceTrailStateHolder(viewModelScope, sourceTrailUseCase)
+    val sourceTrailState: StateFlow<SourceTrailUiState?> = sourceTrailHolder.state
 
     private val _selectedTransactionForDetails = MutableStateFlow<ActivityTransactionItem?>(null)
     val selectedTransactionForDetails: StateFlow<ActivityTransactionItem?> =
@@ -88,8 +102,9 @@ class ActivityViewModel @Inject constructor(
             _selectedTypeFilter,
             _selectedAssetClassFilter,
             _selectedDateRange,
-        ) { query, typeFilter, classFilter, dateRange ->
-            FilterParams(query, typeFilter, classFilter, dateRange)
+            _selectedStatusFilter,
+        ) { query, typeFilter, classFilter, dateRange, statusFilter ->
+            FilterParams(query, typeFilter, classFilter, dateRange, statusFilter)
         },
         combine(
             _selectedTransactionForDetails,
@@ -102,8 +117,9 @@ class ActivityViewModel @Inject constructor(
     ) { rawTxns, allAssets, showValues, filters, dialogs ->
         val assetsById = allAssets.associateBy { it.id }
 
-        // Compute realized gains and unmatched cost basis flags across assets using Strategy + FIFO
-        val txnsByAsset = rawTxns.groupBy { it.assetId }
+        // Compute realized gains and unmatched cost basis flags across confirmed transactions only
+        val confirmedTxns = rawTxns.filter { it.status != TransactionStatus.DRAFT }
+        val txnsByAsset = confirmedTxns.groupBy { it.assetId }
         val allGainsMap = mutableMapOf<String, BigDecimal>()
         val unmatchedTxnIds = mutableSetOf<String>()
         val selfTransferTxnIds = mutableSetOf<String>()
@@ -123,9 +139,16 @@ class ActivityViewModel @Inject constructor(
             val displayName = asset?.displayName ?: formatAssetIdNicely(tx.assetId)
             val assetClass = asset?.assetClass ?: AssetClass.STOCK
             val isSelfTransfer = tx.id in selfTransferTxnIds
-            val realizedPnL = if ((tx.type == TransactionType.SELL || tx.type == TransactionType.TRANSFER_OUT) && !isSelfTransfer) {
+            val isConfirmed = tx.status != TransactionStatus.DRAFT
+            val realizedPnL = if (isConfirmed && (tx.type == TransactionType.SELL || tx.type == TransactionType.TRANSFER_OUT) && !isSelfTransfer) {
                 allGainsMap[tx.id] ?: BigDecimal.ZERO
             } else null
+
+            val provenance = when {
+                tx.documentId.isNullOrBlank() || tx.documentId.startsWith("manual_") -> ActivityProvenance.MANUAL
+                tx.confidence != null -> ActivityProvenance.AI_EXTRACTED
+                else -> ActivityProvenance.STRUCTURED
+            }
 
             ActivityTransactionItem(
                 transaction = tx,
@@ -133,16 +156,22 @@ class ActivityViewModel @Inject constructor(
                 assetClass = assetClass,
                 currency = tx.currency,
                 realizedPnL = realizedPnL,
-                hasUnknownCostBasis = tx.id in unmatchedTxnIds,
+                hasUnknownCostBasis = isConfirmed && (tx.id in unmatchedTxnIds),
+                provenance = provenance,
             )
         }
 
-        // Summary metrics across all transactions
+        // Summary metrics across confirmed transactions only
         var totalBuyVolume = BigDecimal.ZERO
         var totalSellVolume = BigDecimal.ZERO
         var totalRealizedGain = BigDecimal.ZERO
+        var draftCount = 0
 
         for (item in allItems) {
+            if (item.transaction.status == TransactionStatus.DRAFT) {
+                draftCount++
+                continue
+            }
             when (item.transaction.type) {
                 TransactionType.BUY, TransactionType.TRANSFER_IN, TransactionType.REINVESTMENT -> {
                     totalBuyVolume = totalBuyVolume.add(item.transaction.netAmount)
@@ -160,15 +189,28 @@ class ActivityViewModel @Inject constructor(
             matchesQuery(item, filters.query) &&
                 matchesType(item, filters.typeFilter) &&
                 matchesAssetClass(item, filters.classFilter) &&
-                matchesDateRange(item, filters.dateRange)
+                matchesDateRange(item, filters.dateRange) &&
+                matchesStatusFilter(item, filters.statusFilter)
         }
 
-        // Group filtered items by Month & Year in reverse chronological order
+        // Group filtered items by Month & Year and by Day in reverse chronological order
         val monthYearFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
+        val dayFormatter = DateTimeFormatter.ofPattern("EEEE, dd MMM yyyy", Locale.getDefault())
+        val shortDayFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.getDefault())
+        val today = LocalDate.now()
+        val yesterday = today.minusDays(1)
         val grouped = linkedMapOf<String, MutableList<ActivityTransactionItem>>()
+        val dayGrouped = linkedMapOf<String, MutableList<ActivityTransactionItem>>()
         for (item in filtered) {
-            val key = item.transaction.tradeDate.format(monthYearFormatter)
-            grouped.getOrPut(key) { mutableListOf() }.add(item)
+            val d = item.transaction.tradeDate
+            val monthKey = d.format(monthYearFormatter)
+            grouped.getOrPut(monthKey) { mutableListOf() }.add(item)
+            val dayKey = when (d) {
+                today -> "Today • ${d.format(shortDayFormatter)}"
+                yesterday -> "Yesterday • ${d.format(shortDayFormatter)}"
+                else -> d.format(dayFormatter)
+            }
+            dayGrouped.getOrPut(dayKey) { mutableListOf() }.add(item)
         }
 
         ActivityUiState(
@@ -176,12 +218,15 @@ class ActivityViewModel @Inject constructor(
             transactions = allItems,
             filteredTransactions = filtered,
             groupedTransactions = grouped,
+            dayGroupedTransactions = dayGrouped,
             searchQuery = filters.query,
             selectedTypeFilter = filters.typeFilter,
             selectedAssetClassFilter = filters.classFilter,
             selectedDateRange = filters.dateRange,
+            selectedStatusFilter = filters.statusFilter,
+            draftCount = draftCount,
             showValues = showValues,
-            totalCount = allItems.size,
+            totalCount = allItems.size - draftCount,
             totalBuyVolume = totalBuyVolume,
             totalSellVolume = totalSellVolume,
             totalRealizedGain = totalRealizedGain,
@@ -217,6 +262,11 @@ class ActivityViewModel @Inject constructor(
         savedStateHandle[KEY_DATE_RANGE] = range.name
     }
 
+    fun onSelectStatusFilter(status: ActivityStatusFilter) {
+        _selectedStatusFilter.value = status
+        savedStateHandle[KEY_STATUS_FILTER] = status.name
+    }
+
     fun clearFilters() {
         savedStateHandle[KEY_SEARCH_QUERY] = ""
         _selectedTypeFilter.value = null
@@ -225,6 +275,8 @@ class ActivityViewModel @Inject constructor(
         savedStateHandle[KEY_ASSET_CLASS_FILTER] = null
         _selectedDateRange.value = ActivityDateRange.ALL
         savedStateHandle[KEY_DATE_RANGE] = ActivityDateRange.ALL.name
+        _selectedStatusFilter.value = ActivityStatusFilter.ALL
+        savedStateHandle[KEY_STATUS_FILTER] = ActivityStatusFilter.ALL.name
     }
 
     fun toggleShowValues() {
@@ -276,6 +328,31 @@ class ActivityViewModel @Inject constructor(
         _userMessage.value = null
     }
 
+    fun confirmDraftTransaction(transactionId: String) {
+        viewModelScope.launch {
+            try {
+                assetRepository.confirmDraftTransaction(transactionId)
+                _selectedTransactionForDetails.value = null
+                _userMessage.value = "Draft confirmed and included in portfolio valuation."
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _userMessage.value = e.message ?: "Failed to confirm draft."
+            }
+        }
+    }
+
+    fun openTransactionSourceTrail(transaction: TransactionEntity) {
+        sourceTrailHolder.openForTransaction(
+            transaction = transaction,
+            currency = transaction.currency,
+        )
+    }
+
+    fun dismissSourceTrail() {
+        sourceTrailHolder.dismiss()
+    }
+
     private fun matchesQuery(item: ActivityTransactionItem, query: String): Boolean {
         if (query.isBlank()) return true
         val trimmed = query.trim()
@@ -294,6 +371,15 @@ class ActivityViewModel @Inject constructor(
     private fun matchesAssetClass(item: ActivityTransactionItem, assetClass: AssetClass?): Boolean {
         if (assetClass == null) return true
         return item.assetClass == assetClass
+    }
+
+    private fun matchesStatusFilter(
+        item: ActivityTransactionItem,
+        statusFilter: ActivityStatusFilter,
+    ): Boolean = when (statusFilter) {
+        ActivityStatusFilter.ALL -> true
+        ActivityStatusFilter.CONFIRMED -> item.transaction.status != TransactionStatus.DRAFT
+        ActivityStatusFilter.DRAFT -> item.transaction.status == TransactionStatus.DRAFT
     }
 
     private fun matchesDateRange(item: ActivityTransactionItem, range: ActivityDateRange): Boolean {
@@ -331,6 +417,7 @@ class ActivityViewModel @Inject constructor(
         val typeFilter: TransactionType?,
         val classFilter: AssetClass?,
         val dateRange: ActivityDateRange,
+        val statusFilter: ActivityStatusFilter,
     )
 
     private data class UiDialogParams(
@@ -345,5 +432,6 @@ class ActivityViewModel @Inject constructor(
         const val KEY_TYPE_FILTER = "activity_type_filter"
         const val KEY_ASSET_CLASS_FILTER = "activity_asset_class_filter"
         const val KEY_DATE_RANGE = "activity_date_range"
+        const val KEY_STATUS_FILTER = "activity_status_filter"
     }
 }

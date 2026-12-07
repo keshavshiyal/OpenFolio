@@ -44,7 +44,10 @@ object FifoCostBasisCalculator {
         fxRateToBase: BigDecimal = BigDecimal.ONE,
         allowSnapshotFallback: Boolean = true,
     ): RecalculationResult {
-        val effectiveAsset = if (transactions.isEmpty() && !allowSnapshotFallback) {
+        val activeTransactions = transactions.filter {
+            it.status != com.openfolio.core.data.local.entity.TransactionStatus.DRAFT
+        }
+        val effectiveAsset = if (activeTransactions.isEmpty() && !allowSnapshotFallback) {
             asset.copy(
                 totalQuantity = BigDecimal.ZERO,
                 totalInvested = BigDecimal.ZERO,
@@ -57,7 +60,7 @@ object FifoCostBasisCalculator {
         }
         val summary = PortfolioValuationEngine.evaluateAsset(
             asset = effectiveAsset.toEngineAsset(),
-            transactions = transactions.map { it.toEngineTransaction() },
+            transactions = activeTransactions.map { it.toEngineTransaction() },
             valuations = valuations.map { it.toEngineValuationPoint() },
             asOfDate = asOfDate,
             fxRateToBase = fxRateToBase,
@@ -103,14 +106,17 @@ object FifoCostBasisCalculator {
         transactions: List<TransactionEntity>,
         assetsById: Map<String, AssetEntity> = emptyMap(),
     ): TransactionGainResult {
-        if (transactions.isEmpty()) {
+        val activeTxns = transactions.filter {
+            it.status != com.openfolio.core.data.local.entity.TransactionStatus.DRAFT
+        }
+        if (activeTxns.isEmpty()) {
             return TransactionGainResult(emptyMap(), emptySet(), emptySet())
         }
         val gains = mutableMapOf<String, BigDecimal>()
         val unmatched = mutableSetOf<String>()
         val selfTransfers = mutableSetOf<String>()
 
-        for ((assetId, assetTxns) in transactions.groupBy { it.assetId }) {
+        for ((assetId, assetTxns) in activeTxns.groupBy { it.assetId }) {
             val asset = assetsById[assetId] ?: AssetEntity(
                 id = assetId,
                 assetClass = AssetClass.STOCK,

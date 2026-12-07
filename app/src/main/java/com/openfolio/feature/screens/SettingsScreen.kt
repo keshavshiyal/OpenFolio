@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,10 +46,12 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -57,6 +60,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Paid
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -72,6 +76,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -125,6 +130,9 @@ import com.openfolio.R
 import com.openfolio.core.data.local.export.CsvReportType
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.remote.ai.AiProviderType
+import com.openfolio.core.data.remote.ai.OllamaAiProvider
+import com.openfolio.core.data.remote.ai.OpenAiChatCompletionsSupport
+import com.openfolio.core.data.remote.ai.OpenAiCompatibleAiProvider
 import com.openfolio.core.data.remote.market.AmfiSchemeQuote
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.data.repository.ThemeMode
@@ -159,11 +167,14 @@ private enum class SettingsSheet {
     MARKET_SYNC,
     AI_GEMINI,
     AI_GROK,
+    AI_OPENAI,
+    AI_OLLAMA,
     IDENTIFIER_LOOKUP,
     ENCRYPTED_BACKUP,
     JSON_EXPORT,
     LEGAL_DOSSIER,
     CSV_REPORTS,
+    THREAT_MODEL,
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -187,6 +198,8 @@ fun SettingsScreen(
 
     var activeSheet by rememberSaveable { mutableStateOf<SettingsSheet?>(null) }
     var editingManualCandidateId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showPinDialog by rememberSaveable { mutableStateOf(false) }
+    var showWipeDialog by rememberSaveable { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -235,6 +248,16 @@ fun SettingsScreen(
             when (event) {
                 is SettingsEvent.ShowSnackbar -> {
                     snackbarHostState.showSnackbar(event.message)
+                }
+                is SettingsEvent.VaultWipedRestart -> {
+                    val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    }
+                    if (launchIntent != null) {
+                        context.startActivity(launchIntent)
+                    }
+                    (context as? android.app.Activity)?.finishAffinity()
+                    Runtime.getRuntime().exit(0)
                 }
                 is SettingsEvent.ShareExportFile -> {
                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -444,11 +467,11 @@ fun SettingsScreen(
                 )
             }
 
-            // Section 2: AI Extraction (BYOK) — streamlined provider selector + config sheets
+            // Section 2: AI Extraction (BYOK & Local)
             SettingsSectionLabel(
                 icon = Icons.Filled.AutoAwesome,
-                title = "AI Extraction (BYOK)",
-                subtitle = "Active provider & encrypted Keystore API keys",
+                title = "AI Extraction (BYOK & Local)",
+                subtitle = "Active provider, local Ollama & Keystore-encrypted keys",
             )
             GroupedListCard {
                 Column(
@@ -498,6 +521,83 @@ fun SettingsScreen(
                     },
                     trailingPill = if (uiState.grokApiKey.isNotBlank()) "Key Set" else "Not Set",
                     onClick = { activeSheet = SettingsSheet.AI_GROK },
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                SettingsNavigationRow(
+                    icon = Icons.Filled.Key,
+                    iconTint = if (uiState.aiProvider == AiProviderType.OPENAI_COMPATIBLE) colors.brand else colors.muted,
+                    iconBg = if (uiState.aiProvider == AiProviderType.OPENAI_COMPATIBLE) colors.brandSubtle else colors.surfaceSubtle,
+                    title = "OpenAI-Compatible Endpoint",
+                    subtitle = buildString {
+                        append(uiState.openAiModelName)
+                        if (uiState.aiProvider == AiProviderType.OPENAI_COMPATIBLE) append(" • Active")
+                        if (!uiState.openAiApiKeyStorageError.isNullOrBlank()) append(" • Reset needed")
+                    },
+                    trailingPill = if (uiState.openAiApiKey.isNotBlank()) "Configured" else "Endpoint",
+                    onClick = { activeSheet = SettingsSheet.AI_OPENAI },
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                SettingsNavigationRow(
+                    icon = Icons.Filled.Storage,
+                    iconTint = if (uiState.aiProvider == AiProviderType.OLLAMA) colors.brand else colors.muted,
+                    iconBg = if (uiState.aiProvider == AiProviderType.OLLAMA) colors.brandSubtle else colors.surfaceSubtle,
+                    title = "Ollama (Local / Self-Hosted)",
+                    subtitle = buildString {
+                        append("${uiState.ollamaModelName} • ${uiState.ollamaBaseUrl}")
+                        if (uiState.aiProvider == AiProviderType.OLLAMA) append(" • Active")
+                    },
+                    trailingPill = "Local",
+                    onClick = { activeSheet = SettingsSheet.AI_OLLAMA },
+                )
+            }
+
+            // Section 2.5: Security & Privacy
+            SettingsSectionLabel(
+                icon = Icons.Filled.Lock,
+                title = "Security & Privacy",
+                subtitle = "Biometric/PIN app lock & air-gapped network control",
+            )
+            GroupedListCard {
+                SettingsToggleRow(
+                    icon = Icons.Filled.Fingerprint,
+                    iconTint = colors.brand,
+                    iconBg = colors.brandSubtle,
+                    title = "App Lock (Biometrics / Device PIN)",
+                    subtitle = "Lock vault on launch, hide screen previews & require auth",
+                    checked = uiState.appLockEnabled,
+                    onCheckedChange = viewModel::onAppLockEnabledChanged,
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                SettingsNavigationRow(
+                    icon = Icons.Filled.Pin,
+                    iconTint = colors.infoGlyph,
+                    iconBg = colors.infoSubtle,
+                    title = if (uiState.hasVaultPin) "Vault Fallback PIN" else "Set Vault Fallback PIN",
+                    subtitle = if (uiState.hasVaultPin) {
+                        "4–8 digit PBKDF2-protected PIN active for App Lock"
+                    } else {
+                        "Optional fallback PIN if device biometrics aren't used"
+                    },
+                    trailingPill = if (uiState.hasVaultPin) "Configured" else "Optional",
+                    onClick = { showPinDialog = true },
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                SettingsToggleRow(
+                    icon = Icons.Filled.WifiOff,
+                    iconTint = colors.warningGlyph,
+                    iconBg = colors.warningSubtle,
+                    title = "Local-Only Mode",
+                    subtitle = "Block outbound cloud AI & internet market/identifier calls",
+                    checked = uiState.localOnlyMode,
+                    onCheckedChange = viewModel::onLocalOnlyModeChanged,
                 )
             }
 
@@ -553,21 +653,53 @@ fun SettingsScreen(
                     trailingPill = "${CsvReportType.entries.size} Reports",
                     onClick = { activeSheet = SettingsSheet.CSV_REPORTS },
                 )
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                SettingsNavigationRow(
+                    icon = Icons.Filled.DeleteForever,
+                    iconTint = colors.lossGlyph,
+                    iconBg = colors.lossSubtle,
+                    title = "Wipe All Local Data",
+                    subtitle = "Permanently erase SQLCipher DB, documents, keys & settings",
+                    trailingPill = if (uiState.isWipingVault) "Wiping" else "Danger",
+                    onClick = { showWipeDialog = true },
+                )
             }
 
             // Section 4: Security & About
             SettingsSectionLabel(
                 icon = Icons.Filled.Info,
                 title = "Security & About",
-                subtitle = "Local-first architecture & project attribution",
+                subtitle = "Local-first architecture, threat model & attribution",
             )
             GroupedListCard {
                 SettingsKeyValueRow(
                     icon = Icons.Filled.VerifiedUser,
                     iconTint = colors.brand,
                     iconBg = colors.brandSubtle,
-                    title = "Vault Encryption",
-                    value = "SQLCipher AES-256",
+                    title = "App Version & Vault",
+                    value = "v$appVersion • SQLCipher AES-256",
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+                SettingsNavigationRow(
+                    icon = Icons.Filled.Shield,
+                    iconTint = colors.gainGlyph,
+                    iconBg = colors.gainSubtle,
+                    title = "Privacy & Threat Model",
+                    subtitle = "What is encrypted on-device vs sent when syncing/parsing",
+                    trailingPill = "Read",
+                    onClick = { activeSheet = SettingsSheet.THREAT_MODEL },
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+                SettingsNavigationRow(
+                    icon = Icons.Filled.Info,
+                    iconTint = colors.infoGlyph,
+                    iconBg = colors.infoSubtle,
+                    title = "Privacy Onboarding Guide",
+                    subtitle = "Re-open local-first intro and default vault setup",
+                    trailingPill = "View",
+                    onClick = { viewModel.reopenOnboarding() },
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
                 SettingsKeyValueRow(
@@ -714,6 +846,71 @@ fun SettingsScreen(
                             onResetStorage = viewModel::clearCorruptedGrokApiKeyStorage,
                         )
                     }
+                    SettingsSheet.AI_OPENAI -> {
+                        AiProviderSheetContent(
+                            providerLabel = "OpenAI-Compatible Endpoint",
+                            isActive = uiState.aiProvider == AiProviderType.OPENAI_COMPATIBLE,
+                            onMakeActive = { viewModel.onAiProviderSelected(AiProviderType.OPENAI_COMPATIBLE) },
+                            baseUrl = uiState.openAiBaseUrl,
+                            onBaseUrlChange = viewModel::onOpenAiBaseUrlChange,
+                            baseUrlLabel = "Base URL (v1)",
+                            baseUrlPlaceholder = OpenAiCompatibleAiProvider.DEFAULT_BASE_URL,
+                            apiKey = uiState.openAiApiKey,
+                            onApiKeyChange = viewModel::onOpenAiApiKeyChange,
+                            apiKeyPlaceholder = "sk-... (optional for localhost)",
+                            apiKeyLabel = "API Key / Bearer Token",
+                            isKeyVisible = uiState.isOpenAiKeyVisible,
+                            onToggleKeyVisibility = viewModel::toggleOpenAiKeyVisibility,
+                            modelName = uiState.openAiModelName,
+                            onModelNameChange = viewModel::onOpenAiModelNameChange,
+                            modelLabel = "Model Name",
+                            defaultModel = OpenAiCompatibleAiProvider.DEFAULT_MODEL_NAME,
+                            presetModels = SettingsRepository.SUPPORTED_OPENAI_MODELS,
+                            isSaving = uiState.isSavingOpenAi,
+                            saveButtonLabel = "Save Endpoint",
+                            onSave = {
+                                viewModel.saveOpenAiSettings()
+                                activeSheet = null
+                            },
+                            storageError = uiState.openAiApiKeyStorageError,
+                            onResetStorage = viewModel::clearCorruptedOpenAiKeyStorage,
+                            securityNote = "Supports OpenAI, OpenRouter, DeepSeek, LM Studio & vLLM. HTTPS is enforced for remote endpoints.",
+                        )
+                    }
+                    SettingsSheet.AI_OLLAMA -> {
+                        AiProviderSheetContent(
+                            providerLabel = "Ollama (Local / Self-Hosted)",
+                            isActive = uiState.aiProvider == AiProviderType.OLLAMA,
+                            onMakeActive = { viewModel.onAiProviderSelected(AiProviderType.OLLAMA) },
+                            baseUrl = uiState.ollamaBaseUrl,
+                            onBaseUrlChange = viewModel::onOllamaBaseUrlChange,
+                            baseUrlLabel = "Ollama Server URL",
+                            baseUrlPlaceholder = OllamaAiProvider.DEFAULT_BASE_URL,
+                            apiKey = uiState.ollamaApiKey,
+                            onApiKeyChange = viewModel::onOllamaApiKeyChange,
+                            apiKeyPlaceholder = "Optional proxy token",
+                            apiKeyLabel = "Optional Bearer Token",
+                            isKeyVisible = uiState.isOllamaKeyVisible,
+                            onToggleKeyVisibility = viewModel::toggleOllamaKeyVisibility,
+                            modelName = uiState.ollamaModelName,
+                            onModelNameChange = viewModel::onOllamaModelNameChange,
+                            modelLabel = "Ollama Model",
+                            defaultModel = OllamaAiProvider.DEFAULT_MODEL_NAME,
+                            presetModels = SettingsRepository.SUPPORTED_OLLAMA_MODELS,
+                            isSaving = uiState.isSavingOllama,
+                            saveButtonLabel = "Save Ollama Settings",
+                            onSave = {
+                                viewModel.saveOllamaSettings()
+                                activeSheet = null
+                            },
+                            storageError = uiState.ollamaApiKeyStorageError,
+                            onResetStorage = viewModel::clearCorruptedOllamaKeyStorage,
+                            securityNote = "Local HTTP is permitted for localhost / 127.0.0.1 / 10.0.2.2 (e.g. via adb reverse tcp:11434 tcp:11434). Works in Local-Only Mode.",
+                        )
+                    }
+                    SettingsSheet.THREAT_MODEL -> {
+                        ThreatModelSheetContent(appVersion = appVersion)
+                    }
                     SettingsSheet.IDENTIFIER_LOOKUP -> {
                         IdentifierLookupSheetContent(
                             uiState = uiState,
@@ -857,6 +1054,32 @@ fun SettingsScreen(
                 },
             )
         }
+    }
+
+    if (showPinDialog) {
+        VaultPinSetupDialog(
+            hasExistingPin = uiState.hasVaultPin,
+            onDismiss = { showPinDialog = false },
+            onSavePin = { pin ->
+                showPinDialog = false
+                viewModel.setVaultPin(pin)
+            },
+            onRemovePin = {
+                showPinDialog = false
+                viewModel.clearVaultPin()
+            },
+        )
+    }
+
+    if (showWipeDialog) {
+        WipeVaultConfirmationDialog(
+            isWiping = uiState.isWipingVault,
+            onDismiss = { if (!uiState.isWipingVault) showWipeDialog = false },
+            onConfirmWipe = {
+                showWipeDialog = false
+                viewModel.wipeAllLocalData()
+            },
+        )
     }
 }
 
@@ -1035,49 +1258,42 @@ private fun SettingsRowIconBadge(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AiProviderSelector(
     selectedProvider: AiProviderType,
     onSelectProvider: (AiProviderType) -> Unit,
 ) {
     val colors = LocalOpenFolioColors.current
-    Surface(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        shape = CircleShape,
-        color = colors.surfaceSubtle,
-        border = BorderStroke(1.dp, colors.border),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            AiProviderType.entries.forEach { provider ->
-                val selected = selectedProvider == provider
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(CircleShape)
-                        .clickable { onSelectProvider(provider) },
-                    shape = CircleShape,
-                    color = if (selected) colors.brand else Color.Transparent,
+        AiProviderType.entries.forEach { provider ->
+            val selected = selectedProvider == provider
+            Surface(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { onSelectProvider(provider) },
+                shape = CircleShape,
+                color = if (selected) colors.brand else colors.surfaceSubtle,
+                border = BorderStroke(1.dp, if (selected) colors.brand else colors.border),
+            ) {
+                Row(
+                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(vertical = 9.dp, horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = provider.displayName,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = if (selected) colors.onAccent else colors.muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Text(
+                        text = provider.shortLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (selected) colors.onAccent else colors.content,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -1119,7 +1335,7 @@ private fun MarketSyncSheetContent(
             enabled = !uiState.isSyncingMarketPrices,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp),
+                .defaultMinSize(minHeight = 48.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = colors.brand,
                 contentColor = colors.onAccent,
@@ -1296,13 +1512,18 @@ private fun AiProviderSheetContent(
     onSave: () -> Unit,
     storageError: String?,
     onResetStorage: () -> Unit,
+    baseUrl: String? = null,
+    onBaseUrlChange: ((String) -> Unit)? = null,
+    baseUrlLabel: String = "Server Base URL",
+    baseUrlPlaceholder: String = "",
+    securityNote: String = "Encrypted with Android Keystore and sent directly to your selected provider only when parsing statements or looking up public symbols.",
 ) {
     val colors = LocalOpenFolioColors.current
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 560.dp)
+            .heightIn(max = 580.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1327,6 +1548,26 @@ private fun AiProviderSheetContent(
                     Text("Set Active", color = colors.brand)
                 }
             }
+        }
+
+        if (baseUrl != null && onBaseUrlChange != null) {
+            OutlinedTextField(
+                value = baseUrl,
+                onValueChange = onBaseUrlChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(baseUrlLabel) },
+                placeholder = { Text(baseUrlPlaceholder) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.brand,
+                    unfocusedBorderColor = colors.border,
+                    focusedLabelColor = colors.brand,
+                    cursorColor = colors.brand,
+                    focusedTextColor = colors.content,
+                    unfocusedTextColor = colors.content,
+                ),
+            )
         }
 
         OutlinedTextField(
@@ -1409,7 +1650,7 @@ private fun AiProviderSheetContent(
             enabled = !isSaving,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp),
+                .defaultMinSize(minHeight = 48.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = colors.brand,
                 contentColor = colors.onAccent,
@@ -1466,7 +1707,7 @@ private fun AiProviderSheetContent(
 
         SecurityNoteBanner(
             icon = Icons.Filled.Lock,
-            text = "Encrypted with Android Keystore and sent directly to your selected provider only when parsing statements or looking up public symbols.",
+            text = securityNote,
         )
     }
 }
@@ -1661,7 +1902,7 @@ private fun EncryptedBackupSheetContent(
             modifier = Modifier
                 .weight(1f)
                 .widthIn(min = 136.dp)
-                .height(48.dp),
+                .defaultMinSize(minHeight = 48.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = colors.brand,
                 contentColor = colors.onAccent,
@@ -1670,7 +1911,7 @@ private fun EncryptedBackupSheetContent(
         ) {
             Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Export Backup", maxLines = 1)
+            Text("Export Backup", maxLines = 2)
         }
         OutlinedButton(
             onClick = onShare,
@@ -1678,14 +1919,14 @@ private fun EncryptedBackupSheetContent(
             modifier = Modifier
                 .weight(1f)
                 .widthIn(min = 120.dp)
-                .height(48.dp),
+                .defaultMinSize(minHeight = 48.dp),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
             border = BorderStroke(1.dp, colors.brand),
             shape = RoundedCornerShape(12.dp),
         ) {
             Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Share", maxLines = 1)
+            Text("Share", maxLines = 2)
         }
     }
     OutlinedButton(
@@ -1693,14 +1934,14 @@ private fun EncryptedBackupSheetContent(
         enabled = !isExporting && !isImporting,
         modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp),
+            .defaultMinSize(minHeight = 48.dp),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.content),
         border = BorderStroke(1.dp, colors.border),
         shape = RoundedCornerShape(12.dp),
     ) {
         Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.brand)
         Spacer(Modifier.width(8.dp))
-        Text("Import & Restore (.ofbackup)", maxLines = 1)
+        Text("Import & Restore (.ofbackup)", maxLines = 2)
     }
     SecurityNoteBanner(
         icon = Icons.Filled.Info,
@@ -1748,7 +1989,7 @@ private fun JsonExportSheetContent(
             modifier = Modifier
                 .weight(1f)
                 .widthIn(min = 132.dp)
-                .height(48.dp),
+                .defaultMinSize(minHeight = 48.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = colors.brand,
                 contentColor = colors.onAccent,
@@ -1757,7 +1998,7 @@ private fun JsonExportSheetContent(
         ) {
             Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Export File", maxLines = 1)
+            Text("Export File", maxLines = 2)
         }
         OutlinedButton(
             onClick = onShare,
@@ -1765,14 +2006,14 @@ private fun JsonExportSheetContent(
             modifier = Modifier
                 .weight(1f)
                 .widthIn(min = 120.dp)
-                .height(48.dp),
+                .defaultMinSize(minHeight = 48.dp),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
             border = BorderStroke(1.dp, colors.brand),
             shape = RoundedCornerShape(12.dp),
         ) {
             Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Share", maxLines = 1)
+            Text("Share", maxLines = 2)
         }
     }
 }
@@ -1806,7 +2047,7 @@ private fun LegalDossierSheetContent(
             modifier = Modifier
                 .weight(1f)
                 .widthIn(min = 140.dp)
-                .height(48.dp),
+                .defaultMinSize(minHeight = 48.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = colors.brand,
                 contentColor = colors.onAccent,
@@ -1815,7 +2056,7 @@ private fun LegalDossierSheetContent(
         ) {
             Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Export Dossier", maxLines = 1)
+            Text("Export Dossier", maxLines = 2)
         }
         OutlinedButton(
             onClick = onShare,
@@ -1823,14 +2064,14 @@ private fun LegalDossierSheetContent(
             modifier = Modifier
                 .weight(1f)
                 .widthIn(min = 120.dp)
-                .height(48.dp),
+                .defaultMinSize(minHeight = 48.dp),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
             border = BorderStroke(1.dp, colors.brand),
             shape = RoundedCornerShape(12.dp),
         ) {
             Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Share", maxLines = 1)
+            Text("Share", maxLines = 2)
         }
     }
 }
@@ -2296,8 +2537,12 @@ private fun IdentifierLookupSheetContent(
 ) {
     val colors = LocalOpenFolioColors.current
     val hasActiveAiKey = when (uiState.aiProvider) {
-        AiProviderType.GEMINI -> uiState.apiKey.isNotBlank()
-        AiProviderType.GROK -> uiState.grokApiKey.isNotBlank()
+        AiProviderType.GEMINI -> !uiState.localOnlyMode && uiState.apiKey.isNotBlank()
+        AiProviderType.GROK -> !uiState.localOnlyMode && uiState.grokApiKey.isNotBlank()
+        AiProviderType.OPENAI_COMPATIBLE ->
+            OpenAiChatCompletionsSupport.isLocalOrLoopbackUrl(uiState.openAiBaseUrl) ||
+                (!uiState.localOnlyMode && uiState.openAiApiKey.isNotBlank())
+        AiProviderType.OLLAMA -> uiState.ollamaBaseUrl.isNotBlank()
     }
     val busy = uiState.isResolvingIdentifiers || uiState.isApplyingIdentifiers || uiState.isSavingManualIdentifier
     val selectedCandidateCount = uiState.candidateIdentifierAssets.count { it.assetId in uiState.selectedCandidateAssetIds }
@@ -2403,7 +2648,7 @@ private fun IdentifierLookupSheetContent(
                 modifier = Modifier
                     .weight(1f)
                     .widthIn(min = 148.dp)
-                    .height(48.dp),
+                    .defaultMinSize(minHeight = 48.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.brand,
                     contentColor = colors.onAccent,
@@ -2417,11 +2662,11 @@ private fun IdentifierLookupSheetContent(
                         strokeWidth = 2.dp,
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Searching AI…", maxLines = 1)
+                    Text("Searching AI…", maxLines = 2)
                 } else {
                     Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Lookup with AI", maxLines = 1)
+                    Text("Lookup with AI", maxLines = 2)
                 }
             }
             OutlinedButton(
@@ -2430,7 +2675,7 @@ private fun IdentifierLookupSheetContent(
                 modifier = Modifier
                     .weight(1f)
                     .widthIn(min = 148.dp)
-                    .height(48.dp),
+                    .defaultMinSize(minHeight = 48.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
                 border = BorderStroke(1.dp, colors.brand),
                 shape = RoundedCornerShape(12.dp),
@@ -2442,11 +2687,11 @@ private fun IdentifierLookupSheetContent(
                         strokeWidth = 2.dp,
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Searching…", maxLines = 1)
+                    Text("Searching…", maxLines = 2)
                 } else {
                     Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Online Catalogs", maxLines = 1)
+                    Text("Online Catalogs", maxLines = 2)
                 }
             }
         }
@@ -2514,7 +2759,7 @@ private fun IdentifierLookupSheetContent(
                 enabled = !busy && selectedCount > 0,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp),
+                    .defaultMinSize(minHeight = 48.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.brand,
                     contentColor = colors.onAccent,
@@ -3032,4 +3277,205 @@ private fun IdentifierSuggestionCard(
             }
         }
     }
+}
+
+@Composable
+private fun ThreatModelSheetContent(appVersion: String) {
+    val colors = LocalOpenFolioColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 560.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "OpenFolio Threat Model (v$appVersion)",
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            color = colors.content,
+        )
+        Text(
+            text = "OpenFolio uses local-first cryptographic isolation to protect personal wealth records on Android:",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.muted,
+        )
+        val sections = listOf(
+            "Database & Files at Rest" to "SQLCipher AES-256 database encrypted with a random 256-bit passphrase wrapped in Android Keystore. Documents and extracted text sidecars are stored in private app storage with chunked AES-256-GCM (.enc). Cloud backups and device-to-device extraction are disabled.",
+            "App Lock & Screen Capture Guard" to "When enabled, BiometricPrompt / Vault PIN gates app entry and background resume, and FLAG_SECURE blocks OS Recents thumbnails & screenshots.",
+            "Outbound Network Surface" to "No developer servers, telemetry, or ads. Network traffic only leaves the device when you invoke Market Price Sync / Identifier Lookup (public symbols only) or AI statement parsing (Gemini/Grok/OpenAI). Enable Local-Only Mode + Ollama for air-gapped operation.",
+            "PII Redaction Boundaries" to "PiiRedactor masks PAN, Aadhaar, Indian phone numbers, IFSC codes, and labeled folio/account IDs via regex before AI requests, though free-form unstructured text should always be reviewed before upload or parsed via local Ollama.",
+        )
+        sections.forEach { (title, body) ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = colors.surfaceSubtle,
+                border = BorderStroke(1.dp, colors.border),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.content,
+                    )
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.muted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultPinSetupDialog(
+    hasExistingPin: Boolean,
+    onDismiss: () -> Unit,
+    onSavePin: (String) -> Unit,
+    onRemovePin: () -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+    var pin by rememberSaveable { mutableStateOf("") }
+    var confirmPin by rememberSaveable { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Text(
+                text = if (hasExistingPin) "Update Vault Fallback PIN" else "Set Vault Fallback PIN",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.content,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Enter a 4–8 digit PIN stored as a salted PBKDF2-HMAC-SHA256 hash.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                )
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { next ->
+                        if (next.length <= 8 && next.all(Char::isDigit)) {
+                            pin = next
+                            error = null
+                        }
+                    },
+                    label = { Text("New PIN (4–8 digits)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = confirmPin,
+                    onValueChange = { next ->
+                        if (next.length <= 8 && next.all(Char::isDigit)) {
+                            confirmPin = next
+                            error = null
+                        }
+                    },
+                    label = { Text("Confirm PIN") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    isError = error != null,
+                    supportingText = error?.let { msg -> { Text(msg, color = colors.lossGlyph) } },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (hasExistingPin) {
+                    TextButton(onClick = onRemovePin) {
+                        Text("Remove Vault PIN", color = colors.lossGlyph)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    when {
+                        pin.length !in 4..8 -> error = "PIN must be 4 to 8 digits."
+                        pin != confirmPin -> error = "PIN entries do not match."
+                        else -> onSavePin(pin)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brand,
+                    contentColor = colors.onAccent,
+                ),
+            ) {
+                Text("Save PIN")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = colors.muted)
+            }
+        },
+    )
+}
+
+@Composable
+private fun WipeVaultConfirmationDialog(
+    isWiping: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmWipe: () -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+    var confirmationText by rememberSaveable { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Text(
+                text = "Wipe All Local Data?",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.lossGlyph,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "This permanently deletes your encrypted SQLCipher database, imported statement files, extracted text, Keystore encryption keys, and settings. Export an .ofbackup archive first if you want to restore later.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.content,
+                )
+                OutlinedTextField(
+                    value = confirmationText,
+                    onValueChange = { confirmationText = it },
+                    label = { Text("Type WIPE to confirm") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmWipe,
+                enabled = !isWiping && confirmationText.trim().equals("WIPE", ignoreCase = false),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.lossGlyph,
+                    contentColor = colors.onAccent,
+                ),
+            ) {
+                Text(if (isWiping) "Wiping…" else "Permanently Wipe")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isWiping) {
+                Text("Cancel", color = colors.muted)
+            }
+        },
+    )
 }

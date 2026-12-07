@@ -8,12 +8,14 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.openfolio.core.data.local.LocalFileCrypto
+import com.openfolio.core.data.local.PageLineBox
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.rendering.ImageType
 import com.tom_roush.pdfbox.rendering.PDFRenderer
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.text.TextPosition
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FileInputStream
@@ -32,6 +34,12 @@ data class PdfPageContent(
     val text: String,
     val usedOcr: Boolean,
     val ocrLimitReached: Boolean = false,
+    val lineBoxes: List<PageLineBox> = emptyList(),
+)
+
+data class ImageOcrExtractionResult(
+    val text: String,
+    val lineBoxes: List<PageLineBox> = emptyList(),
 )
 
 data class StreamingPdfResult(
@@ -69,7 +77,7 @@ class StreamingPdfProcessor @Inject constructor(
             val document = loadDocument(file, password, memorySetting)
             document.use { doc ->
                 val totalPages = doc.numberOfPages
-                val stripper = PDFTextStripper().apply {
+                val stripper = BoundingBoxPdfTextStripper().apply {
                     sortByPosition = true
                     suppressDuplicateOverlappingText = true
                 }
@@ -79,10 +87,18 @@ class StreamingPdfProcessor @Inject constructor(
 
                 for (pageNumber in 1..totalPages) {
                     currentCoroutineContext().ensureActive()
+                    val pdPage = doc.getPage(pageNumber - 1)
+                    val cropBox = pdPage.cropBox ?: pdPage.mediaBox
+                    stripper.prepareForPage(
+                        pageNumber = pageNumber,
+                        pageWidth = cropBox?.width ?: 595f,
+                        pageHeight = cropBox?.height ?: 842f,
+                    )
                     stripper.startPage = pageNumber
                     stripper.endPage = pageNumber
                     val digitalText = stripper.getText(doc)
                     var resolvedText = digitalText
+                    var resolvedBoxes = stripper.collectedLineBoxes()
                     var usedOcr = false
                     var limitHitOnPage = false
 
@@ -106,10 +122,19 @@ class StreamingPdfProcessor @Inject constructor(
                                     .process(InputImage.fromBitmap(bitmap, 0))
                                     .awaitCancellable()
                                 val ocrText = reconstructLinesFromVisionText(visionText)
+                                val ocrBoxes = extractVisionLineBoxes(
+                                    visionText = visionText,
+                                    pageNumber = pageNumber,
+                                    imageWidth = bitmap.width,
+                                    imageHeight = bitmap.height,
+                                )
                                 resolvedText = when {
                                     ocrText.isNotBlank() && digitalText.isNotBlank() -> "$digitalText\n$ocrText"
                                     ocrText.isNotBlank() -> ocrText
                                     else -> digitalText
+                                }
+                                if (ocrBoxes.isNotEmpty()) {
+                                    resolvedBoxes = ocrBoxes
                                 }
                             } finally {
                                 bitmap.recycle()
@@ -127,6 +152,7 @@ class StreamingPdfProcessor @Inject constructor(
                             text = resolvedText,
                             usedOcr = usedOcr,
                             ocrLimitReached = limitHitOnPage,
+                            lineBoxes = resolvedBoxes,
                         ),
                     )
                 }
@@ -146,7 +172,9 @@ class StreamingPdfProcessor @Inject constructor(
         }
     }
 
-    suspend fun extractImageText(file: File): String = withContext(Dispatchers.IO) {
+    suspend fun extractImageText(file: File): String = extractImageTextWithBoxes(file).text
+
+    suspend fun extractImageTextWithBoxes(file: File): ImageOcrExtractionResult = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         val bitmap = (fileCrypto?.openPlaintextInputStream(file) ?: FileInputStream(file)).use { stream ->
@@ -155,7 +183,15 @@ class StreamingPdfProcessor @Inject constructor(
         try {
             val image = InputImage.fromBitmap(bitmap, 0)
             val visionText = recognizer.process(image).awaitCancellable()
-            reconstructLinesFromVisionText(visionText)
+            ImageOcrExtractionResult(
+                text = reconstructLinesFromVisionText(visionText),
+                lineBoxes = extractVisionLineBoxes(
+                    visionText = visionText,
+                    pageNumber = 1,
+                    imageWidth = bitmap.width,
+                    imageHeight = bitmap.height,
+                ),
+            )
         } finally {
             bitmap.recycle()
             try {
@@ -264,6 +300,85 @@ class StreamingPdfProcessor @Inject constructor(
             return visualRows.joinToString("\n") { row ->
                 row.sortedBy { it.boundingBox!!.left }
                     .joinToString("  ") { it.text.trim() }
+            }
+        }
+
+        fun extractVisionLineBoxes(
+            visionText: Text,
+            pageNumber: Int,
+            imageWidth: Int,
+            imageHeight: Int,
+        ): List<PageLineBox> {
+            val w = imageWidth.coerceAtLeast(1).toFloat()
+            val h = imageHeight.coerceAtLeast(1).toFloat()
+            val out = mutableListOf<PageLineBox>()
+            for (block in visionText.textBlocks) {
+                for (line in block.lines) {
+                    val box = line.boundingBox ?: continue
+                    val cleanText = line.text.trim()
+                    if (cleanText.isBlank()) continue
+                    val l = (box.left / w).coerceIn(0f, 1f)
+                    val t = (box.top / h).coerceIn(0f, 1f)
+                    val r = (box.right / w).coerceIn(0f, 1f)
+                    val b = (box.bottom / h).coerceIn(0f, 1f)
+                    if (r > l && b > t) {
+                        out.add(PageLineBox(pageNumber, cleanText, l, t, r, b))
+                    }
+                }
+            }
+            return out
+        }
+    }
+
+    private class BoundingBoxPdfTextStripper : PDFTextStripper() {
+        private var currentPageNumber = 1
+        private var pageW = 595f
+        private var pageH = 842f
+        private val boxes = mutableListOf<PageLineBox>()
+
+        fun prepareForPage(pageNumber: Int, pageWidth: Float, pageHeight: Float) {
+            currentPageNumber = pageNumber
+            pageW = pageWidth.coerceAtLeast(1f)
+            pageH = pageHeight.coerceAtLeast(1f)
+            boxes.clear()
+        }
+
+        fun collectedLineBoxes(): List<PageLineBox> = boxes.toList()
+
+        override fun writeString(text: String?, textPositions: MutableList<TextPosition>?) {
+            super.writeString(text, textPositions)
+            if (text.isNullOrBlank() || textPositions.isNullOrEmpty()) return
+            var minX = Float.MAX_VALUE
+            var maxX = 0f
+            var minY = Float.MAX_VALUE
+            var maxY = 0f
+            for (pos in textPositions) {
+                val x = pos.xDirAdj
+                val yBottom = pos.yDirAdj
+                val yTop = yBottom - pos.heightDir.coerceAtLeast(6f)
+                val xEnd = x + pos.widthDirAdj.coerceAtLeast(1f)
+                if (x < minX) minX = x
+                if (xEnd > maxX) maxX = xEnd
+                if (yTop < minY) minY = yTop
+                if (yBottom > maxY) maxY = yBottom
+            }
+            if (minX < maxX && minY < maxY) {
+                val l = (minX / pageW).coerceIn(0f, 1f)
+                val t = (minY / pageH).coerceIn(0f, 1f)
+                val r = (maxX / pageW).coerceIn(0f, 1f)
+                val b = (maxY / pageH).coerceIn(0f, 1f)
+                if (r > l && b > t) {
+                    boxes.add(
+                        PageLineBox(
+                            page = currentPageNumber,
+                            text = text.trim(),
+                            left = l,
+                            top = t,
+                            right = r,
+                            bottom = b,
+                        ),
+                    )
+                }
             }
         }
     }

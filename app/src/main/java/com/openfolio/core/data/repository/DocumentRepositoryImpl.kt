@@ -186,6 +186,26 @@ class DocumentRepositoryImpl @Inject constructor(
     override suspend fun saveDraftTransactions(
         documentId: String,
         selectedDraftIds: Set<String>?,
+    ): SaveDraftTransactionsResult = saveDraftTransactionsWithDecisionsInternal(
+        documentId = documentId,
+        selectedDraftIds = selectedDraftIds,
+        rejectedDraftIds = emptySet(),
+    )
+
+    override suspend fun saveDraftTransactionsWithDecisions(
+        documentId: String,
+        acceptedDraftIds: Set<String>,
+        rejectedDraftIds: Set<String>,
+    ): SaveDraftTransactionsResult = saveDraftTransactionsWithDecisionsInternal(
+        documentId = documentId,
+        selectedDraftIds = acceptedDraftIds,
+        rejectedDraftIds = rejectedDraftIds - acceptedDraftIds,
+    )
+
+    private suspend fun saveDraftTransactionsWithDecisionsInternal(
+        documentId: String,
+        selectedDraftIds: Set<String>?,
+        rejectedDraftIds: Set<String>,
     ): SaveDraftTransactionsResult = withContext(Dispatchers.IO) {
         inDbTransaction {
             val document = requireNotNull(documentDao.getDocumentById(documentId)) {
@@ -200,9 +220,9 @@ class DocumentRepositoryImpl @Inject constructor(
             var duplicateCount = 0
 
             val eligibleDrafts = if (selectedDraftIds != null) {
-                val (selected, unselected) = drafts.partition { it.id in selectedDraftIds }
-                duplicateCount += unselected.size
-                selected
+                val (kept, dropped) = drafts.partition { it.id in selectedDraftIds || it.id in rejectedDraftIds }
+                duplicateCount += dropped.size
+                kept
             } else {
                 drafts
             }
@@ -293,7 +313,7 @@ class DocumentRepositoryImpl @Inject constructor(
             val createdOrUpdatedAssetIds = HashSet<String>()
             var accountEnsured = false
 
-            // Pass 2: Materialize non-duplicate transactions (preserving intra-document identical fills)
+            // Pass 2: Materialize non-duplicate transactions (CONFIRMED vs DRAFT)
             for (item in prepared) {
                 if (item.fingerprint in existingFingerprints) {
                     duplicateCount++
@@ -313,6 +333,11 @@ class DocumentRepositoryImpl @Inject constructor(
                 }
 
                 val draft = item.draft
+                val isRejectedDraft = draft.id in rejectedDraftIds &&
+                    (selectedDraftIds == null || draft.id !in selectedDraftIds)
+                val targetStatus = if (isRejectedDraft) TransactionStatus.DRAFT else TransactionStatus.CONFIRMED
+                val draftCurrency = draft.currency.trim().uppercase().takeIf { it.length == 3 } ?: "INR"
+
                 val assetId = item.assetId
                 val targetAsset = item.matchedAssetBeforeInsert ?: assetIndex.getById(assetId)
 
@@ -322,7 +347,7 @@ class DocumentRepositoryImpl @Inject constructor(
                         id = assetId,
                         displayName = draft.assetName.trim(),
                         assetClass = item.draftAssetClass,
-                        currency = "INR",
+                        currency = draftCurrency,
                         totalQuantity = BigDecimal.ZERO,
                         totalInvested = BigDecimal.ZERO,
                         averageCost = BigDecimal.ZERO,
@@ -334,7 +359,7 @@ class DocumentRepositoryImpl @Inject constructor(
                     assetIndex.register(newAsset)
                     persistedAssetIds.add(assetId)
                     createdOrUpdatedAssetIds.add(assetId)
-                } else if (targetAsset != null) {
+                } else if (targetAsset != null && !isRejectedDraft) {
                     var updatedAsset = targetAsset
                     var changed = false
                     if (targetAsset.totalQuantity.compareTo(BigDecimal.ZERO) == 0 &&
@@ -391,21 +416,23 @@ class DocumentRepositoryImpl @Inject constructor(
                         fees = BigDecimal.ZERO,
                         taxes = BigDecimal.ZERO,
                         netAmount = netAmount,
-                        currency = "INR",
+                        currency = draftCurrency,
                         fxRate = null,
                         baseCurrencyAmount = null,
                         description = null,
-                        notes = null,
+                        notes = if (isRejectedDraft) "Saved as DRAFT from statement review" else null,
                         fingerprint = item.fingerprint,
                         externalRef = null,
-                        status = TransactionStatus.CONFIRMED,
+                        status = targetStatus,
                         documentId = document.id,
                         sourcePage = draft.sourcePage,
                         confidence = draft.confidence / 100.0,
                         broker = draft.broker?.trim(),
                     ),
                 )
-                touchedAssetIds.add(assetId)
+                if (!isRejectedDraft) {
+                    touchedAssetIds.add(assetId)
+                }
             }
 
             if (BuildConfig.DEBUG) {
@@ -417,7 +444,7 @@ class DocumentRepositoryImpl @Inject constructor(
                 }
             }
 
-            // Recalculate cost basis and aggregates via :finance-engine for all touched assets
+            // Recalculate cost basis and aggregates via :finance-engine for confirmed assets
             val lotDao = runCatching { database.lotDao() }.getOrNull()
             val valuationDao = runCatching { database.assetValuationDao() }.getOrNull()
             for (assetId in touchedAssetIds) {
@@ -766,19 +793,46 @@ class DocumentRepositoryImpl @Inject constructor(
         val activeProvider = com.openfolio.core.utils.runSuspendCatching {
             settingsRepository.getAiProviderType()
         }.getOrNull() ?: AiProviderType.GEMINI
+        val localOnly = com.openfolio.core.utils.runSuspendCatching {
+            settingsRepository.getLocalOnlyMode()
+        }.getOrDefault(false)
+        if (localOnly) {
+            val isAllowedLocal = when (activeProvider) {
+                AiProviderType.OLLAMA -> com.openfolio.core.data.remote.ai.OpenAiChatCompletionsSupport
+                    .isLocalOrLoopbackUrl(settingsRepository.getOllamaBaseUrl())
+                AiProviderType.OPENAI_COMPATIBLE -> com.openfolio.core.data.remote.ai.OpenAiChatCompletionsSupport
+                    .isLocalOrLoopbackUrl(settingsRepository.getOpenAiBaseUrl())
+                else -> false
+            }
+            if (!isAllowedLocal) {
+                throw AiExtractionException(
+                    "Local-Only Mode is active. Switch to local Ollama or disable Local-Only Mode in Settings.",
+                )
+            }
+        }
         val apiKey = com.openfolio.core.utils.runSuspendCatching {
             when (activeProvider) {
                 AiProviderType.GEMINI -> settingsRepository.getGeminiApiKey()
                 AiProviderType.GROK -> settingsRepository.getGrokApiKey()
+                AiProviderType.OPENAI_COMPATIBLE -> settingsRepository.getOpenAiApiKey()
+                AiProviderType.OLLAMA -> settingsRepository.getOllamaApiKey()
             }
         }.getOrNull().orEmpty().trim()
-        if (apiKey.isBlank()) {
+        val keyOptional = when (activeProvider) {
+            AiProviderType.OLLAMA -> true
+            AiProviderType.OPENAI_COMPATIBLE -> com.openfolio.core.data.remote.ai.OpenAiChatCompletionsSupport
+                .isLocalOrLoopbackUrl(settingsRepository.getOpenAiBaseUrl())
+            else -> false
+        }
+        if (apiKey.isBlank() && !keyOptional) {
             throw MissingApiKeyException("${activeProvider.displayName} API key is missing. Please configure it in Settings.")
         }
         val configuredModelName = com.openfolio.core.utils.runSuspendCatching {
             when (activeProvider) {
                 AiProviderType.GEMINI -> settingsRepository.getGeminiModelName()
                 AiProviderType.GROK -> settingsRepository.getGrokModelName()
+                AiProviderType.OPENAI_COMPATIBLE -> settingsRepository.getOpenAiModelName()
+                AiProviderType.OLLAMA -> settingsRepository.getOllamaModelName()
             }
         }.getOrNull()?.takeIf(String::isNotBlank)
 
@@ -1043,6 +1097,12 @@ class DocumentRepositoryImpl @Inject constructor(
             var accumulatedNewDrafts = 0
             var lastFlaggedCount = 0
 
+            val boundsByPage: Map<Int, List<com.openfolio.core.data.local.PageLineBox>> = if (hasSidecarText && store != null) {
+                runCatching { store.readBounds(documentId) }.getOrDefault(emptyMap())
+            } else {
+                emptyMap()
+            }
+
             try {
                 while (currentPage <= totalPages) {
                     currentCoroutineContext().ensureActive()
@@ -1086,7 +1146,20 @@ class DocumentRepositoryImpl @Inject constructor(
                             batchStartPage = currentPage,
                             batchEndPage = batchEndPage,
                         )
-                        newDrafts = normalized.newDrafts
+                        newDrafts = normalized.newDrafts.map { draft ->
+                            if (draft.boundingBoxJson == null && boundsByPage.isNotEmpty()) {
+                                val (matchedPage, matchedBox) = com.openfolio.core.data.local.BoundingBoxMatcher.resolveDraftLocation(
+                                    draft = draft,
+                                    boundsByPage = boundsByPage,
+                                )
+                                draft.copy(
+                                    sourcePage = matchedPage ?: draft.sourcePage,
+                                    boundingBoxJson = matchedBox?.toJson(),
+                                )
+                            } else {
+                                draft
+                            }
+                        }
                         stubIdsToDelete = normalized.stubIdsToDelete
 
                         val merged = mergeCarryOverContext(activeCarryOver, aiResult.carryOverContext)
@@ -1573,16 +1646,9 @@ class DocumentRepositoryImpl @Inject constructor(
     }
 
     override suspend fun hasGeminiApiKey(): Boolean = withContext(Dispatchers.IO) {
-        val activeProvider = com.openfolio.core.utils.runSuspendCatching {
-            settingsRepository.getAiProviderType()
-        }.getOrNull() ?: AiProviderType.GEMINI
-        val key = com.openfolio.core.utils.runSuspendCatching {
-            when (activeProvider) {
-                AiProviderType.GEMINI -> settingsRepository.getGeminiApiKey()
-                AiProviderType.GROK -> settingsRepository.getGrokApiKey()
-            }
-        }.getOrNull().orEmpty()
-        key.trim().isNotBlank()
+        com.openfolio.core.utils.runSuspendCatching {
+            settingsRepository.isActiveAiProviderConfigured()
+        }.getOrDefault(false)
     }
 
     override suspend fun getActiveAiProviderLabel(): String = withContext(Dispatchers.IO) {
@@ -1695,6 +1761,7 @@ class DocumentRepositoryImpl @Inject constructor(
             draftTransactionDao.deleteByDocumentId(document.id)
 
             val sidecarWriter = store?.openWriter(document.id)
+            val collectedLineBounds = LinkedHashMap<Int, List<com.openfolio.core.data.local.PageLineBox>>()
 
             suspend fun handlePage(page: PdfPageContent) {
                 currentCoroutineContext().ensureActive()
@@ -1704,6 +1771,9 @@ class DocumentRepositoryImpl @Inject constructor(
                     ocrLimitExceeded = true
                 }
 
+                if (page.lineBoxes.isNotEmpty()) {
+                    collectedLineBounds[page.pageNumber] = page.lineBoxes
+                }
                 if (sidecarWriter != null) {
                     store?.writePage(sidecarWriter, page.pageNumber, page.text)
                 }
@@ -1743,13 +1813,24 @@ class DocumentRepositoryImpl @Inject constructor(
                     totalPages = result.totalPages
                     ocrLimitExceeded = result.ocrLimitExceeded
                 } else if (extension in IMAGE_EXTENSIONS && streamingPdfProcessor != null) {
-                    val text = streamingPdfProcessor.extractImageText(file)
-                    handlePage(PdfPageContent(pageNumber = 1, totalPages = 1, text = text, usedOcr = true))
+                    val ocrRes = streamingPdfProcessor.extractImageTextWithBoxes(file)
+                    handlePage(
+                        PdfPageContent(
+                            pageNumber = 1,
+                            totalPages = 1,
+                            text = ocrRes.text,
+                            usedOcr = true,
+                            lineBoxes = ocrRes.lineBoxes,
+                        ),
+                    )
                 } else {
                     val text = documentTextExtractor.extractText(file, document.fileName, password)
                     handlePage(PdfPageContent(pageNumber = 1, totalPages = 1, text = text, usedOcr = false))
                 }
                 sidecarWriter?.flush()
+                if (collectedLineBounds.isNotEmpty()) {
+                    runCatching { store?.writeBounds(document.id, collectedLineBounds) }
+                }
             } finally {
                 runCatching { sidecarWriter?.close() }
             }

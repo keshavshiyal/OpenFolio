@@ -47,6 +47,8 @@ class AssetRepositoryImpl(
     private val runTransaction: suspend (suspend () -> Unit) -> Unit = { block -> database.withTransaction { block() } },
     private val assetValuationDao: AssetValuationDao? = null,
     private val fxRateDao: FxRateDao? = null,
+    private val documentDao: com.openfolio.core.data.local.dao.DocumentDao? = null,
+    private val accountDao: com.openfolio.core.data.local.dao.AccountDao? = null,
 ) : AssetRepository {
 
     override fun getAllAssets(): Flow<List<AssetEntity>> =
@@ -67,6 +69,11 @@ class AssetRepositoryImpl(
             transactionDao.getByAssetIdOnce(assetId)
         }
 
+    override suspend fun getTransactionByIdOnce(transactionId: String): TransactionEntity? =
+        withContext(Dispatchers.IO) {
+            transactionDao.getById(transactionId)
+        }
+
     override fun getAllTransactions(): Flow<List<TransactionEntity>> =
         transactionDao.getAll().flowOn(Dispatchers.IO)
 
@@ -78,6 +85,12 @@ class AssetRepositoryImpl(
 
     override fun getAllFxRates(): Flow<List<FxRateEntity>> =
         fxRateDao?.getAll()?.flowOn(Dispatchers.IO) ?: flowOf(emptyList())
+
+    override fun getAllAccounts(): Flow<List<AccountEntity>> =
+        accountDao?.getAll()?.flowOn(Dispatchers.IO) ?: flowOf(emptyList())
+
+    override fun getDocumentsForAsset(assetId: String): Flow<List<DocumentEntity>> =
+        documentDao?.getDocumentsForAsset(assetId)?.flowOn(Dispatchers.IO) ?: flowOf(emptyList())
 
     override suspend fun saveTransaction(transaction: TransactionEntity): Unit = withContext(Dispatchers.IO) {
         runTransaction {
@@ -138,6 +151,28 @@ class AssetRepositoryImpl(
         require(trimmed.isNotBlank()) { "Display name must not be blank" }
         runTransaction {
             assetDao.updateDisplayName(assetId, trimmed)
+        }
+    }
+
+    override suspend fun updateAssetNotes(assetId: String, notes: String?): Unit = withContext(Dispatchers.IO) {
+        val clean = notes?.trim()?.takeIf(String::isNotBlank)
+        runTransaction {
+            assetDao.updateNotes(assetId, clean)
+        }
+    }
+
+    override suspend fun confirmDraftTransaction(transactionId: String): Unit = withContext(Dispatchers.IO) {
+        runTransaction {
+            val existing = transactionDao.getById(transactionId) ?: return@runTransaction
+            if (existing.status == TransactionStatus.DRAFT) {
+                transactionDao.update(
+                    existing.copy(
+                        status = TransactionStatus.CONFIRMED,
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+                recalculateInternal(existing.assetId)
+            }
         }
     }
 

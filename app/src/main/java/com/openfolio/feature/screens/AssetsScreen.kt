@@ -4,8 +4,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -106,11 +108,13 @@ import com.openfolio.core.ui.components.MoneyText
 import com.openfolio.core.ui.components.MoneyTextStyle
 import com.openfolio.core.ui.components.OpenFolioScreenHeader
 import com.openfolio.core.ui.components.SectionSurfaceCard
+import com.openfolio.core.ui.components.SourceTrailBottomSheet
 import com.openfolio.core.ui.components.StatusPill
 import com.openfolio.core.ui.components.formatCurrency
 import com.openfolio.core.ui.components.withTabularFigures
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.assets.AssetGroup
+import com.openfolio.feature.assets.AssetGroupingMode
 import com.openfolio.feature.assets.AssetSortOption
 import com.openfolio.feature.assets.AssetUiModel
 import com.openfolio.feature.assets.AssetsUiState
@@ -132,9 +136,11 @@ fun AssetsScreen(
     onSaveManualTransaction: ((String, AssetClass, TransactionType, LocalDate, BigDecimal, BigDecimal, BigDecimal, BigDecimal, BigDecimal, String?, String?, String?) -> Unit)? = null,
     onSaveManualTransactionResult: (suspend (ManualTransactionInput) -> Result<Unit>)? = null,
     compactMode: Boolean = false,
+    onOpenDocumentPage: (String, Int?) -> Unit = { _, _ -> },
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val viewExistingAssets by viewModel.existingAssets.collectAsStateWithLifecycle()
+    val sourceTrailState by viewModel.sourceTrailState.collectAsStateWithLifecycle()
     val resolvedExistingAssets = existingAssets.ifEmpty { viewExistingAssets }
     val colors = LocalOpenFolioColors.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -251,7 +257,10 @@ fun AssetsScreen(
                     compactMode = compactMode,
                     onSearchQueryChange = viewModel::onSearchQueryChange,
                     onSelectAssetClass = viewModel::onSelectAssetClass,
+                    onSelectGroupingMode = viewModel::onSelectGroupingMode,
+                    onSelectAccountId = viewModel::onSelectAccountId,
                     onAssetClick = onAssetClick,
+                    onAssetLongClick = viewModel::openAssetSourceTrail,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding),
@@ -277,6 +286,16 @@ fun AssetsScreen(
                 },
             )
         }
+
+        sourceTrailState?.let { trailState ->
+            SourceTrailBottomSheet(
+                state = trailState,
+                showValues = uiState.showValues,
+                onDismiss = viewModel::dismissSourceTrail,
+                onOpenDocumentPage = onOpenDocumentPage,
+                onNavigateToAsset = onAssetClick,
+            )
+        }
     }
 }
 
@@ -287,17 +306,24 @@ private fun AssetsContent(
     compactMode: Boolean,
     onSearchQueryChange: (String) -> Unit,
     onSelectAssetClass: (AssetClass?) -> Unit,
+    onSelectGroupingMode: (AssetGroupingMode) -> Unit = {},
+    onSelectAccountId: (String?) -> Unit = {},
     onAssetClick: (String) -> Unit,
+    onAssetLongClick: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalOpenFolioColors.current
     val expandedGroups = remember { mutableStateMapOf<String, Boolean>() }
 
-    fun isGroupExpanded(assetClass: AssetClass): Boolean {
-        if (uiState.selectedClass != null || uiState.searchQuery.isNotBlank() || uiState.groupedAssets.size <= 1) {
+    fun isGroupExpanded(groupKey: String): Boolean {
+        if (uiState.selectedClass != null ||
+            uiState.selectedAccountId != null ||
+            uiState.searchQuery.isNotBlank() ||
+            uiState.groupedAssets.size <= 1
+        ) {
             return true
         }
-        return expandedGroups[assetClass.name] ?: true
+        return expandedGroups[groupKey] ?: true
     }
 
     BoxWithConstraints(modifier = modifier) {
@@ -345,25 +371,62 @@ private fun AssetsContent(
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        AssetFilterPill(
-                            label = "All",
-                            selected = uiState.selectedClass == null,
-                            onClick = { onSelectAssetClass(null) },
-                        )
-                        uiState.availableClasses.forEach { assetClass ->
+                        AssetGroupingMode.entries.forEach { mode ->
                             AssetFilterPill(
-                                label = assetClass.toDisplayTitle(),
-                                selected = uiState.selectedClass == assetClass,
-                                onClick = {
-                                    onSelectAssetClass(if (uiState.selectedClass == assetClass) null else assetClass)
-                                },
+                                label = mode.label,
+                                selected = uiState.groupingMode == mode,
+                                onClick = { onSelectGroupingMode(mode) },
                             )
                         }
                     }
 
-                    if (uiState.groupedAssets.size > 1 && uiState.selectedClass == null && uiState.searchQuery.isBlank()) {
-                        val allExpanded = uiState.groupedAssets.all { isGroupExpanded(it.assetClass) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (uiState.groupingMode == AssetGroupingMode.BY_CLASS) {
+                            AssetFilterPill(
+                                label = "All",
+                                selected = uiState.selectedClass == null,
+                                onClick = { onSelectAssetClass(null) },
+                            )
+                            uiState.availableClasses.forEach { assetClass ->
+                                AssetFilterPill(
+                                    label = assetClass.toDisplayTitle(),
+                                    selected = uiState.selectedClass == assetClass,
+                                    onClick = {
+                                        onSelectAssetClass(if (uiState.selectedClass == assetClass) null else assetClass)
+                                    },
+                                )
+                            }
+                        } else {
+                            AssetFilterPill(
+                                label = "All Accounts",
+                                selected = uiState.selectedAccountId == null,
+                                onClick = { onSelectAccountId(null) },
+                            )
+                            uiState.availableAccounts.forEach { account ->
+                                AssetFilterPill(
+                                    label = account.name,
+                                    selected = uiState.selectedAccountId == account.id,
+                                    onClick = {
+                                        onSelectAccountId(if (uiState.selectedAccountId == account.id) null else account.id)
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    if (uiState.groupedAssets.size > 1 &&
+                        uiState.selectedClass == null &&
+                        uiState.selectedAccountId == null &&
+                        uiState.searchQuery.isBlank()
+                    ) {
+                        val allExpanded = uiState.groupedAssets.all { isGroupExpanded(it.groupKey) }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -378,7 +441,7 @@ private fun AssetsContent(
                                 onClick = {
                                     val target = !allExpanded
                                     uiState.groupedAssets.forEach { g ->
-                                        expandedGroups[g.assetClass.name] = target
+                                        expandedGroups[g.groupKey] = target
                                     }
                                 },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -420,16 +483,16 @@ private fun AssetsContent(
                 }
             } else {
                 uiState.groupedAssets.forEachIndexed { groupIndex, group ->
-                    val expanded = isGroupExpanded(group.assetClass)
+                    val expanded = isGroupExpanded(group.groupKey)
                     val groupColor = colors.chartPalette[groupIndex % colors.chartPalette.size]
 
                     if (groupIndex > 0) {
-                        item(key = "group_spacer_${group.assetClass.name}") {
+                        item(key = "group_spacer_${group.groupKey}") {
                             Spacer(modifier = Modifier.height(6.dp))
                         }
                     }
 
-                    item(key = "group_card_${group.assetClass.name}") {
+                    item(key = "group_card_${group.groupKey}") {
                         AssetClassGroupCard(
                             group = group,
                             portfolioTotalValue = uiState.totalPortfolioCurrentValue,
@@ -437,7 +500,7 @@ private fun AssetsContent(
                             showValues = uiState.showValues,
                             expanded = expanded,
                             onToggleExpand = {
-                                expandedGroups[group.assetClass.name] = !expanded
+                                expandedGroups[group.groupKey] = !expanded
                             },
                         )
                     }
@@ -455,6 +518,7 @@ private fun AssetsContent(
                                         showValues = uiState.showValues,
                                         compactMode = compactMode,
                                         onClick = { onAssetClick(asset.id) },
+                                        onLongClick = { onAssetLongClick(asset.id) },
                                     )
                                 }
                             }
@@ -475,6 +539,7 @@ private fun AssetsContent(
                                             showValues = uiState.showValues,
                                             compactMode = compactMode,
                                             onClick = { onAssetClick(rowAssets[0].id) },
+                                            onLongClick = { onAssetLongClick(rowAssets[0].id) },
                                             modifier = Modifier.weight(1f),
                                         )
                                         if (rowAssets.size > 1) {
@@ -484,6 +549,7 @@ private fun AssetsContent(
                                                 showValues = uiState.showValues,
                                                 compactMode = compactMode,
                                                 onClick = { onAssetClick(rowAssets[1].id) },
+                                                onLongClick = { onAssetLongClick(rowAssets[1].id) },
                                                 modifier = Modifier.weight(1f),
                                             )
                                         } else {
@@ -779,7 +845,11 @@ private fun AssetClassGroupCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = assetClassIcon(group.assetClass),
+                        imageVector = if (group.isAccountGroup) {
+                            Icons.Filled.AccountBalance
+                        } else {
+                            assetClassIcon(group.assetClass)
+                        },
                         contentDescription = null,
                         tint = accentColor,
                         modifier = Modifier.size(21.dp),
@@ -939,7 +1009,7 @@ private fun AssetClassGroupCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun AssetCard(
     asset: AssetUiModel,
@@ -947,6 +1017,7 @@ private fun AssetCard(
     showValues: Boolean,
     compactMode: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalOpenFolioColors.current
@@ -1025,11 +1096,16 @@ private fun AssetCard(
     }
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
         shape = RoundedCornerShape(14.dp),
         color = colors.surface,
         border = BorderStroke(1.dp, colors.border),
-        onClick = onClick,
     ) {
         Column(
             modifier = Modifier

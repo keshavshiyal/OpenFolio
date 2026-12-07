@@ -35,6 +35,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.math.BigDecimal
 import java.time.LocalDate
 import javax.inject.Inject
+import com.openfolio.core.domain.model.SourceTrailUiState
+import com.openfolio.core.domain.usecase.SourceTrailUseCase
+import com.openfolio.core.ui.components.SourceTrailStateHolder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +64,7 @@ class HomeViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
     @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val marketPriceSyncUseCase: MarketPriceSyncUseCase? = null,
+    private val sourceTrailUseCase: SourceTrailUseCase? = null,
 ) : ViewModel() {
     private val _localShowValues = MutableStateFlow(true)
     private val _selectedPeriod: StateFlow<String> = savedStateHandle.getStateFlow(
@@ -76,6 +80,8 @@ class HomeViewModel @Inject constructor(
     val pendingAssetClass: StateFlow<AssetClass> = _pendingAssetClass.asStateFlow()
 
     private val _isRecordingManual = MutableStateFlow(false)
+    private val sourceTrailHolder = SourceTrailStateHolder(viewModelScope, sourceTrailUseCase)
+    val sourceTrailState: StateFlow<SourceTrailUiState?> = sourceTrailHolder.state
     private val _ingestionState = MutableStateFlow<IngestionState>(IngestionState.Idle)
     val ingestionState: StateFlow<IngestionState> = _ingestionState.asStateFlow()
 
@@ -83,10 +89,12 @@ class HomeViewModel @Inject constructor(
         ?: MutableStateFlow(MarketSyncState()).asStateFlow()
 
     init {
-        if (marketPriceSyncUseCase != null && settingsRepository?.getAutoPriceSyncEnabled() == true) {
-            viewModelScope.launch {
-                runCatching {
-                    marketPriceSyncUseCase.syncPortfolioPrices(forceRefresh = false)
+        if (marketPriceSyncUseCase != null && settingsRepository != null) {
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                if (settingsRepository.getAutoPriceSyncEnabled()) {
+                    runCatching {
+                        marketPriceSyncUseCase.syncPortfolioPrices(forceRefresh = false)
+                    }
                 }
             }
         }
@@ -347,6 +355,27 @@ class HomeViewModel @Inject constructor(
 
     fun clearIngestionState() {
         _ingestionState.value = IngestionState.Idle
+    }
+
+    fun openNetWorthSourceTrail() {
+        val success = uiState.value as? HomeUiState.Success ?: return
+        sourceTrailHolder.openForNetWorth(
+            netWorth = success.data.netWorth,
+            currency = success.baseCurrency,
+        )
+    }
+
+    fun openTransactionSourceTrail(transaction: TransactionEntity) {
+        val success = uiState.value as? HomeUiState.Success
+        sourceTrailHolder.openForTransaction(
+            transaction = transaction,
+            netWorth = success?.data?.netWorth,
+            currency = success?.baseCurrency ?: transaction.currency,
+        )
+    }
+
+    fun dismissSourceTrail() {
+        sourceTrailHolder.dismiss()
     }
 
     fun refreshMarketPrices(

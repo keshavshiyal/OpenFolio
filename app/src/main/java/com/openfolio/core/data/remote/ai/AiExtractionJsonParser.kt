@@ -52,6 +52,7 @@ internal object AiExtractionCodec {
     const val INITIAL_RETRY_DELAY_MS = 2_000L
     const val MAX_RETRY_DELAY_MS = 30_000L
     private val RETRYABLE_HTTP_STATUS_CODES = setOf(429, 500, 502, 503, 504)
+    private val CURRENCY_CODE_REGEX = Regex("^[A-Z]{3}$")
     private val ALLOWED_ASSET_CLASSES = setOf(
         "STOCK", "MUTUAL_FUND", "BOND", "SGB", "FD", "HOUSE", "LAND", "VEHICLE", "GOLD", "CRYPTO", "CASH", "OTHER",
     )
@@ -388,6 +389,8 @@ internal object AiExtractionCodec {
             val ticker = obj.optString("ticker", "").trim().uppercase().takeIf(String::isNotBlank)
             val isin = rawIsin?.let(AssetNameNormalizer::extractIsin) ?: AssetNameNormalizer.extractIsin(assetName)
             val sourcePage = obj.optInt("sourcePage", 0).takeIf { it > 0 }
+            val currency = obj.optString("currency", "INR").trim().uppercase()
+                .takeIf { CURRENCY_CODE_REGEX.matches(it) } ?: "INR"
 
             val tradeDateMillis = parseTradeDate(tradeDateStr)
 
@@ -409,6 +412,7 @@ internal object AiExtractionCodec {
                     isin = isin,
                     ticker = ticker,
                     sourcePage = sourcePage,
+                    currency = currency,
                 ),
             )
         }
@@ -473,6 +477,7 @@ internal object AiExtractionCodec {
         - isin (string, optional): 12-character International Securities Identification Number starting with two letters (e.g., "INE002A01018", "INF209K01157"). Extract aggressively wherever present in the text, scheme name, or security details.
         - ticker (string, optional): Trading symbol or ticker (e.g., "RELIANCE", "INFY", "HDFCBANK"). Extract aggressively wherever present.
         - broker (string, optional): Broker, financial institution, or depository where the transaction was executed (e.g., "Zerodha", "Groww", "HDFC Bank", "CAMS", "KFintech", "ICICI Direct").
+        - currency (string, optional): 3-letter ISO currency code such as "INR", "USD", "EUR". Default "INR".
         - sourcePage (integer, optional): The page number (N) from the "--- PAGE N ---" header where this transaction appears.
         - confidence (integer 0-100): Assign a confidence score of 95-100 if you clearly find the asset name, quantity, and price. Assign 80-94 if one field is missing. Assign below 80 only if the data is ambiguous.
         """.trimIndent()

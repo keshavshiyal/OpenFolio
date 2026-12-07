@@ -1,8 +1,10 @@
 package com.openfolio.feature.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +39,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FilterList
@@ -82,7 +87,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.TransactionEntity
+import com.openfolio.core.data.local.entity.TransactionStatus
 import com.openfolio.core.data.local.entity.TransactionType
+import com.openfolio.core.domain.model.SourceTrailUiState
 import com.openfolio.core.ui.components.AnimatedSearchField
 import com.openfolio.core.ui.components.CircleHeaderIconButton
 import com.openfolio.core.ui.components.DeltaIndicator
@@ -91,6 +98,8 @@ import com.openfolio.core.ui.components.MoneyText
 import com.openfolio.core.ui.components.MoneyTextStyle
 import com.openfolio.core.ui.components.OpenFolioScreenHeader
 import com.openfolio.core.ui.components.SectionSurfaceCard
+import com.openfolio.core.ui.components.SourceTrailBottomSheet
+import com.openfolio.core.ui.components.StatusPill
 import com.openfolio.core.ui.components.SummaryMetricTile
 import com.openfolio.core.ui.components.formatCurrency
 import com.openfolio.core.ui.components.formatIndianRupees
@@ -98,6 +107,8 @@ import com.openfolio.core.ui.components.formatUnitPrice
 import com.openfolio.core.ui.components.withTabularFigures
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.activity.ActivityDateRange
+import com.openfolio.feature.activity.ActivityProvenance
+import com.openfolio.feature.activity.ActivityStatusFilter
 import com.openfolio.feature.activity.ActivityTransactionItem
 import com.openfolio.feature.activity.ActivityViewModel
 import com.openfolio.feature.assets.toDisplayTitle
@@ -105,6 +116,7 @@ import java.math.BigDecimal
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ActivityScreen(
     viewModel: ActivityViewModel,
@@ -112,8 +124,10 @@ fun ActivityScreen(
     onNavigateToAsset: (String) -> Unit,
     modifier: Modifier = Modifier,
     compactMode: Boolean = false,
+    onOpenDocumentPage: (String, Int?) -> Unit = { _, _ -> },
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val sourceTrailState by viewModel.sourceTrailState.collectAsStateWithLifecycle()
     val colors = LocalOpenFolioColors.current
     val snackbarHostState = remember { SnackbarHostState() }
     var searchVisible by rememberSaveable { mutableStateOf(false) }
@@ -226,6 +240,9 @@ fun ActivityScreen(
                         ActivityFilterSection(
                             selectedDateRange = uiState.selectedDateRange,
                             onSelectDateRange = viewModel::onSelectDateRange,
+                            selectedStatusFilter = uiState.selectedStatusFilter,
+                            draftCount = uiState.draftCount,
+                            onSelectStatusFilter = viewModel::onSelectStatusFilter,
                             selectedTypeFilter = uiState.selectedTypeFilter,
                             onSelectTypeFilter = viewModel::onSelectTypeFilter,
                             selectedAssetClassFilter = uiState.selectedAssetClassFilter,
@@ -241,21 +258,30 @@ fun ActivityScreen(
                             NoMatchesView(onClearFilters = viewModel::clearFilters)
                         }
                     } else {
-                        uiState.groupedTransactions.forEach { (monthYearHeader, itemsInMonth) ->
-                            item(key = "group_$monthYearHeader") {
-                                GroupedListCard(
-                                    cornerRadius = 18.dp,
-                                    header = {
+                        val dayEntries = uiState.dayGroupedTransactions.ifEmpty { uiState.groupedTransactions }
+                        dayEntries.forEach { (dayHeader, itemsInDay) ->
+                            stickyHeader(key = "day_header_$dayHeader") {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = colors.background,
+                                ) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 2.dp, bottom = 2.dp),
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = colors.surfaceSubtle,
+                                        border = BorderStroke(1.dp, colors.border),
+                                    ) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .background(colors.surfaceSubtle)
                                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Text(
-                                                text = monthYearHeader,
+                                                text = dayHeader,
                                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                                 color = colors.content,
                                             )
@@ -265,30 +291,33 @@ fun ActivityScreen(
                                                 border = BorderStroke(1.dp, colors.border),
                                             ) {
                                                 Text(
-                                                    text = "${itemsInMonth.size} txn${if (itemsInMonth.size == 1) "" else "s"}",
+                                                    text = "${itemsInDay.size} txn${if (itemsInDay.size == 1) "" else "s"}",
                                                     style = MaterialTheme.typography.labelSmall.withTabularFigures(),
                                                     color = colors.muted,
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                                 )
                                             }
                                         }
-                                    },
-                                ) {
-                                    itemsInMonth.forEachIndexed { index, item ->
-                                        ActivityTransactionRow(
-                                            item = item,
-                                            showValues = uiState.showValues,
-                                            compactMode = compactMode,
-                                            onClick = { viewModel.onTransactionClick(item) },
-                                        )
-                                        if (index < itemsInMonth.lastIndex) {
-                                            HorizontalDivider(
-                                                modifier = Modifier.padding(horizontal = 16.dp),
-                                                thickness = 1.dp,
-                                                color = colors.divider,
-                                            )
-                                        }
                                     }
+                                }
+                            }
+                            itemsIndexed(
+                                items = itemsInDay,
+                                key = { _, item -> item.transaction.id },
+                            ) { index, item ->
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = colors.surface,
+                                    border = BorderStroke(1.dp, colors.border),
+                                ) {
+                                    ActivityTransactionRow(
+                                        item = item,
+                                        showValues = uiState.showValues,
+                                        compactMode = compactMode,
+                                        onClick = { viewModel.onTransactionClick(item) },
+                                        onLongClick = { viewModel.openTransactionSourceTrail(item.transaction) },
+                                    )
                                 }
                             }
                         }
@@ -308,9 +337,26 @@ fun ActivityScreen(
                 viewModel.onDismissDetails()
                 onNavigateToAsset(selectedItem.transaction.assetId)
             },
+            onOpenSourceTrail = {
+                viewModel.onDismissDetails()
+                viewModel.openTransactionSourceTrail(selectedItem.transaction)
+            },
+            onConfirmDraft = if (selectedItem.transaction.status == TransactionStatus.DRAFT) {
+                { viewModel.confirmDraftTransaction(selectedItem.transaction.id) }
+            } else null,
             onDelete = {
                 viewModel.onDeleteTransactionRequested(selectedItem.transaction)
             },
+        )
+    }
+
+    sourceTrailState?.let { trailState ->
+        SourceTrailBottomSheet(
+            state = trailState,
+            showValues = uiState.showValues,
+            onDismiss = viewModel::dismissSourceTrail,
+            onOpenDocumentPage = onOpenDocumentPage,
+            onNavigateToAsset = onNavigateToAsset,
         )
     }
 
@@ -510,6 +556,9 @@ private fun ActivityCountTile(
 private fun ActivityFilterSection(
     selectedDateRange: ActivityDateRange,
     onSelectDateRange: (ActivityDateRange) -> Unit,
+    selectedStatusFilter: ActivityStatusFilter = ActivityStatusFilter.ALL,
+    draftCount: Int = 0,
+    onSelectStatusFilter: (ActivityStatusFilter) -> Unit = {},
     selectedTypeFilter: TransactionType?,
     onSelectTypeFilter: (TransactionType?) -> Unit,
     selectedAssetClassFilter: AssetClass?,
@@ -575,6 +624,41 @@ private fun ActivityFilterSection(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     )
                 }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ActivityStatusFilter.entries.forEach { statusFilter ->
+                val selected = selectedStatusFilter == statusFilter
+                val label = if (statusFilter == ActivityStatusFilter.DRAFT && draftCount > 0) {
+                    "${statusFilter.label} ($draftCount)"
+                } else {
+                    statusFilter.label
+                }
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectStatusFilter(statusFilter) },
+                    label = { Text(label) },
+                    shape = CircleShape,
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = colors.brandSubtle,
+                        selectedLabelColor = colors.brand,
+                        containerColor = colors.surface,
+                        labelColor = colors.muted,
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = selected,
+                        borderColor = colors.border,
+                        selectedBorderColor = colors.brand,
+                    ),
+                )
             }
         }
 
@@ -652,12 +736,14 @@ private fun ActivityFilterSection(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ActivityTransactionRow(
     item: ActivityTransactionItem,
     showValues: Boolean,
     compactMode: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalOpenFolioColors.current
@@ -675,7 +761,10 @@ private fun ActivityTransactionRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .padding(
                 horizontal = 16.dp,
                 vertical = if (compactMode) 10.dp else 13.dp,
@@ -726,16 +815,38 @@ private fun ActivityTransactionRow(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
+                if (tx.status == TransactionStatus.DRAFT) {
+                    StatusPill(
+                        label = "DRAFT",
+                        foreground = colors.warningGlyph,
+                        background = colors.warningSubtle,
+                    )
+                }
             }
 
             val brokerPart = tx.broker?.let { " • $it" } ?: ""
-            Text(
-                text = "${tx.tradeDate.format(dateFormatter)}$brokerPart",
-                style = MaterialTheme.typography.bodySmall.withTabularFigures(),
-                color = colors.muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            val provenanceColor = when (item.provenance) {
+                ActivityProvenance.MANUAL -> colors.brand
+                ActivityProvenance.AI_EXTRACTED -> colors.infoGlyph
+                ActivityProvenance.STRUCTURED -> colors.muted
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = item.provenance.symbol,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = provenanceColor,
+                )
+                Text(
+                    text = "${tx.tradeDate.format(dateFormatter)} • ${item.provenance.label}$brokerPart",
+                    style = MaterialTheme.typography.bodySmall.withTabularFigures(),
+                    color = colors.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
 
             if (tx.quantity != null && tx.unitPrice != null && tx.quantity > BigDecimal.ZERO) {
                 Text(
@@ -805,6 +916,8 @@ private fun TransactionDetailsSheet(
     showValues: Boolean,
     onDismiss: () -> Unit,
     onViewAsset: () -> Unit,
+    onOpenSourceTrail: () -> Unit,
+    onConfirmDraft: (() -> Unit)? = null,
     onDelete: () -> Unit,
 ) {
     val colors = LocalOpenFolioColors.current
@@ -942,6 +1055,46 @@ private fun TransactionDetailsSheet(
                 }
             }
 
+            if (onConfirmDraft != null) {
+                Button(
+                    onClick = onConfirmDraft,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.gainGlyph,
+                        contentColor = colors.onAccent,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Confirm Draft & Include in Portfolio")
+                }
+            }
+
+            OutlinedButton(
+                onClick = onOpenSourceTrail,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, colors.border),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.History,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("View Source Trail & SHA-256 Proof")
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -950,7 +1103,7 @@ private fun TransactionDetailsSheet(
                     onClick = onViewAsset,
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp),
+                        .defaultMinSize(minHeight = 48.dp),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, colors.brand),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
@@ -968,7 +1121,7 @@ private fun TransactionDetailsSheet(
                     onClick = onDelete,
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp),
+                        .defaultMinSize(minHeight = 48.dp),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.lossSubtle,

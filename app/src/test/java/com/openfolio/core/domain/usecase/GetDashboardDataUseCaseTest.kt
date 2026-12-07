@@ -272,6 +272,7 @@ class GetDashboardDataUseCaseTest {
             timestamp: Long,
         ) = Unit
         override suspend fun updateDisplayName(id: String, displayName: String, updatedAt: Long) = Unit
+        override suspend fun updateNotes(id: String, notes: String?, updatedAt: Long) = Unit
         override fun getActiveInvestedAmountsFlow(): Flow<List<BigDecimal>> = flowOf(
             portfolioValue?.let { listOf(it) } ?: assets
                 .filter { it.status == com.openfolio.core.data.local.entity.AssetStatus.ACTIVE }

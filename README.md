@@ -5,7 +5,7 @@
 OpenFolio ingests messy financial documents—PDF statements, scanned images, CSV exports, and Excel workbooks—and turns them into a unified, auditable net worth ledger stored on your device.
 
 > [!NOTE]
-> OpenFolio is currently at **`v0.1.0`** (early release). For detailed implementation status, known gaps, and the upcoming development plan, see [ROADMAP.md](ROADMAP.md).
+> OpenFolio is now at **`v1.0.0`**. All core Phases 1–6 milestones are implemented and verified. For the completed checklist and Post-v1.0 roadmap, see [ROADMAP.md](ROADMAP.md).
 
 ---
 
@@ -26,28 +26,33 @@ OpenFolio ingests messy financial documents—PDF statements, scanned images, CS
 - **Asset Allocation & Breakdown:** Interactive donut ring and top-5 category allocation legend, paired with asset/liability summary cards and recent transactions.
 - **Privacy Mode:** Instant eye toggle on the header to mask all monetary balances across screens.
 
-### 2. Multi-Asset Holdings & Cost-Basis Tracking (`Assets` & `Asset Detail`)
+### 2. Multi-Asset Holdings, Activity & Asset Detail (`Assets`, `Activity`, `Asset Detail`)
 Supported classes span equities, funds, fixed income, physical assets, crypto, and debt:
 - **Market & Lot-Tracked:** `STOCK`, `MUTUAL_FUND`, `REIT_INVIT`, `BOND`, `SGB`, `ESOP_RSU`, `CRYPTO`, `COMMODITY`
 - **Fixed Income & Retirement:** `FD` (Fixed Deposit), `RD` (Recurring Deposit), `PPF`, `EPF`, `NPS`, `INSURANCE`
 - **Real Assets & Liquidity:** `HOUSE`, `LAND`, `VEHICLE`, `GOLD`, `CASH`
 - **Liabilities:** `LOAN`, `CREDIT_CARD`
 
-Per-holding & portfolio calculations include:
+Per-holding & ledger capabilities include:
+- **By Class & By Account Views:** Toggle between Asset Class grouping and Account grouping in `Assets`, with monochrome icons and sorting.
+- **4-Tab Asset Detail Workspace:** Switch between **Overview** (FIFO lots, cost basis, XIRR, CAGR, parameters), **Transactions** (chronological ledger with `DRAFT` exclusion & confirmation), **Documents** (linked files, copyable SHA-256 digests, live Cryptographic Audit badges, page jumps), and **Notes** (encrypted local research notes).
+- **Sticky Activity Timeline:** Chronological sticky day headers, `Confirmed` vs `Drafts` filters, and source provenance indicators (`●` Manual, `○` Parsed, `◐` AI).
+- **Long-Press Source Trail:** Long-press Net Worth cards, assets, or transactions on any main screen to open `SourceTrailBottomSheet`, inspect transaction fingerprints & live file SHA-256 verification, and jump directly to the highlighted source PDF page.
 - **FIFO & Specific-Lot Accounting:** Active tax lots with holding duration (`STCG` / `LTCG` badges at 365-day threshold and lock-in tracking).
 - **Performance Metrics:** Portfolio & asset-level **XIRR** and **CAGR**, invested capital, unrealized gain/loss, realized P&L, income, and charges.
 - **Manual Entry & Overrides:** Full forms for buying, selling (FIFO or specific lots), logging income/charges, adjusting asset parameters (interest rate, compounding frequency, tenure, residual depreciation, gold purity), and manual appraisal updates.
 
-### 3. Document Ingestion & Split-View Verification (`Inbox` & `Review`)
+### 3. Document Ingestion, Vault & Split-View Verification (`Inbox` & `Review`)
 - **Multi-Format Imports:** Open PDF, CSV, XLSX, PNG, JPG, and JPEG files via Android Storage Access Framework (SAF).
-- **Local Text & OCR Extraction:** Extracts text natively from PDFs via `PdfBox-Android` and runs on-device OCR on scanned PDF pages and images using Google ML Kit.
+- **Local Text & OCR Extraction:** Extracts text natively from PDFs via `PdfBox-Android` (and stores encrypted `.bounds` line coordinate sidecars) and runs on-device OCR on scanned PDF pages and images using Google ML Kit.
 - **Password-Protected PDFs:** Detects encrypted statements and unlocks them locally via an in-app password prompt.
 - **Zero-AI Tabular Mapping:** Parse CSV and `.xlsx` exports directly on-device with column mapping and reusable broker/institution presets.
-- **Optional BYOK AI Extraction (Gemini & Grok):**
-  - Bring your own API key for **Google Gemini** or **xAI Grok** (keys encrypted with Android Keystore).
+- **Flexible AI Extraction (Gemini, Grok, OpenAI-Compatible & Local Ollama):**
+  - Choose between **Google Gemini**, **xAI Grok**, any **OpenAI-Compatible** `/chat/completions` base URL (OpenAI, OpenRouter, LM Studio, vLLM, etc.), or local/self-hosted **Ollama** (`/api/chat`, no API key required; loopback cleartext permitted for local servers).
   - Applies local regex-based PII redaction (`PiiRedactor`) to mask PAN, Aadhaar, `+91` phone numbers, IFSC codes, and labeled KYC/folio/account identifiers before sending statement text.
-  - Supports batched page processing with pause/resume carryover across multi-page statements.
-- **Math Checksums & Deduplication:** Flags rows whose `Qty × Price ± Fees/Taxes ≠ Net Amount`, assigns confidence badges, and highlights matching transactions already in your portfolio.
+  - Supports batched page processing with pause/resume carryover across multi-page statements, and stays cleanly offline (`OCR_COMPLETE`) when Local-Only Mode is active or offline.
+- **Enhanced Review Split-View:** Multi-page PDF/image viewer with bounding-box highlight overlays when selecting draft items, inline quick-edit, Trade Date & multi-currency editing, dynamic currency formatting, explicit **Reject -> keep as `DRAFT`** persistence in the ledger, math validation warnings (`DraftMathValidator`), confidence badges, and duplicate fingerprint detection.
+- **Documents Vault & Cryptographic Audit:** Filter **Inbox → Vault** to view encrypted statement files, copy full SHA-256 digests, and run streaming AES-256-GCM decryption + SHA-256 integrity checks (`CryptographicVaultAuditor`).
 
 ### 4. Keyless Live Market Sync (`Settings → Market Data`)
 Syncs prices and exchange rates on demand or in the background via `WorkManager` (configurable interval and optional Wi-Fi-only constraint):
@@ -68,16 +73,20 @@ Syncs prices and exchange rates on demand or in the background via `WorkManager`
 
 ## Privacy & Security Overview
 
-- **Encryption at Rest:**
+- **Encryption at Rest & App Lock:**
   - Database: Room + SQLCipher (`4.17.0`), keyed by a 32-byte random passphrase encrypted via Android Keystore (`AES/GCM/NoPadding`).
-  - Files & Extracted Text: Chunked `AES-256-GCM` (`OPENFOLIO_ENC_V1`) keyed via Android Keystore.
+  - Files & Extracted Sidecars: Chunked `AES-256-GCM` (`OPENFOLIO_ENC_V1`) keyed via Android Keystore for imported statements, extracted page text, and bounding-box sidecars.
+  - Biometric & PIN Gate: Optional **App Lock** using Android `BiometricPrompt` (`BIOMETRIC_STRONG` / `BIOMETRIC_WEAK`) and PBKDF2-HMAC-SHA256 salted Vault PIN, paired with `FLAG_SECURE` screen-capture protection and automatic lock on backgrounding.
+  - Privacy Onboarding & Threat Model: Guided 3-step onboarding flow plus an in-app **Threat Model** reference under **Settings → About**.
+  - One-Tap Vault Wipe: Confirmed `WIPE` action in Settings (`VaultWipeManager`) to purge WorkManager jobs, the SQLCipher database, Keystore keys, encrypted `.enc` files, caches, and encrypted settings.
   - Cloud Backups Blocked: `android:allowBackup="false"` and `data_extraction_rules.xml` / `backup_rules.xml` exclude local data from cloud backup and device transfer.
-  - Network Transport: `usesCleartextTraffic="false"` enforces HTTPS for all network calls.
-- **When Network Calls Happen:**
+  - Network & Export Hardening: Strict HTTPS enforcement (loopback HTTP allowed only for local `localhost`/`127.0.0.1`/`10.0.2.2` Ollama servers), cross-host redirect header stripping in `MarketHttpClient`, strict currency code validation, and CSV formula neutralization (`CsvReportExporter`).
+- **When Network Calls Happen & Local-Only Mode:**
   - OpenFolio does **not** run analytics, ads, or developer backend servers.
-  - Network connections occur only when you trigger **AI Extraction** (sends PII-redacted text to Gemini or xAI Grok using your own API key) or **Market Data Sync / Identifier Lookup** (queries public stock, mutual fund, crypto, metal, and FX APIs).
-- **Known Security & Feature Gaps:**
-  - Biometric/PIN App Lock, one-tap vault wipe, air-gapped offline toggle, local Ollama support, and CSV formula sanitization are tracked in [ROADMAP.md](ROADMAP.md) under the v1.0 completion items and Future Feature Roadmap.
+  - Enable **Local-Only Mode** in Settings to suppress all outbound cloud AI requests, market quote fetches, and identifier catalog searches (only loopback/LAN Ollama remains permitted if configured).
+  - Outside Local-Only Mode, network calls occur only when you run **AI Extraction** (sends PII-redacted text to Gemini, Grok, or your custom OpenAI-compatible endpoint) or **Market Data Sync / Identifier Lookup**.
+- **Post-v1.0 Roadmap:**
+  - Upcoming v1.1+ enhancements (historical FX realized P&L rollups, corporate action flows, tax harvesting reports, and instrumentation test automation) are tracked in Section 9 of [ROADMAP.md](ROADMAP.md).
 
 ---
 
@@ -145,8 +154,8 @@ Debug APKs are built to `app/build/outputs/apk/debug/app-debug.apk`. Pushing to 
 2. **Add Holdings:** Tap **Import** on **Home** or **Inbox** to pick a statement (PDF, CSV, XLSX, image) or enter a manual transaction.
 3. **Extract & Review:**
    - For **CSV/XLSX**, map columns once and save the broker preset.
-   - For **PDF/Images**, wait for local text/OCR extraction, unlock password-protected PDFs if prompted, configure a Gemini or Grok API key in **Settings → AI Extraction (BYOK)** if using AI extraction, verify confidence & math flags, and tap **Save Confirmed**.
-4. **Track & Back Up:** Monitor performance across **Assets** and **Activity**, refresh live quotes in **Settings → Market Data & Identifiers**, and periodically save an encrypted `.ofbackup` archive off-device.
+   - For **PDF/Images**, wait for local text/OCR extraction, unlock password-protected PDFs if prompted, choose your AI backend (Gemini, Grok, OpenAI-compatible, or local Ollama) in **Settings → AI Extraction** (or keep **Local-Only Mode** on with local Ollama), verify confidence, highlighted bounding boxes & math flags, keep uncertain rows as `DRAFT` or edit inline, and tap **Save Confirmed**.
+4. **Track, Audit & Back Up:** Explore holdings by Class or Account, long-press any figure for its **Source Trail**, run **Cryptographic Audit** in **Inbox → Vault**, enable **App Lock** in Settings, and periodically export an encrypted `.ofbackup` archive off-device.
 
 ---
 

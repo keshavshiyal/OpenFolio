@@ -118,6 +118,7 @@ class GetDashboardDataUseCase @Inject constructor(
         ) { bundle, totalCount, recentTransactions, deltaEntries ->
             val engineAssets = bundle.assets.map { it.toEngineAsset() }
             val engineTxnsByAsset = bundle.allTxns
+                .filter { it.status != com.openfolio.core.data.local.entity.TransactionStatus.DRAFT }
                 .map { it.toEngineTransaction() }
                 .groupBy { it.assetId }
             val engineValuationsByAsset = bundle.valuations

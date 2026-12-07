@@ -2,14 +2,18 @@ package com.openfolio.feature.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,7 +33,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -45,6 +52,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -78,18 +87,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.openfolio.core.data.local.NormalizedBoundingBox
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.DocumentStatus
 import com.openfolio.core.data.repository.DocumentRepositoryImpl
+import com.openfolio.core.data.repository.SettingsRepository
+import com.openfolio.core.ui.components.currencySymbolFor
 import com.openfolio.feature.assets.toDisplayTitle
 import com.openfolio.core.data.local.entity.DraftTransactionEntity
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
+import com.openfolio.core.utils.DateParser
 import com.openfolio.feature.review.DocumentPreview
 import com.openfolio.feature.review.DraftReviewItem
 import com.openfolio.feature.review.ReviewActionState
 import com.openfolio.feature.review.ReviewUiState
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -118,6 +132,7 @@ fun ReviewScreen(
     onSaveDraft: (String?, String, String, String, String, String) -> Unit,
     onSaveDraftWithClass: ((String?, String, String, String, String, String, String) -> Unit)? = null,
     onSaveDraftWithDetails: ((String?, String, String, String, String, String, String, String?) -> Unit)? = null,
+    onSaveDraftWithFullDetails: ((String?, String, String, String, String, String, String, String?, Long?, String?) -> Unit)? = null,
     onSaveConfirmed: () -> Unit,
     onSaveComplete: () -> Unit,
     onNavigateToInbox: () -> Unit = onBack,
@@ -125,12 +140,16 @@ fun ReviewScreen(
     onDismissMissingApiKey: () -> Unit = {},
     onDismissError: () -> Unit = {},
     onToggleDraftSelection: (String) -> Unit = {},
+    onToggleRejectAsDraft: ((String) -> Unit)? = null,
     onSkipAllDuplicates: () -> Unit = {},
     onSelectAllDrafts: () -> Unit = {},
     onConfirmSkipDuplicatesAndSave: () -> Unit = {},
     onConfirmSaveAllAnyway: () -> Unit = {},
     onDismissDuplicatePrompt: () -> Unit = {},
     onUpdateAllAssetClass: (AssetClass) -> Unit = {},
+    onFocusDraftOnPreview: ((DraftTransactionEntity) -> Unit)? = null,
+    previewTargetPage: Int? = null,
+    previewHighlightBox: NormalizedBoundingBox? = null,
     aiProviderLabel: String = "AI",
 ) {
     val colors = LocalOpenFolioColors.current
@@ -323,6 +342,8 @@ fun ReviewScreen(
                                 fileExtension = fileExtension,
                                 headerRowIndex = headerRowNumber,
                                 password = unlockedPassword,
+                                targetPage = previewTargetPage,
+                                highlightBox = previewHighlightBox,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
@@ -699,6 +720,7 @@ fun ReviewScreen(
                         }
                         val duplicateCount = itemsToDisplay.count { it.isDuplicate }
                         val selectedCount = itemsToDisplay.count { it.isSelected }
+                        val rejectedDraftCount = itemsToDisplay.count { it.isRejectedAsDraft }
 
                         if (duplicateCount > 0) {
                             Surface(
@@ -804,6 +826,40 @@ fun ReviewScreen(
                                     item = item,
                                     documentImportDate = document?.importDate,
                                     onToggleSelection = { onToggleDraftSelection(item.draft.id) },
+                                    onToggleRejectAsDraft = onToggleRejectAsDraft?.let { fn ->
+                                        { fn(item.draft.id) }
+                                    },
+                                    onLocateOnPreview = {
+                                        onFocusDraftOnPreview?.invoke(item.draft)
+                                    },
+                                    onInlineQuickSave = { assetName, qty, price, amt ->
+                                        val d = item.draft
+                                        if (onSaveDraftWithFullDetails != null) {
+                                            onSaveDraftWithFullDetails(
+                                                d.id,
+                                                assetName,
+                                                d.transactionType,
+                                                qty,
+                                                price,
+                                                amt,
+                                                d.assetClass,
+                                                d.broker,
+                                                d.tradeDate,
+                                                d.currency,
+                                            )
+                                        } else if (onSaveDraftWithDetails != null) {
+                                            onSaveDraftWithDetails(
+                                                d.id,
+                                                assetName,
+                                                d.transactionType,
+                                                qty,
+                                                price,
+                                                amt,
+                                                d.assetClass,
+                                                d.broker,
+                                            )
+                                        }
+                                    },
                                     onEdit = {
                                         editingDraftId = item.draft.id
                                         showManualForm = true
@@ -825,7 +881,7 @@ fun ReviewScreen(
                                 actionState != ReviewActionState.Saving,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp),
+                                .defaultMinSize(minHeight = 48.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.brand,
@@ -845,7 +901,11 @@ fun ReviewScreen(
                                         "Extracting in Background ($selectedCount Staged)"
                                     hasPendingAiPages ->
                                         "Complete All ${document!!.pageCount} Pages to Commit ($selectedCount Staged)"
+                                    selectedCount == 0 && rejectedDraftCount > 0 ->
+                                        "Save $rejectedDraftCount Rejected as DRAFT"
                                     selectedCount == 0 -> "Skip All & Complete"
+                                    rejectedDraftCount > 0 ->
+                                        "Accept $selectedCount • Keep $rejectedDraftCount Draft"
                                     selectedCount < itemsToDisplay.size -> "Save Selected ($selectedCount / ${itemsToDisplay.size})"
                                     else -> "Save Confirmed ($selectedCount)"
                                 }
@@ -873,8 +933,21 @@ fun ReviewScreen(
             ManualDraftForm(
                 draft = editingDraft,
                 documentImportDate = document?.importDate,
-                onSave = { draftId, asset, type, quantity, price, amount, assetClass, broker ->
+                onSave = { draftId, asset, type, quantity, price, amount, assetClass, broker, tradeDateMillis, currency ->
                     when {
+                        onSaveDraftWithFullDetails != null ->
+                            onSaveDraftWithFullDetails(
+                                draftId,
+                                asset,
+                                type,
+                                quantity,
+                                price,
+                                amount,
+                                assetClass,
+                                broker,
+                                tradeDateMillis,
+                                currency,
+                            )
                         onSaveDraftWithDetails != null ->
                             onSaveDraftWithDetails(draftId, asset, type, quantity, price, amount, assetClass, broker)
                         onSaveDraftWithClass != null ->
@@ -1217,158 +1290,288 @@ private fun DraftTransactionRow(
     item: DraftReviewItem,
     documentImportDate: Long? = null,
     onToggleSelection: () -> Unit,
+    onToggleRejectAsDraft: (() -> Unit)? = null,
+    onLocateOnPreview: () -> Unit = {},
+    onInlineQuickSave: (String, String, String, String) -> Unit = { _, _, _, _ -> },
     onEdit: () -> Unit,
 ) {
     val draft = item.draft
     val colors = LocalOpenFolioColors.current
+    var isInlineExpanded by rememberSaveable(draft.id) { mutableStateOf(false) }
+    var inlineAsset by rememberSaveable(draft.id, draft.assetName) { mutableStateOf(draft.assetName) }
+    var inlineQty by rememberSaveable(draft.id, draft.quantity) { mutableStateOf(draft.quantity) }
+    var inlinePrice by rememberSaveable(draft.id, draft.price) { mutableStateOf(draft.price) }
+    var inlineAmount by rememberSaveable(draft.id, draft.netAmount) { mutableStateOf(draft.netAmount) }
+
     val (dateText, isDateMissing) = when {
         draft.tradeDate != null -> formatEpochMillisToDate(draft.tradeDate) to false
         documentImportDate != null && documentImportDate > 0L ->
             "${formatEpochMillisToDate(documentImportDate)} (Import Date)" to true
         else -> "Unknown Date" to true
     }
+    val currencyPrefix = currencySymbolFor(draft.currency)
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onLocateOnPreview() },
         shape = RoundedCornerShape(14.dp),
-        color = if (draft.isManual) colors.brandSubtle else colors.surfaceSubtle,
+        color = when {
+            item.isRejectedAsDraft -> colors.warningSubtle.copy(alpha = 0.55f)
+            draft.isManual -> colors.brandSubtle
+            else -> colors.surfaceSubtle
+        },
         border = when {
             item.isDuplicate -> BorderStroke(1.dp, colors.lossGlyph.copy(alpha = 0.35f))
+            item.isRejectedAsDraft -> BorderStroke(1.dp, colors.warningGlyph.copy(alpha = 0.45f))
             item.isFlagged -> BorderStroke(1.dp, colors.lossGlyph.copy(alpha = 0.45f))
             else -> BorderStroke(1.dp, colors.border)
         },
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Checkbox(
-                checked = item.isSelected,
-                onCheckedChange = { onToggleSelection() },
-                colors = CheckboxDefaults.colors(
-                    checkedColor = colors.brand,
-                    checkmarkColor = colors.onAccent,
-                ),
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Checkbox(
+                    checked = item.isSelected,
+                    onCheckedChange = { onToggleSelection() },
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = colors.brand,
+                        checkmarkColor = colors.onAccent,
+                    ),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Text(
-                        text = draft.assetName,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.content,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = colors.brand.copy(alpha = 0.12f),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = draft.assetClass,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.brand,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            text = draft.assetName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.content,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
-                    }
-                    if (!draft.broker.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(4.dp),
-                            color = colors.muted.copy(alpha = 0.12f),
+                            color = colors.brand.copy(alpha = 0.12f),
                         ) {
                             Text(
-                                text = draft.broker!!,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.muted,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                        }
-                    }
-                    val identifier = draft.isin ?: draft.ticker
-                    if (!identifier.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = colors.brand.copy(alpha = 0.08f),
-                        ) {
-                            Text(
-                                text = identifier,
+                                text = draft.assetClass,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.brand,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                             )
                         }
-                    }
-                    if (item.isDuplicate) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = colors.lossGlyph.copy(alpha = 0.12f),
-                        ) {
-                            Text(
-                                text = "DUPLICATE",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.lossGlyph,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
+                        if (!draft.broker.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = colors.muted.copy(alpha = 0.12f),
+                            ) {
+                                Text(
+                                    text = draft.broker!!,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.muted,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
                         }
-                    } else if (item.isFlagged) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = colors.lossGlyph.copy(alpha = 0.12f),
-                        ) {
-                            Text(
-                                text = "REVIEW",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.lossGlyph,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
+                        val identifier = draft.isin ?: draft.ticker
+                        if (!identifier.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = colors.brand.copy(alpha = 0.08f),
+                            ) {
+                                Text(
+                                    text = identifier,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.brand,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                        if (draft.sourcePage != null && draft.sourcePage > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = colors.infoSubtle,
+                            ) {
+                                Text(
+                                    text = "P.${draft.sourcePage}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = colors.infoGlyph,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                        if (item.isRejectedAsDraft) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = colors.warningSubtle,
+                            ) {
+                                Text(
+                                    text = "DRAFT",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.warningGlyph,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        } else if (item.isDuplicate) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = colors.lossGlyph.copy(alpha = 0.12f),
+                            ) {
+                                Text(
+                                    text = "DUPLICATE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.lossGlyph,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        } else if (item.isFlagged) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = colors.lossGlyph.copy(alpha = 0.12f),
+                            ) {
+                                Text(
+                                    text = "REVIEW",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.lossGlyph,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
                         }
                     }
-                }
-                Text(
-                    text = "${draft.transactionType} · Qty ${draft.quantity} · ₹ ${draft.price}",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFeatureSettings = "tnum",
-                    ),
-                    color = colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "Date: $dateText",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFeatureSettings = "tnum",
-                    ),
-                    color = if (isDateMissing) colors.loss else colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (item.isDuplicate && !item.duplicateReason.isNullOrBlank()) {
                     Text(
-                        text = item.duplicateReason,
-                        style = MaterialTheme.typography.labelSmall.copy(
+                        text = "${draft.transactionType} · Qty ${draft.quantity} · $currencyPrefix ${draft.price}",
+                        style = MaterialTheme.typography.bodySmall.copy(
                             fontFeatureSettings = "tnum",
                         ),
-                        color = colors.lossGlyph,
+                        color = colors.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Text(
+                        text = "Date: $dateText",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = if (isDateMissing) colors.loss else colors.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (item.isDuplicate && !item.duplicateReason.isNullOrBlank()) {
+                        Text(
+                            text = item.duplicateReason,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = colors.lossGlyph,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                ConfidenceBadge(draft.confidence)
+                if (onToggleRejectAsDraft != null) {
+                    IconButton(onClick = onToggleRejectAsDraft) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = if (item.isRejectedAsDraft) "Undo reject draft" else "Reject (Keep as DRAFT)",
+                            tint = if (item.isRejectedAsDraft) colors.warningGlyph else colors.muted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                IconButton(onClick = { isInlineExpanded = !isInlineExpanded }) {
+                    Icon(
+                        imageVector = if (isInlineExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = "Quick inline edit",
+                        tint = colors.muted,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                IconButton(onClick = onEdit) {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = "Edit full transaction details",
+                        tint = colors.muted,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
-            ConfidenceBadge(draft.confidence)
-            IconButton(onClick = onEdit) {
-                Icon(
-                    imageVector = Icons.Filled.Edit,
-                    contentDescription = "Edit transaction details",
-                    tint = colors.muted,
-                    modifier = Modifier.size(20.dp),
-                )
+
+            if (isInlineExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = inlineAsset,
+                        onValueChange = { inlineAsset = it },
+                        label = { Text("Asset Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = inlineQty,
+                            onValueChange = { inlineQty = it },
+                            label = { Text("Qty") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = inlinePrice,
+                            onValueChange = { inlinePrice = it },
+                            label = { Text("Price") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = inlineAmount,
+                            onValueChange = { inlineAmount = it },
+                            label = { Text("Net") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = { isInlineExpanded = false }) {
+                            Text("Cancel", color = colors.muted)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Button(
+                            onClick = {
+                                onInlineQuickSave(inlineAsset, inlineQty, inlinePrice, inlineAmount)
+                                isInlineExpanded = false
+                            },
+                            enabled = inlineAsset.isNotBlank() &&
+                                (inlineQty.toBigDecimalOrNull()?.signum() ?: 0) > 0 &&
+                                (inlinePrice.toBigDecimalOrNull()?.signum() ?: -1) >= 0 &&
+                                (inlineAmount.toBigDecimalOrNull()?.signum() ?: -1) >= 0,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.brand,
+                                contentColor = colors.onAccent,
+                            ),
+                        ) {
+                            Text("Apply")
+                        }
+                    }
+                }
             }
         }
     }
@@ -1395,12 +1598,12 @@ private fun ConfidenceBadge(confidence: Int) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ManualDraftForm(
     draft: DraftTransactionEntity?,
     documentImportDate: Long? = null,
-    onSave: (String?, String, String, String, String, String, String, String?) -> Unit,
+    onSave: (String?, String, String, String, String, String, String, String?, Long?, String?) -> Unit,
 ) {
     val colors = LocalOpenFolioColors.current
     var asset by rememberSaveable(draft?.id) { mutableStateOf(draft?.assetName.orEmpty()) }
@@ -1410,12 +1613,17 @@ private fun ManualDraftForm(
     var quantity by rememberSaveable(draft?.id) { mutableStateOf(draft?.quantity.orEmpty()) }
     var price by rememberSaveable(draft?.id) { mutableStateOf(draft?.price.orEmpty()) }
     var amount by rememberSaveable(draft?.id) { mutableStateOf(draft?.netAmount.orEmpty()) }
-
-    val (dateDisplay, isMissingDate) = when {
-        draft?.tradeDate != null -> formatEpochMillisToDate(draft.tradeDate) to false
-        documentImportDate != null && documentImportDate > 0L ->
-            "${formatEpochMillisToDate(documentImportDate)} (Import Date)" to true
-        else -> "Unknown Date" to true
+    var currency by rememberSaveable(draft?.id) { mutableStateOf(draft?.currency ?: "INR") }
+    val initialDateStr = remember(draft?.id, documentImportDate) {
+        when {
+            draft?.tradeDate != null -> formatEpochMillisToDate(draft.tradeDate)
+            documentImportDate != null && documentImportDate > 0L -> formatEpochMillisToDate(documentImportDate)
+            else -> java.time.LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+        }
+    }
+    var tradeDateText by rememberSaveable(draft?.id) { mutableStateOf(initialDateStr) }
+    val parsedTradeDateMillis = remember(tradeDateText) {
+        DateParser.parseToEpochMilli(tradeDateText.trim())
     }
 
     Column(
@@ -1431,12 +1639,16 @@ private fun ManualDraftForm(
             style = MaterialTheme.typography.titleLarge,
             color = colors.content,
         )
-        Text(
-            text = "Date: $dateDisplay",
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontFeatureSettings = "tnum",
-            ),
-            color = if (isMissingDate) colors.loss else colors.muted,
+        OutlinedTextField(
+            value = tradeDateText,
+            onValueChange = { tradeDateText = it },
+            label = { Text("Trade Date (YYYY-MM-DD)") },
+            isError = tradeDateText.isNotBlank() && parsedTradeDateMillis == null,
+            supportingText = if (tradeDateText.isNotBlank() && parsedTradeDateMillis == null) {
+                { Text("Enter valid date (e.g. 2025-03-12)", color = colors.lossGlyph) }
+            } else null,
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
         )
         OutlinedTextField(
             value = asset,
@@ -1512,6 +1724,22 @@ private fun ManualDraftForm(
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            SettingsRepository.SUPPORTED_BASE_CURRENCIES.forEach { code ->
+                FilterChip(
+                    selected = currency.equals(code, ignoreCase = true),
+                    onClick = { currency = code },
+                    label = { Text("${currencySymbolFor(code)} $code") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = colors.brandSubtle,
+                        selectedLabelColor = colors.brand,
+                    ),
+                )
+            }
+        }
         Button(
             onClick = {
                 onSave(
@@ -1523,14 +1751,19 @@ private fun ManualDraftForm(
                     amount,
                     assetClass,
                     broker.trim().takeIf(String::isNotBlank),
+                    parsedTradeDateMillis,
+                    currency,
                 )
             },
             enabled = asset.isNotBlank() &&
                 com.openfolio.core.data.local.entity.TransactionType.entries.any { it.name == type.trim().uppercase() } &&
                 (quantity.isBlank() || quantity.toBigDecimalOrNull()?.let { it.signum() >= 0 } == true) &&
                 (price.isBlank() || price.toBigDecimalOrNull()?.let { it.signum() >= 0 } == true) &&
-                amount.toBigDecimalOrNull()?.let { it.signum() > 0 } == true,
-            modifier = Modifier.fillMaxWidth(),
+                amount.toBigDecimalOrNull()?.let { it.signum() > 0 } == true &&
+                (tradeDateText.isBlank() || parsedTradeDateMillis != null),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp),
         ) {
             Text("Save Record")
         }

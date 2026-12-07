@@ -2,7 +2,7 @@ package com.openfolio
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -30,42 +32,66 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.openfolio.core.data.local.DatabasePassphraseProvider
 import com.openfolio.core.data.local.DatabasePassphraseProvider.DatabaseKeyState
+import com.openfolio.core.data.local.OpenFolioDatabase
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.data.repository.ThemeMode
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.core.ui.theme.OpenFolioTheme
 import com.openfolio.feature.navigation.OpenFolioApp
+import com.openfolio.feature.screens.OnboardingScreen
+import com.openfolio.feature.security.AppLockScreen
+import com.openfolio.feature.security.BiometricAuthHelper
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @AndroidEntryPoint
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     @Inject
     lateinit var databasePassphraseProvider: DatabasePassphraseProvider
 
     @Inject
     lateinit var settingsRepository: SettingsRepository
 
+    @Inject
+    lateinit var database: dagger.Lazy<OpenFolioDatabase>
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContent {
             val themeMode by settingsRepository.themeModeFlow.collectAsStateWithLifecycle()
+            val appLockEnabled by settingsRepository.appLockEnabledFlow.collectAsStateWithLifecycle()
+            val hasVaultPin by settingsRepository.hasVaultPinFlow.collectAsStateWithLifecycle()
+            val onboardingCompleted by settingsRepository.onboardingCompletedFlow.collectAsStateWithLifecycle()
+            val baseCurrency by settingsRepository.baseCurrencyFlow.collectAsStateWithLifecycle()
+            val localOnlyMode by settingsRepository.localOnlyModeFlow.collectAsStateWithLifecycle()
+            val storageInitialized by settingsRepository.storageInitializedFlow.collectAsStateWithLifecycle()
+
             val systemDark = isSystemInDarkTheme()
             val darkTheme = when (themeMode) {
                 ThemeMode.SYSTEM -> systemDark
@@ -73,9 +99,18 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
             }
 
+            LaunchedEffect(appLockEnabled) {
+                if (appLockEnabled) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+
             OpenFolioTheme(darkTheme = darkTheme, dynamicColor = false) {
                 val colors = LocalOpenFolioColors.current
                 val view = LocalView.current
+                val coroutineScope = rememberCoroutineScope()
                 if (!view.isInEditMode) {
                     SideEffect {
                         val insetsController = WindowCompat.getInsetsController(window, view)
@@ -96,9 +131,137 @@ class MainActivity : ComponentActivity() {
                         mutableStateOf(databasePassphraseProvider.resolveDatabaseKeyState())
                     }
 
+                    var isVaultUnlocked by remember { mutableStateOf(false) }
+                    var wasBackgrounded by remember { mutableStateOf(false) }
+                    var biometricPromptActive by remember { mutableStateOf(false) }
+                    var biometricError by remember { mutableStateOf<String?>(null) }
+
+                    LaunchedEffect(storageInitialized, appLockEnabled) {
+                        if (storageInitialized && !appLockEnabled) {
+                            isVaultUnlocked = true
+                        }
+                    }
+
+                    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+                    DisposableEffect(lifecycleOwner, appLockEnabled) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            when (event) {
+                                Lifecycle.Event.ON_STOP -> {
+                                    if (appLockEnabled && !biometricPromptActive && !isChangingConfigurations) {
+                                        wasBackgrounded = true
+                                    }
+                                }
+                                Lifecycle.Event.ON_START -> {
+                                    if (appLockEnabled && wasBackgrounded && !biometricPromptActive) {
+                                        wasBackgrounded = false
+                                        isVaultUnlocked = false
+                                    }
+                                }
+                                else -> Unit
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose {
+                            lifecycleOwner.lifecycle.removeObserver(observer)
+                        }
+                    }
+
+                    var checkedUpgradeOnboarding by remember { mutableStateOf(false) }
+                    LaunchedEffect(storageInitialized, keyState, onboardingCompleted) {
+                        if (storageInitialized &&
+                            keyState is DatabaseKeyState.Ready &&
+                            !onboardingCompleted &&
+                            !checkedUpgradeOnboarding
+                        ) {
+                            checkedUpgradeOnboarding = true
+                            val hasExistingVaultData = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val db = database.get()
+                                    db.assetDao().getAllOnce().isNotEmpty() ||
+                                        db.documentDao().getAllDocumentsOnce().isNotEmpty()
+                                }.getOrDefault(false)
+                            }
+                            if (hasExistingVaultData) {
+                                settingsRepository.setOnboardingCompleted(true)
+                            }
+                        }
+                    }
+
                     when (val state = keyState) {
                         is DatabaseKeyState.Ready -> {
-                            OpenFolioApp()
+                            when {
+                                !storageInitialized -> {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(color = colors.brand)
+                                    }
+                                }
+                                appLockEnabled && !isVaultUnlocked -> {
+                                    val bioAvailable = remember {
+                                        BiometricAuthHelper.isDeviceUnlockAvailable(this@MainActivity)
+                                    }
+                                    AppLockScreen(
+                                        hasVaultPin = hasVaultPin,
+                                        biometricsAvailable = bioAvailable,
+                                        externalErrorMessage = biometricError,
+                                        onRequestBiometricUnlock = {
+                                            BiometricAuthHelper.authenticate(
+                                                activity = this@MainActivity,
+                                                onPromptStarted = { biometricPromptActive = true },
+                                                onPromptEnded = { biometricPromptActive = false },
+                                                onSuccess = {
+                                                    biometricError = null
+                                                    wasBackgrounded = false
+                                                    isVaultUnlocked = true
+                                                },
+                                                onError = { msg ->
+                                                    biometricError = msg
+                                                },
+                                            )
+                                        },
+                                        onVerifyPin = { pin -> settingsRepository.verifyVaultPin(pin) },
+                                        onUnlocked = {
+                                            biometricError = null
+                                            wasBackgrounded = false
+                                            isVaultUnlocked = true
+                                        },
+                                    )
+                                }
+                                !onboardingCompleted -> {
+                                    OnboardingScreen(
+                                        baseCurrency = baseCurrency,
+                                        themeMode = themeMode,
+                                        appLockEnabled = appLockEnabled,
+                                        localOnlyMode = localOnlyMode,
+                                        onSelectBaseCurrency = { code ->
+                                            coroutineScope.launch { settingsRepository.setBaseCurrency(code) }
+                                        },
+                                        onSelectThemeMode = { mode ->
+                                            coroutineScope.launch { settingsRepository.setThemeMode(mode) }
+                                        },
+                                        onToggleAppLock = { enabled ->
+                                            coroutineScope.launch {
+                                                settingsRepository.setAppLockEnabled(enabled)
+                                                if (!enabled) isVaultUnlocked = true
+                                            }
+                                        },
+                                        onToggleLocalOnlyMode = { enabled ->
+                                            coroutineScope.launch { settingsRepository.setLocalOnlyMode(enabled) }
+                                        },
+                                        onCompleteOnboarding = {
+                                            coroutineScope.launch {
+                                                isVaultUnlocked = true
+                                                settingsRepository.setOnboardingCompleted(true)
+                                            }
+                                        },
+                                    )
+                                }
+                                else -> {
+                                    OpenFolioApp()
+                                }
+                            }
                         }
                         is DatabaseKeyState.Corrupted -> {
                             DatabaseRecoveryScreen(

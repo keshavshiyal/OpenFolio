@@ -3,6 +3,7 @@ package com.openfolio.feature.review
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.openfolio.core.data.local.NormalizedBoundingBox
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.ColumnMappingEntity
 import com.openfolio.core.data.local.entity.DocumentEntity
@@ -52,6 +53,17 @@ class ReviewViewModel @Inject constructor(
     )
     val selectedDraftIds: StateFlow<Set<String>> = _selectedDraftIds.asStateFlow()
 
+    private val _rejectedDraftIds = MutableStateFlow(
+        savedStateHandle.get<ArrayList<String>>(KEY_REJECTED_DRAFT_IDS)?.toSet() ?: emptySet(),
+    )
+    val rejectedDraftIds: StateFlow<Set<String>> = _rejectedDraftIds.asStateFlow()
+
+    private val _focusedPreviewPage = MutableStateFlow<Int?>(null)
+    val focusedPreviewPage: StateFlow<Int?> = _focusedPreviewPage.asStateFlow()
+
+    private val _focusedHighlightBox = MutableStateFlow<NormalizedBoundingBox?>(null)
+    val focusedHighlightBox: StateFlow<NormalizedBoundingBox?> = _focusedHighlightBox.asStateFlow()
+
     private val _hasExplicitUserSelection = MutableStateFlow(
         savedStateHandle.get<Boolean>(KEY_HAS_EXPLICIT_SELECTION) ?: false,
     )
@@ -100,8 +112,26 @@ class ReviewViewModel @Inject constructor(
         }
     }
 
-    fun ensureDocumentLoaded(documentId: String) {
+    fun ensureDocumentLoaded(documentId: String, initialPage: Int? = null) {
+        if (initialPage != null && initialPage > 0) {
+            _focusedPreviewPage.value = initialPage
+        }
         loadDocument(documentId, forceReload = false)
+    }
+
+    fun setInitialPreviewPage(page: Int?) {
+        if (page != null && page > 0) {
+            _focusedPreviewPage.value = page
+        }
+    }
+
+    fun focusDraftOnPreview(draft: DraftTransactionEntity) {
+        val box = NormalizedBoundingBox.fromJson(draft.boundingBoxJson)
+        val page = box?.page ?: draft.sourcePage
+        if (page != null && page > 0) {
+            _focusedPreviewPage.value = page
+        }
+        _focusedHighlightBox.value = box
     }
 
     fun loadDocument(documentId: String, forceReload: Boolean = true) {
@@ -127,8 +157,11 @@ class ReviewViewModel @Inject constructor(
         _draftReviewItems.value = emptyList()
         if (switchingDocument) {
             _selectedDraftIds.value = emptySet()
+            _rejectedDraftIds.value = emptySet()
             _hasExplicitUserSelection.value = false
+            _focusedHighlightBox.value = null
             savedStateHandle[KEY_SELECTED_DRAFT_IDS] = arrayListOf<String>()
+            savedStateHandle[KEY_REJECTED_DRAFT_IDS] = arrayListOf<String>()
             savedStateHandle[KEY_HAS_EXPLICIT_SELECTION] = false
         }
         _structuredHeaders.value = emptyList()
@@ -180,15 +213,17 @@ class ReviewViewModel @Inject constructor(
                         }.getOrDefault(emptyMap())
 
                         val currentSelections = _selectedDraftIds.value
+                        val currentRejections = _rejectedDraftIds.value
                         val hasSelectionHistory = _hasExplicitUserSelection.value
 
                         val reviewItems = items.map { item ->
                             val dupInfo = duplicateMap[item.id]
                             val isDup = dupInfo?.isDuplicate == true
-                            val isSelected = if (hasSelectionHistory) {
-                                item.id in currentSelections
-                            } else {
-                                !isDup
+                            val isRejected = item.id in currentRejections
+                            val isSelected = when {
+                                isRejected -> false
+                                hasSelectionHistory -> item.id in currentSelections
+                                else -> !isDup
                             }
                             DraftReviewItem(
                                 draft = item,
@@ -196,6 +231,7 @@ class ReviewViewModel @Inject constructor(
                                 duplicateReason = dupInfo?.reason,
                                 isSelected = isSelected,
                                 isFlagged = isDraftFlaggedForReview(item),
+                                isRejectedAsDraft = isRejected,
                             )
                         }
 
@@ -498,6 +534,8 @@ class ReviewViewModel @Inject constructor(
         netAmount: String,
         assetClass: String? = null,
         broker: String? = null,
+        tradeDateMillis: Long? = null,
+        currency: String? = null,
     ) {
         val loadedDoc = (uiState.value as? ReviewUiState.Loaded)?.document ?: return
         val documentId = loadedDoc.id
@@ -526,6 +564,10 @@ class ReviewViewModel @Inject constructor(
                 val resolvedBroker = broker?.trim()?.takeIf(String::isNotBlank)
                     ?: if (broker == null) previous?.broker else null
                 val resolvedIsin = AssetNameNormalizer.extractIsin(assetName) ?: previous?.isin
+                val resolvedCurrency = currency?.trim()?.uppercase()?.takeIf { it.length == 3 }
+                    ?: previous?.currency
+                    ?: "INR"
+                val resolvedTradeDate = tradeDateMillis ?: previous?.tradeDate
                 val draft = DraftTransactionEntity(
                     id = previous?.id ?: java.util.UUID.randomUUID().toString(),
                     documentId = documentId,
@@ -537,12 +579,14 @@ class ReviewViewModel @Inject constructor(
                     confidence = if (previous == null) 100 else maxOf(previous.confidence, 95),
                     isAccepted = previous?.isAccepted ?: false,
                     isManual = true,
-                    tradeDate = previous?.tradeDate,
+                    tradeDate = resolvedTradeDate,
                     assetClass = resolvedAssetClass,
                     broker = resolvedBroker,
                     isin = resolvedIsin,
                     ticker = previous?.ticker,
                     sourcePage = previous?.sourcePage,
+                    currency = resolvedCurrency,
+                    boundingBoxJson = previous?.boundingBoxJson,
                 )
                 if (previous == null) {
                     documentRepository.insertDraftTransaction(draft)
@@ -615,15 +659,43 @@ class ReviewViewModel @Inject constructor(
         _hasExplicitUserSelection.value = true
         savedStateHandle[KEY_HAS_EXPLICIT_SELECTION] = true
         val current = _selectedDraftIds.value.toMutableSet()
+        val rejected = _rejectedDraftIds.value.toMutableSet()
         if (current.contains(draftId)) {
             current.remove(draftId)
         } else {
             current.add(draftId)
+            rejected.remove(draftId)
         }
         _selectedDraftIds.value = current
+        _rejectedDraftIds.value = rejected
         savedStateHandle[KEY_SELECTED_DRAFT_IDS] = ArrayList(current)
+        savedStateHandle[KEY_REJECTED_DRAFT_IDS] = ArrayList(rejected)
         _draftReviewItems.value = _draftReviewItems.value.map {
-            if (it.draft.id == draftId) it.copy(isSelected = draftId in current) else it
+            if (it.draft.id == draftId) {
+                it.copy(isSelected = draftId in current, isRejectedAsDraft = draftId in rejected)
+            } else it
+        }
+    }
+
+    fun toggleRejectAsDraft(draftId: String) {
+        _hasExplicitUserSelection.value = true
+        savedStateHandle[KEY_HAS_EXPLICIT_SELECTION] = true
+        val current = _selectedDraftIds.value.toMutableSet()
+        val rejected = _rejectedDraftIds.value.toMutableSet()
+        if (rejected.contains(draftId)) {
+            rejected.remove(draftId)
+        } else {
+            rejected.add(draftId)
+            current.remove(draftId)
+        }
+        _selectedDraftIds.value = current
+        _rejectedDraftIds.value = rejected
+        savedStateHandle[KEY_SELECTED_DRAFT_IDS] = ArrayList(current)
+        savedStateHandle[KEY_REJECTED_DRAFT_IDS] = ArrayList(rejected)
+        _draftReviewItems.value = _draftReviewItems.value.map {
+            if (it.draft.id == draftId) {
+                it.copy(isSelected = draftId in current, isRejectedAsDraft = draftId in rejected)
+            } else it
         }
     }
 
@@ -632,8 +704,12 @@ class ReviewViewModel @Inject constructor(
         savedStateHandle[KEY_HAS_EXPLICIT_SELECTION] = true
         val allIds = _draftReviewItems.value.map { it.draft.id }.toSet()
         _selectedDraftIds.value = allIds
+        _rejectedDraftIds.value = emptySet()
         savedStateHandle[KEY_SELECTED_DRAFT_IDS] = ArrayList(allIds)
-        _draftReviewItems.value = _draftReviewItems.value.map { it.copy(isSelected = true) }
+        savedStateHandle[KEY_REJECTED_DRAFT_IDS] = arrayListOf<String>()
+        _draftReviewItems.value = _draftReviewItems.value.map {
+            it.copy(isSelected = true, isRejectedAsDraft = false)
+        }
     }
 
     fun deselectAllDrafts() {
@@ -693,7 +769,12 @@ class ReviewViewModel @Inject constructor(
         viewModelScope.launch {
             runAction(ReviewActionState.Saving) {
                 val selectedIds = selectedItems.map { it.draft.id }.toSet()
-                val result = documentRepository.saveDraftTransactions(documentId, selectedIds)
+                val rejectedIds = currentItems.filter { it.isRejectedAsDraft }.map { it.draft.id }.toSet()
+                val result = if (rejectedIds.isNotEmpty()) {
+                    documentRepository.saveDraftTransactionsWithDecisions(documentId, selectedIds, rejectedIds)
+                } else {
+                    documentRepository.saveDraftTransactions(documentId, selectedIds)
+                }
                 _actionState.value = ReviewActionState.Saved(result)
             }
         }
@@ -791,6 +872,7 @@ class ReviewViewModel @Inject constructor(
     private companion object {
         const val KEY_DOCUMENT_ID = "documentId"
         const val KEY_SELECTED_DRAFT_IDS = "review_selected_draft_ids"
+        const val KEY_REJECTED_DRAFT_IDS = "review_rejected_draft_ids"
         const val KEY_HAS_EXPLICIT_SELECTION = "review_has_explicit_selection"
         val SUPPORTED_TRANSACTION_TYPES = TransactionType.entries.map { it.name }.toSet()
     }
@@ -822,4 +904,5 @@ data class DraftReviewItem(
     val duplicateReason: String? = null,
     val isSelected: Boolean = !isDuplicate,
     val isFlagged: Boolean = false,
+    val isRejectedAsDraft: Boolean = false,
 )

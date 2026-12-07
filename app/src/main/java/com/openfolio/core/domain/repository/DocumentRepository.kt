@@ -36,6 +36,15 @@ interface DocumentRepository {
         selectedDraftIds: Set<String>? = null,
     ): SaveDraftTransactionsResult
 
+    suspend fun saveDraftTransactionsWithDecisions(
+        documentId: String,
+        acceptedDraftIds: Set<String>,
+        rejectedDraftIds: Set<String>,
+    ): SaveDraftTransactionsResult = saveDraftTransactions(
+        documentId = documentId,
+        selectedDraftIds = acceptedDraftIds,
+    )
+
     suspend fun findDuplicateDrafts(
         documentId: String,
     ): Map<String, DuplicateMatchInfo>

@@ -8,6 +8,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.openfolio.core.data.local.NormalizedBoundingBox
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 
 @Composable
@@ -17,6 +18,8 @@ fun DocumentPreview(
     headerRowIndex: Int,
     modifier: Modifier = Modifier,
     password: String? = null,
+    targetPage: Int? = null,
+    highlightBox: NormalizedBoundingBox? = null,
 ) {
     val colors = LocalOpenFolioColors.current
     if (filePath.isBlank()) {
@@ -42,12 +45,15 @@ fun DocumentPreview(
             PdfPreview(
                 filePath = filePath,
                 password = password,
+                targetPage = targetPage,
+                highlightBox = highlightBox,
                 modifier = modifier,
             )
         }
         "jpg", "jpeg", "png", "webp", "bmp" -> {
             ImagePreview(
                 filePath = filePath,
+                highlightBox = highlightBox,
                 modifier = modifier,
             )
         }

@@ -36,7 +36,9 @@ class LegalDossierGenerator @Inject constructor(
         val assets = database.assetDao().getAllOnce()
         val accounts = database.accountDao().getAllOnce()
         val documents = database.documentDao().getAllDocumentsOnce()
-        val transactions = runCatching { database.transactionDao().getAllOnce() }.getOrDefault(emptyList())
+        val transactions = runCatching { database.transactionDao().getAllOnce() }
+            .getOrDefault(emptyList())
+            .filter { it.status != com.openfolio.core.data.local.entity.TransactionStatus.DRAFT }
         val valuations = runCatching { database.assetValuationDao().getAllOnce() }.getOrDefault(emptyList())
         val fxRates = runCatching { database.fxRateDao().getAllOnce() }.getOrDefault(emptyList())
         val portfolio = PortfolioValuationEngine.evaluatePortfolio(

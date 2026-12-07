@@ -12,4 +12,12 @@ enum class AiProviderType(
         displayName = "xAI Grok",
         shortLabel = "Grok",
     ),
+    OPENAI_COMPATIBLE(
+        displayName = "OpenAI-Compatible",
+        shortLabel = "OpenAI",
+    ),
+    OLLAMA(
+        displayName = "Ollama (Local)",
+        shortLabel = "Ollama",
+    ),
 }

@@ -32,9 +32,11 @@ class AppBackupManagerTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun databaseSchemaVersionIsV1CleanBaseline() {
-        assertEquals(1, OpenFolioDatabase.SCHEMA_VERSION)
-        assertEquals(0, OpenFolioDatabase.MIGRATIONS.size)
+    fun databaseSchemaVersionAndMigrationAreRegistered() {
+        assertEquals(2, OpenFolioDatabase.SCHEMA_VERSION)
+        assertEquals(1, OpenFolioDatabase.MIGRATIONS.size)
+        assertEquals(1, OpenFolioDatabase.MIGRATIONS[0].startVersion)
+        assertEquals(2, OpenFolioDatabase.MIGRATIONS[0].endVersion)
     }
 
     @Test

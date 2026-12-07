@@ -6,6 +6,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import com.openfolio.core.data.local.NormalizedBoundingBox
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.DocumentEntity
 import com.openfolio.core.data.local.entity.DocumentStatus
@@ -476,6 +477,17 @@ class ReviewViewModelTest {
             saveGate?.await()
             lastSavedSelectedIds = selectedDraftIds
             return customResult ?: SaveDraftTransactionsResult(savedCount = 4, duplicateCount = 1)
+        }
+
+        var lastRejectedIds: Set<String> = emptySet()
+
+        override suspend fun saveDraftTransactionsWithDecisions(
+            documentId: String,
+            acceptedDraftIds: Set<String>,
+            rejectedDraftIds: Set<String>,
+        ): SaveDraftTransactionsResult {
+            lastRejectedIds = rejectedDraftIds
+            return saveDraftTransactions(documentId, acceptedDraftIds)
         }
 
         override suspend fun processDocumentWithAi(documentId: String) {
@@ -962,5 +974,80 @@ class ReviewViewModelTest {
         viewModel.ensureDocumentLoaded(document.id)
         testScheduler.advanceUntilIdle()
         assertEquals("pass123", viewModel.unlockedPassword.value)
+    }
+
+    @Test
+    fun focusDraftOnPreviewAndInitialPageAndRejectAsDraftDecisionWorkCorrectly() = runTest {
+        val box = NormalizedBoundingBox(page = 3, left = 0.1f, top = 0.25f, right = 0.9f, bottom = 0.35f)
+        val draftKeep = DraftTransactionEntity(
+            id = "d-keep",
+            documentId = document.id,
+            assetName = "Reliance",
+            transactionType = "BUY",
+            quantity = "2",
+            price = "2500",
+            netAmount = "5000",
+            confidence = 95,
+            sourcePage = 3,
+            boundingBoxJson = box.toJson(),
+        )
+        val draftReject = DraftTransactionEntity(
+            id = "d-reject",
+            documentId = document.id,
+            assetName = "TCS",
+            transactionType = "BUY",
+            quantity = "1",
+            price = "3900",
+            netAmount = "3900",
+            confidence = 82,
+            sourcePage = 2,
+        )
+        repository.insertDraftTransactionsIfEmpty(document.id, listOf(draftKeep, draftReject))
+
+        val vm = ReviewViewModel(repository)
+        vm.ensureDocumentLoaded(document.id, initialPage = 5)
+        testScheduler.advanceUntilIdle()
+        assertEquals(5, vm.focusedPreviewPage.value)
+
+        vm.focusDraftOnPreview(draftKeep)
+        assertEquals(3, vm.focusedPreviewPage.value)
+        assertEquals(box, vm.focusedHighlightBox.value)
+
+        vm.toggleRejectAsDraft(draftReject.id)
+        assertTrue(draftReject.id in vm.rejectedDraftIds.value)
+        assertFalse(vm.selectedDraftIds.value.contains(draftReject.id))
+
+        vm.saveConfirmed()
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf(draftKeep.id), repository.lastSavedSelectedIds)
+        assertEquals(setOf(draftReject.id), repository.lastRejectedIds)
+    }
+
+    @Test
+    fun saveDraftUpdatesTradeDateAndMultiCurrencyFields() = runTest {
+        val vm = ReviewViewModel(repository)
+        vm.loadDocument(document.id)
+        testScheduler.advanceUntilIdle()
+
+        val targetMillis = 1_704_067_200_000L // 2024-01-01 UTC
+        vm.saveDraft(
+            draftId = null,
+            assetName = "NVIDIA",
+            transactionType = "BUY",
+            quantity = "3",
+            price = "500",
+            netAmount = "1500",
+            assetClass = "STOCK",
+            broker = "IBKR",
+            tradeDateMillis = targetMillis,
+            currency = "usd",
+        )
+        testScheduler.advanceUntilIdle()
+
+        val saved = vm.drafts.value.single()
+        assertEquals("NVIDIA", saved.assetName)
+        assertEquals("USD", saved.currency)
+        assertEquals(targetMillis, saved.tradeDate)
+        assertEquals("IBKR", saved.broker)
     }
 }

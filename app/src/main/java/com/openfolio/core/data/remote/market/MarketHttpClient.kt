@@ -130,8 +130,9 @@ class UrlConnectionMarketHttpClient @Inject constructor() : MarketHttpClient {
         timeoutMs: Int,
     ): HttpURLConnection {
         var currentUrl = initialUrl
+        var currentHeaders = headers
         for (hop in 0..MAX_REDIRECTS) {
-            val connection = openSecureConnection(currentUrl, headers, timeoutMs)
+            val connection = openSecureConnection(currentUrl, currentHeaders, timeoutMs)
             val status = connection.responseCode
             if (status !in REDIRECT_STATUS_CODES || hop == MAX_REDIRECTS) {
                 return connection
@@ -140,10 +141,21 @@ class UrlConnectionMarketHttpClient @Inject constructor() : MarketHttpClient {
             if (location.isBlank()) {
                 return connection
             }
-            val nextUrl = URL(URL(currentUrl), location).toString()
+            val prevParsed = URL(currentUrl)
+            val nextParsed = URL(prevParsed, location)
+            val nextUrl = nextParsed.toString()
             runCatching { connection.disconnect() }
             require(nextUrl.startsWith("https://", ignoreCase = true)) {
                 "Only HTTPS redirects are permitted for market data requests."
+            }
+            if (!prevParsed.host.equals(nextParsed.host, ignoreCase = true) ||
+                prevParsed.port != nextParsed.port
+            ) {
+                currentHeaders = currentHeaders.filterKeys { key ->
+                    !key.equals("Authorization", ignoreCase = true) &&
+                        !key.equals("Cookie", ignoreCase = true) &&
+                        !key.equals("X-API-Key", ignoreCase = true)
+                }
             }
             currentUrl = nextUrl
         }

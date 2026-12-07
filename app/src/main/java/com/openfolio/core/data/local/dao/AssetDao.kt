@@ -56,6 +56,9 @@ interface AssetDao {
     @Query("UPDATE asset SET displayName = :displayName, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateDisplayName(id: String, displayName: String, updatedAt: Long = System.currentTimeMillis())
 
+    @Query("UPDATE asset SET notes = :notes, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateNotes(id: String, notes: String?, updatedAt: Long = System.currentTimeMillis())
+
     @Query("SELECT totalInvested FROM asset WHERE status = 'ACTIVE'")
     fun getActiveInvestedAmountsFlow(): Flow<List<BigDecimal>>
 }

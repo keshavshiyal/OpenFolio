@@ -5,8 +5,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -80,6 +82,7 @@ import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionType
+import com.openfolio.core.domain.model.SourceTrailUiState
 import com.openfolio.core.ui.components.AssetTypeSelectionBottomSheet
 import com.openfolio.core.ui.components.CircleHeaderIconButton
 import com.openfolio.core.ui.components.DeltaIndicator
@@ -92,6 +95,7 @@ import com.openfolio.core.ui.components.MoneyTextStyle
 import com.openfolio.core.ui.components.OpenFolioBrandHeader
 import com.openfolio.core.ui.components.SectionHeaderRow
 import com.openfolio.core.ui.components.SectionSurfaceCard
+import com.openfolio.core.ui.components.SourceTrailBottomSheet
 import com.openfolio.core.ui.components.SummaryMetricTile
 import com.openfolio.core.ui.components.formatCompactCurrency
 import com.openfolio.core.ui.components.formatCurrency
@@ -119,6 +123,7 @@ fun HomeScreen(
     onViewAllAssets: () -> Unit = {},
     onViewAllActivity: () -> Unit = {},
     onAssetClick: (String) -> Unit = {},
+    onOpenDocumentPage: (String, Int?) -> Unit = { _, _ -> },
     compactMode: Boolean = false,
     isSyncingPrices: Boolean = false,
     onRefreshPrices: (((String?) -> Unit) -> Unit)? = null,
@@ -128,6 +133,7 @@ fun HomeScreen(
     val existingAssets by viewModel.existingAssets.collectAsStateWithLifecycle()
     val pendingAssetClass by viewModel.pendingAssetClass.collectAsStateWithLifecycle()
     val marketSyncState by viewModel.marketSyncState.collectAsStateWithLifecycle()
+    val sourceTrailState by viewModel.sourceTrailState.collectAsStateWithLifecycle()
 
     HomeScreen(
         uiState = uiState,
@@ -147,6 +153,11 @@ fun HomeScreen(
         onViewAllAssets = onViewAllAssets,
         onViewAllActivity = onViewAllActivity,
         onAssetClick = onAssetClick,
+        onOpenDocumentPage = onOpenDocumentPage,
+        sourceTrailState = sourceTrailState,
+        onOpenNetWorthSourceTrail = viewModel::openNetWorthSourceTrail,
+        onOpenTransactionSourceTrail = viewModel::openTransactionSourceTrail,
+        onDismissSourceTrail = viewModel::dismissSourceTrail,
         compactMode = compactMode,
         isSyncingPrices = marketSyncState.isSyncing,
         onRefreshPrices = { onDone ->
@@ -157,6 +168,7 @@ fun HomeScreen(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     uiState: HomeUiState,
@@ -176,6 +188,11 @@ fun HomeScreen(
     onViewAllAssets: () -> Unit = {},
     onViewAllActivity: () -> Unit = {},
     onAssetClick: (String) -> Unit = {},
+    onOpenDocumentPage: (String, Int?) -> Unit = { _, _ -> },
+    sourceTrailState: SourceTrailUiState? = null,
+    onOpenNetWorthSourceTrail: (() -> Unit)? = null,
+    onOpenTransactionSourceTrail: ((TransactionEntity) -> Unit)? = null,
+    onDismissSourceTrail: (() -> Unit)? = null,
     compactMode: Boolean = false,
     isSyncingPrices: Boolean = false,
     onRefreshPrices: (((String?) -> Unit) -> Unit)? = null,
@@ -325,18 +342,28 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(sectionSpacing),
                 ) {
                     item(key = "home_hero") {
-                        NetWorthHeroCard(
-                            netWorth = uiState.data.netWorth,
-                            baseCurrency = uiState.baseCurrency,
-                            selectedPeriod = uiState.selectedPeriod,
-                            changePercent = uiState.changePercent,
-                            isChangePositive = uiState.isChangePositive,
-                            asOf = uiState.asOf,
-                            showValues = uiState.showValues,
-                            uniqueTransactionsCount = uiState.data.totalTransactions,
-                            dayChangeAmount = uiState.dayChangeAmount,
-                            dayChangePercent = uiState.dayChangePercent,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = { onOpenNetWorthSourceTrail?.invoke() },
+                                ),
+                        ) {
+                            NetWorthHeroCard(
+                                netWorth = uiState.data.netWorth,
+                                baseCurrency = uiState.baseCurrency,
+                                selectedPeriod = uiState.selectedPeriod,
+                                changePercent = uiState.changePercent,
+                                isChangePositive = uiState.isChangePositive,
+                                asOf = uiState.asOf,
+                                showValues = uiState.showValues,
+                                uniqueTransactionsCount = uiState.data.totalTransactions,
+                                dayChangeAmount = uiState.dayChangeAmount,
+                                dayChangePercent = uiState.dayChangePercent,
+                            )
+                        }
                     }
 
                     if (hasTelemetryMetrics(uiState)) {
@@ -391,6 +418,7 @@ fun HomeScreen(
                                 compactMode = compactMode,
                                 onViewAll = onViewAllActivity,
                                 onAssetClick = onAssetClick,
+                                onTransactionLongClick = onOpenTransactionSourceTrail,
                             )
                         }
                     }
@@ -464,6 +492,16 @@ fun HomeScreen(
                     Result.failure(IllegalStateException("Manual entry saving is not configured."))
                 }
             },
+        )
+    }
+
+    if (sourceTrailState != null && onDismissSourceTrail != null) {
+        SourceTrailBottomSheet(
+            state = sourceTrailState,
+            showValues = uiState.showValues,
+            onDismiss = onDismissSourceTrail,
+            onOpenDocumentPage = onOpenDocumentPage,
+            onNavigateToAsset = onAssetClick,
         )
     }
 }
@@ -1322,6 +1360,7 @@ private fun RecentActivityCard(
     compactMode: Boolean,
     onViewAll: () -> Unit,
     onAssetClick: (String) -> Unit,
+    onTransactionLongClick: ((TransactionEntity) -> Unit)? = null,
 ) {
     val colors = LocalOpenFolioColors.current
 
@@ -1343,6 +1382,7 @@ private fun RecentActivityCard(
                 showValues = showValues,
                 compactMode = compactMode,
                 onClick = { onAssetClick(activityItem.transaction.assetId) },
+                onLongClick = { onTransactionLongClick?.invoke(activityItem.transaction) },
             )
             if (index < items.lastIndex) {
                 HorizontalDivider(
@@ -1355,6 +1395,7 @@ private fun RecentActivityCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RecentActivityRow(
     transaction: TransactionEntity,
@@ -1362,6 +1403,7 @@ private fun RecentActivityRow(
     showValues: Boolean,
     compactMode: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val colors = LocalOpenFolioColors.current
     val dateFormatter = remember { DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.getDefault()) }
@@ -1383,7 +1425,10 @@ private fun RecentActivityRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .padding(
                 horizontal = 18.dp,
                 vertical = if (compactMode) 10.dp else 13.dp,

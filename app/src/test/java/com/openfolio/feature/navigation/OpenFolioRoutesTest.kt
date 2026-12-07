@@ -32,4 +32,11 @@ class OpenFolioRoutesTest {
         assertFalse(segment.contains("#"))
         assertEquals(rawDocId, URLDecoder.decode(segment, StandardCharsets.UTF_8.name()))
     }
+
+    @Test
+    fun reviewRouteIncludesPositivePageQueryParamAndOmitsNullOrZero() {
+        assertEquals("review/doc-1", OpenFolioRoutes.review("doc-1"))
+        assertEquals("review/doc-1", OpenFolioRoutes.review("doc-1", page = 0))
+        assertEquals("review/doc-1?page=4", OpenFolioRoutes.review("doc-1", page = 4))
+    }
 }

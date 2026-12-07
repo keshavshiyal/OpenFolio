@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -98,7 +99,7 @@ fun EmptyScreen(
                 onClick = onAction,
                 modifier = Modifier
                     .widthIn(min = 200.dp)
-                    .height(48.dp),
+                    .defaultMinSize(minHeight = 48.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.brand,
@@ -114,7 +115,7 @@ fun EmptyScreen(
                 onClick = onSecondaryAction,
                 modifier = Modifier
                     .widthIn(min = 200.dp)
-                    .height(48.dp),
+                    .defaultMinSize(minHeight = 48.dp),
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, colors.brand),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),

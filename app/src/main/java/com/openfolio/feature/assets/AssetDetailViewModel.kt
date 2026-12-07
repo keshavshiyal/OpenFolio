@@ -5,9 +5,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.openfolio.core.data.local.AssetDetailsCodec
 import com.openfolio.core.data.local.AssetIdentifiersCodec
+import com.openfolio.core.data.local.CryptographicVaultAuditor
+import com.openfolio.core.data.local.DocumentVaultAuditResult
+import com.openfolio.core.data.local.VaultAuditStatus
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetValuationEntity
+import com.openfolio.core.data.local.entity.DocumentEntity
 import com.openfolio.core.data.local.entity.FxRateEntity
 import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionStatus
@@ -29,7 +33,11 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.math.BigDecimal
 import java.time.LocalDate
 import javax.inject.Inject
+import com.openfolio.core.domain.model.SourceTrailUiState
+import com.openfolio.core.domain.usecase.SourceTrailUseCase
+import com.openfolio.core.ui.components.SourceTrailStateHolder
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -40,6 +48,13 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+data class AssetLinkedDocumentItem(
+    val document: DocumentEntity,
+    val auditResult: DocumentVaultAuditResult? = null,
+    val matchedPages: List<Int> = emptyList(),
+    val linkedTransactionCount: Int = 0,
+)
 
 data class AssetDetailUiState(
     val isLoading: Boolean = true,
@@ -59,6 +74,8 @@ data class AssetDetailUiState(
     val baseCurrency: String = "INR",
     val isRefreshingQuote: Boolean = false,
     val statusMessage: String? = null,
+    val documents: List<AssetLinkedDocumentItem> = emptyList(),
+    val isAuditingDocuments: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -69,6 +86,8 @@ class AssetDetailViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
     private val marketPriceSyncUseCase: MarketPriceSyncUseCase? = null,
     private val amfiNavIndexStore: AmfiNavIndexStore? = null,
+    private val sourceTrailUseCase: SourceTrailUseCase? = null,
+    private val vaultAuditor: CryptographicVaultAuditor? = null,
 ) : ViewModel() {
 
     private val _assetId = MutableStateFlow(
@@ -82,6 +101,10 @@ class AssetDetailViewModel @Inject constructor(
     private val _errorMessage = MutableStateFlow<String?>(null)
     private val _isRefreshingQuote = MutableStateFlow(false)
     private val _statusMessage = MutableStateFlow<String?>(null)
+    private val _documentAudits = MutableStateFlow<Map<String, DocumentVaultAuditResult>>(emptyMap())
+    private val _isAuditingDocuments = MutableStateFlow(false)
+    private val sourceTrailHolder = SourceTrailStateHolder(viewModelScope, sourceTrailUseCase)
+    val sourceTrailState: StateFlow<SourceTrailUiState?> = sourceTrailHolder.state
     private val _amfiSearchResults = MutableStateFlow<List<AmfiSchemeQuote>>(emptyList())
     val amfiSearchResults: StateFlow<List<AmfiSchemeQuote>> = _amfiSearchResults.stateIn(
         scope = viewModelScope,
@@ -94,6 +117,7 @@ class AssetDetailViewModel @Inject constructor(
         val transactions: List<TransactionEntity>,
         val valuations: List<AssetValuationEntity>,
         val fxRates: List<FxRateEntity>,
+        val documents: List<DocumentEntity>,
         val baseCurrency: String,
     )
 
@@ -106,20 +130,35 @@ class AssetDetailViewModel @Inject constructor(
         val error: String?,
         val isRefreshingQuote: Boolean = false,
         val statusMessage: String? = null,
+        val audits: Map<String, DocumentVaultAuditResult> = emptyMap(),
+        val isAuditingDocuments: Boolean = false,
     )
 
     val uiState: StateFlow<AssetDetailUiState> = _assetId.flatMapLatest { id ->
         if (id.isBlank()) {
             flowOf(AssetDetailUiState(isLoading = false))
         } else {
-            val dataFlow = combine(
+            val baseStream = combine(
                 assetRepository.getAssetById(id),
                 assetRepository.getTransactionsForAsset(id),
                 assetRepository.getValuationsForAsset(id),
                 assetRepository.getAllFxRates(),
                 settingsRepository?.baseCurrencyFlow ?: flowOf("INR"),
             ) { asset, transactions, valuations, fxRates, baseCurrency ->
-                DetailDataBundle(asset, transactions, valuations, fxRates, baseCurrency)
+                DetailDataBundle(
+                    asset = asset,
+                    transactions = transactions,
+                    valuations = valuations,
+                    fxRates = fxRates,
+                    documents = emptyList(),
+                    baseCurrency = baseCurrency,
+                )
+            }
+            val dataFlow = combine(
+                baseStream,
+                assetRepository.getDocumentsForAsset(id),
+            ) { bundle, documents ->
+                bundle.copy(documents = documents)
             }
 
             val actionFlow = combine(
@@ -136,11 +175,16 @@ class AssetDetailViewModel @Inject constructor(
                 action.copy(isRefreshingQuote = refreshing)
             }.combine(_statusMessage) { action, msg ->
                 action.copy(statusMessage = msg)
+            }.combine(_documentAudits) { action, audits ->
+                action.copy(audits = audits)
+            }.combine(_isAuditingDocuments) { action, auditing ->
+                action.copy(isAuditingDocuments = auditing)
             }
 
             combine(dataFlow, actionFlow) { data, action ->
                 val asset = data.asset
                 val fxMap = data.fxRates.buildFxRateMap(data.baseCurrency)
+                val confirmedTransactions = data.transactions.filter { it.status != TransactionStatus.DRAFT }
                 val summary = asset?.let {
                     val fxRate = if (it.currency.equals(data.baseCurrency, ignoreCase = true)) {
                         BigDecimal.ONE
@@ -149,7 +193,7 @@ class AssetDetailViewModel @Inject constructor(
                     }
                     PortfolioValuationEngine.evaluateAsset(
                         asset = it.toEngineAsset(),
-                        transactions = data.transactions.map { tx -> tx.toEngineTransaction() },
+                        transactions = confirmedTransactions.map { tx -> tx.toEngineTransaction() },
                         valuations = data.valuations.map { valPt -> valPt.toEngineValuationPoint() },
                         fxRateToBase = fxRate,
                     )
@@ -164,6 +208,19 @@ class AssetDetailViewModel @Inject constructor(
                 val parameters = asset?.let {
                     AssetDetailsCodec.decode(it.assetClass, it.detailsJson)
                 } ?: AssetParameters.None
+
+                val linkedDocs = data.documents.map { doc ->
+                    val linkedTxns = data.transactions.filter { it.documentId == doc.id }
+                    val matchedPages = linkedTxns.mapNotNull { it.sourcePage?.takeIf { p -> p > 0 } }
+                        .distinct()
+                        .sorted()
+                    AssetLinkedDocumentItem(
+                        document = doc,
+                        auditResult = action.audits[doc.id],
+                        matchedPages = matchedPages,
+                        linkedTransactionCount = linkedTxns.size,
+                    )
+                }
 
                 AssetDetailUiState(
                     isLoading = false,
@@ -183,6 +240,8 @@ class AssetDetailViewModel @Inject constructor(
                     baseCurrency = data.baseCurrency,
                     isRefreshingQuote = action.isRefreshingQuote,
                     statusMessage = action.statusMessage,
+                    documents = linkedDocs,
+                    isAuditingDocuments = action.isAuditingDocuments,
                 )
             }
         }
@@ -587,6 +646,93 @@ class AssetDetailViewModel @Inject constructor(
 
     fun clearErrorMessage() {
         _errorMessage.value = null
+    }
+
+    fun updateAssetNotes(notes: String) {
+        val assetId = uiState.value.asset?.id ?: return
+        if (!_isSaving.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                assetRepository.updateAssetNotes(assetId, notes)
+                _statusMessage.value = "Asset notes saved."
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _errorMessage.value = e.message ?: "Failed to save asset notes."
+            } finally {
+                _isSaving.value = false
+            }
+        }
+    }
+
+    fun confirmDraftTransaction(transactionId: String) {
+        if (!_isSaving.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                assetRepository.confirmDraftTransaction(transactionId)
+                _statusMessage.value = "Draft confirmed and included in portfolio math."
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _errorMessage.value = e.message ?: "Failed to confirm draft transaction."
+            } finally {
+                _isSaving.value = false
+            }
+        }
+    }
+
+    fun runDocumentsAudit() {
+        val auditor = vaultAuditor ?: return
+        val docs = uiState.value.documents.map { it.document }
+        if (docs.isEmpty() || !_isAuditingDocuments.compareAndSet(false, true)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val results = linkedMapOf<String, DocumentVaultAuditResult>()
+                for (doc in docs) {
+                    results[doc.id] = auditor.verifyDocument(doc)
+                }
+                _documentAudits.update { it + results }
+                val verified = results.values.count { it.status == VaultAuditStatus.VERIFIED_INTACT }
+                val warnings = results.values.count {
+                    it.status == VaultAuditStatus.ENCRYPTED_HASH_MISMATCH ||
+                        it.status == VaultAuditStatus.FILE_MISSING
+                }
+                _statusMessage.value = if (warnings == 0) {
+                    "Document audit complete: $verified verified intact."
+                } else {
+                    "Document audit complete: $verified verified, $warnings issue(s)."
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _errorMessage.value = e.message ?: "Document audit failed."
+            } finally {
+                _isAuditingDocuments.value = false
+            }
+        }
+    }
+
+    fun openAssetSourceTrail() {
+        val asset = uiState.value.asset ?: return
+        sourceTrailHolder.openForAsset(
+            assetId = asset.id,
+            netWorth = uiState.value.currentValue,
+            currency = asset.currency,
+        )
+    }
+
+    fun openTransactionSourceTrail(transaction: TransactionEntity) {
+        val state = uiState.value
+        sourceTrailHolder.openForTransaction(
+            transaction = transaction,
+            asset = state.asset,
+            netWorth = state.currentValue,
+            currency = transaction.currency,
+        )
+    }
+
+    fun dismissSourceTrail() {
+        sourceTrailHolder.dismiss()
     }
 
     private companion object {

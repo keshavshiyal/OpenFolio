@@ -1,9 +1,12 @@
 package com.openfolio.feature.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,14 +34,21 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -74,6 +85,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -81,23 +95,31 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.openfolio.core.data.local.AssetIdentifiersCodec
+import com.openfolio.core.data.local.VaultAuditStatus
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
 import com.openfolio.core.data.local.entity.TransactionEntity
+import com.openfolio.core.data.local.entity.TransactionStatus
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.data.remote.market.AmfiSchemeQuote
 import com.openfolio.core.domain.market.MarketPriceSyncUseCase
+import com.openfolio.core.domain.model.SourceTrailUiState
 import com.openfolio.core.ui.components.MoneyText
 import com.openfolio.core.ui.components.MoneyTextStyle
+import com.openfolio.core.ui.components.SectionSurfaceCard
+import com.openfolio.core.ui.components.SourceTrailBottomSheet
+import com.openfolio.core.ui.components.StatusPill
 import com.openfolio.core.ui.components.currencySymbolFor
 import com.openfolio.core.ui.components.formatCurrency
 import com.openfolio.core.ui.components.formatUnitPrice
+import com.openfolio.core.ui.components.withTabularFigures
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.core.utils.AssetNameNormalizer
 import com.openfolio.core.utils.DateParser
 import com.openfolio.feature.assets.AssetDetailUiState
 import com.openfolio.feature.assets.AssetDetailViewModel
+import com.openfolio.feature.assets.AssetLinkedDocumentItem
 import com.openfolio.feature.assets.toDisplayTitle
 import com.openfolio.finance.model.AssetParameters
 import com.openfolio.finance.model.AssetValuationSummary
@@ -121,9 +143,11 @@ fun AssetDetailScreen(
     viewModel: AssetDetailViewModel,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenDocumentPage: (String, Int?) -> Unit = { _, _ -> },
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val amfiSearchResults by viewModel.amfiSearchResults.collectAsStateWithLifecycle()
+    val sourceTrailState by viewModel.sourceTrailState.collectAsStateWithLifecycle()
     val colors = LocalOpenFolioColors.current
     val snackbarHostState = remember { SnackbarHostState() }
     var showMenu by rememberSaveable { mutableStateOf(false) }
@@ -331,6 +355,12 @@ fun AssetDetailScreen(
                 onRefreshQuoteClick = viewModel::refreshSingleAssetQuote,
                 onSnoozeReminderClick = { viewModel.snoozeValuationReminder(90L) },
                 onEditParametersClick = { showParametersDialog = true },
+                onOpenAssetSourceTrail = viewModel::openAssetSourceTrail,
+                onOpenTransactionSourceTrail = viewModel::openTransactionSourceTrail,
+                onConfirmDraftTransaction = viewModel::confirmDraftTransaction,
+                onSaveNotes = viewModel::updateAssetNotes,
+                onRunDocumentsAudit = viewModel::runDocumentsAudit,
+                onOpenDocumentPage = onOpenDocumentPage,
                 onBack = onBack,
                 modifier = Modifier
                     .fillMaxSize()
@@ -487,9 +517,26 @@ fun AssetDetailScreen(
                 containerColor = colors.surface,
             )
         }
+
+        sourceTrailState?.let { trailState ->
+            SourceTrailBottomSheet(
+                state = trailState,
+                showValues = uiState.showValues,
+                onDismiss = viewModel::dismissSourceTrail,
+                onOpenDocumentPage = onOpenDocumentPage,
+            )
+        }
     }
 }
 
+private enum class AssetDetailTab(val label: String) {
+    OVERVIEW("Overview"),
+    TRANSACTIONS("Transactions"),
+    DOCUMENTS("Documents"),
+    NOTES("Notes"),
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AssetDetailContent(
     uiState: AssetDetailUiState,
@@ -501,171 +548,418 @@ private fun AssetDetailContent(
     onRefreshQuoteClick: () -> Unit,
     onSnoozeReminderClick: () -> Unit,
     onEditParametersClick: () -> Unit,
+    onOpenAssetSourceTrail: () -> Unit = {},
+    onOpenTransactionSourceTrail: (TransactionEntity) -> Unit = {},
+    onConfirmDraftTransaction: (String) -> Unit = {},
+    onSaveNotes: (String) -> Unit = {},
+    onRunDocumentsAudit: () -> Unit = {},
+    onOpenDocumentPage: (String, Int?) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalOpenFolioColors.current
     val asset = uiState.asset
     val summary = uiState.valuationSummary
+    var selectedTab by rememberSaveable { mutableStateOf(AssetDetailTab.OVERVIEW) }
+
+    LaunchedEffect(selectedTab, uiState.documents.size) {
+        if (selectedTab == AssetDetailTab.DOCUMENTS &&
+            uiState.documents.any { it.auditResult == null }
+        ) {
+            onRunDocumentsAudit()
+        }
+    }
 
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Core Summary Card
-        if (asset != null) {
-            item(key = "asset_summary_card") {
-                AssetSummaryCard(
-                    asset = asset,
-                    summary = summary,
-                    parameters = uiState.parameters,
-                    currentValue = uiState.currentValue,
-                    unrealizedPnL = uiState.unrealizedPnL,
-                    showValues = uiState.showValues,
-                    isRefreshingQuote = uiState.isRefreshingQuote,
-                    onSellClick = onSellClick,
-                    onUpdateValuationClick = onUpdateValuationClick,
-                    onRefreshQuoteClick = onRefreshQuoteClick,
-                    onSnoozeReminderClick = onSnoozeReminderClick,
-                    onEditParametersClick = onEditParametersClick,
-                )
-            }
-        }
-
-        // Active FIFO Tax Lots (for lot-tracked holdings)
-        val activeLots = summary?.lots?.filter { it.remainingQuantity > BigDecimal.ZERO }.orEmpty()
-        if (activeLots.isNotEmpty() && asset != null) {
-            item(key = "fifo_lots_section") {
-                FifoLotsCard(
-                    lots = activeLots,
-                    currencyCode = asset.currency,
-                    showValues = uiState.showValues,
-                )
-            }
-        }
-
-        // Ledger Section Header
-        item(key = "ledger_header") {
+        item(key = "asset_detail_tabs") {
+            val draftCount = uiState.transactions.count { it.status == TransactionStatus.DRAFT }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "Transaction History",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = colors.content,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.brandSubtle)
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = "${uiState.transactions.size}",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = colors.brand,
-                        )
+                AssetDetailTab.entries.forEach { tab ->
+                    val suffix = when (tab) {
+                        AssetDetailTab.OVERVIEW -> ""
+                        AssetDetailTab.TRANSACTIONS -> if (draftCount > 0) " (${uiState.transactions.size} • $draftCount draft)" else " (${uiState.transactions.size})"
+                        AssetDetailTab.DOCUMENTS -> " (${uiState.documents.size})"
+                        AssetDetailTab.NOTES -> if (!asset?.notes.isNullOrBlank()) " •" else ""
                     }
+                    FilterChip(
+                        selected = selectedTab == tab,
+                        onClick = { selectedTab = tab },
+                        label = {
+                            Text(
+                                text = "${tab.label}$suffix",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colors.brandSubtle,
+                            selectedLabelColor = colors.brand,
+                        ),
+                    )
                 }
             }
         }
 
-        // Empty Ledger State (e.g. all transactions deleted)
-        if (uiState.transactions.isEmpty()) {
-            item(key = "empty_ledger") {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.surface,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
+        when (selectedTab) {
+            AssetDetailTab.OVERVIEW -> {
+                if (asset != null) {
+                    item(key = "asset_summary_card") {
                         Box(
                             modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(colors.brandSubtle),
-                            contentAlignment = Alignment.Center,
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = onOpenAssetSourceTrail,
+                                ),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.History,
-                                contentDescription = null,
-                                tint = colors.brand,
-                                modifier = Modifier.size(28.dp),
+                            AssetSummaryCard(
+                                asset = asset,
+                                summary = summary,
+                                parameters = uiState.parameters,
+                                currentValue = uiState.currentValue,
+                                unrealizedPnL = uiState.unrealizedPnL,
+                                showValues = uiState.showValues,
+                                isRefreshingQuote = uiState.isRefreshingQuote,
+                                onSellClick = onSellClick,
+                                onUpdateValuationClick = onUpdateValuationClick,
+                                onRefreshQuoteClick = onRefreshQuoteClick,
+                                onSnoozeReminderClick = onSnoozeReminderClick,
+                                onEditParametersClick = onEditParametersClick,
                             )
                         }
+                    }
+                }
 
-                        Text(
-                            text = "No transactions remaining",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.content,
-                            textAlign = TextAlign.Center,
+                val activeLots = summary?.lots?.filter { it.remainingQuantity > BigDecimal.ZERO }.orEmpty()
+                if (activeLots.isNotEmpty() && asset != null) {
+                    item(key = "fifo_lots_section") {
+                        FifoLotsCard(
+                            lots = activeLots,
+                            currencyCode = asset.currency,
+                            showValues = uiState.showValues,
                         )
+                    }
+                }
 
-                        Text(
-                            text = "All historical transactions for this asset have been deleted. Holdings and cost basis are currently zero.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.muted,
-                            textAlign = TextAlign.Center,
-                        )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedButton(
-                                onClick = onDeleteAsset,
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = colors.lossGlyph,
-                                ),
-                                border = BorderStroke(1.dp, colors.lossGlyph),
-                            ) {
-                                Text("Delete Asset")
-                            }
-
-                            Button(
-                                onClick = onBack,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.brand,
-                                    contentColor = colors.onAccent,
-                                ),
-                            ) {
-                                Text("Back to Assets")
+                if (!asset?.notes.isNullOrBlank()) {
+                    item(key = "overview_notes_preview") {
+                        SectionSurfaceCard(
+                            containerColor = colors.surfaceSubtle,
+                            cornerRadius = 14.dp,
+                            onClick = { selectedTab = AssetDetailTab.NOTES },
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Holding Notes",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.brand,
+                                )
+                                Text(
+                                    text = asset?.notes.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.content,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
                 }
+
+                if (uiState.transactions.isNotEmpty()) {
+                    item(key = "overview_recent_header") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Recent Transactions",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = colors.content,
+                            )
+                            TextButton(onClick = { selectedTab = AssetDetailTab.TRANSACTIONS }) {
+                                Text("View All (${uiState.transactions.size})", color = colors.brand)
+                            }
+                        }
+                    }
+                    items(
+                        items = uiState.transactions.take(3),
+                        key = { "overview_${it.id}" },
+                    ) { txn ->
+                        TransactionLedgerRow(
+                            transaction = txn,
+                            gainDetail = summary?.transactionGains?.get(txn.id),
+                            showValues = uiState.showValues,
+                            onEdit = { onEditTransaction(txn) },
+                            onDelete = { onDeleteTransaction(txn) },
+                            onLongClick = { onOpenTransactionSourceTrail(txn) },
+                            onConfirmDraft = if (txn.status == TransactionStatus.DRAFT) {
+                                { onConfirmDraftTransaction(txn.id) }
+                            } else null,
+                        )
+                    }
+                }
             }
-        } else {
-            // Ledger Items (Ordered chronologically, newest first)
-            items(
-                items = uiState.transactions,
-                key = { it.id },
-            ) { txn ->
-                TransactionLedgerRow(
-                    transaction = txn,
-                    gainDetail = summary?.transactionGains?.get(txn.id),
-                    showValues = uiState.showValues,
-                    onEdit = { onEditTransaction(txn) },
-                    onDelete = { onDeleteTransaction(txn) },
-                )
+
+            AssetDetailTab.TRANSACTIONS -> {
+                val draftCount = uiState.transactions.count { it.status == TransactionStatus.DRAFT }
+                item(key = "ledger_header") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Transaction History",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.content,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.brandSubtle)
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "${uiState.transactions.size}",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = colors.brand,
+                                    )
+                                }
+                            }
+                        }
+                        if (draftCount > 0) {
+                            SectionSurfaceCard(
+                                containerColor = colors.warningSubtle,
+                                borderColor = colors.warningGlyph.copy(alpha = 0.3f),
+                                cornerRadius = 12.dp,
+                                contentPadding = PaddingValues(12.dp),
+                            ) {
+                                Text(
+                                    text = "$draftCount draft transaction(s) are excluded from cost basis and Net Worth calculations until you confirm them.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.content,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (uiState.transactions.isEmpty()) {
+                    item(key = "empty_ledger") {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.surface,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.brandSubtle),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.History,
+                                        contentDescription = null,
+                                        tint = colors.brand,
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                }
+
+                                Text(
+                                    text = "No transactions remaining",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.content,
+                                    textAlign = TextAlign.Center,
+                                )
+
+                                Text(
+                                    text = "All historical transactions for this asset have been deleted. Holdings and cost basis are currently zero.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.muted,
+                                    textAlign = TextAlign.Center,
+                                )
+
+                                Spacer(modifier = Modifier.height(4.dp))
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    OutlinedButton(
+                                        onClick = onDeleteAsset,
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = colors.lossGlyph,
+                                        ),
+                                        border = BorderStroke(1.dp, colors.lossGlyph),
+                                    ) {
+                                        Text("Delete Asset")
+                                    }
+
+                                    Button(
+                                        onClick = onBack,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colors.brand,
+                                            contentColor = colors.onAccent,
+                                        ),
+                                    ) {
+                                        Text("Back to Assets")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    items(
+                        items = uiState.transactions,
+                        key = { it.id },
+                    ) { txn ->
+                        TransactionLedgerRow(
+                            transaction = txn,
+                            gainDetail = summary?.transactionGains?.get(txn.id),
+                            showValues = uiState.showValues,
+                            onEdit = { onEditTransaction(txn) },
+                            onDelete = { onDeleteTransaction(txn) },
+                            onLongClick = { onOpenTransactionSourceTrail(txn) },
+                            onConfirmDraft = if (txn.status == TransactionStatus.DRAFT) {
+                                { onConfirmDraftTransaction(txn.id) }
+                            } else null,
+                        )
+                    }
+                }
+            }
+
+            AssetDetailTab.DOCUMENTS -> {
+                item(key = "asset_documents_header") {
+                    SectionSurfaceCard(
+                        containerColor = colors.brandSubtle,
+                        borderColor = colors.brand.copy(alpha = 0.28f),
+                        cornerRadius = 14.dp,
+                        contentPadding = PaddingValues(14.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Linked Vault Documents (${uiState.documents.size})",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = colors.content,
+                            )
+                            Text(
+                                text = "Inspect the exact imported statements and SHA-256 digests backing this holding.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.muted,
+                            )
+                            if (uiState.documents.isNotEmpty()) {
+                                Button(
+                                    onClick = onRunDocumentsAudit,
+                                    enabled = !uiState.isAuditingDocuments,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.brand,
+                                        contentColor = colors.onAccent,
+                                    ),
+                                ) {
+                                    if (uiState.isAuditingDocuments) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            color = colors.onAccent,
+                                            strokeWidth = 2.dp,
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Verifying Digests...")
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.VerifiedUser,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Cryptographic Audit")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (uiState.documents.isEmpty()) {
+                    item(key = "asset_documents_empty") {
+                        SectionSurfaceCard(cornerRadius = 14.dp) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Description,
+                                    contentDescription = null,
+                                    tint = colors.muted,
+                                    modifier = Modifier.size(32.dp),
+                                )
+                                Text(
+                                    text = "No linked statement documents",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.content,
+                                )
+                                Text(
+                                    text = "Transactions recorded via manual entry do not have attached source files.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.muted,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    items(
+                        items = uiState.documents,
+                        key = { "doc_${it.document.id}" },
+                    ) { docItem ->
+                        AssetLinkedDocumentCard(
+                            item = docItem,
+                            onOpenPage = { page -> onOpenDocumentPage(docItem.document.id, page) },
+                        )
+                    }
+                }
+            }
+
+            AssetDetailTab.NOTES -> {
+                item(key = "asset_notes_editor") {
+                    AssetNotesEditorCard(
+                        assetId = asset?.id.orEmpty(),
+                        savedNotes = asset?.notes.orEmpty(),
+                        isSaving = uiState.isSaving,
+                        onSaveNotes = onSaveNotes,
+                    )
+                }
             }
         }
     }
@@ -1347,6 +1641,7 @@ private fun FifoLotsCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun TransactionLedgerRow(
     transaction: TransactionEntity,
@@ -1354,6 +1649,8 @@ private fun TransactionLedgerRow(
     showValues: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    onConfirmDraft: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalOpenFolioColors.current
@@ -1370,6 +1667,10 @@ private fun TransactionLedgerRow(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = {},
+                onLongClick = onLongClick,
+            )
             .border(1.dp, colors.border, RoundedCornerShape(16.dp)),
         color = colors.surface,
     ) {
@@ -1391,6 +1692,14 @@ private fun TransactionLedgerRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TransactionTypeBadge(type = transaction.type)
+
+                    if (transaction.status == TransactionStatus.DRAFT) {
+                        StatusPill(
+                            label = "DRAFT",
+                            foreground = colors.warningGlyph,
+                            background = colors.warningSubtle,
+                        )
+                    }
 
                     Text(
                         text = formattedDate,
@@ -1487,11 +1796,51 @@ private fun TransactionLedgerRow(
                     .background(colors.border),
             )
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                if (onConfirmDraft != null) {
+                    TextButton(
+                        onClick = onConfirmDraft,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = "Confirm Draft",
+                            tint = colors.gainGlyph,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Confirm Draft",
+                            style = typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.gainGlyph,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
+                if (onLongClick != null) {
+                    TextButton(
+                        onClick = onLongClick,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.History,
+                            contentDescription = "Source Trail",
+                            tint = colors.muted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Source",
+                            style = typography.labelMedium,
+                            color = colors.muted,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
                 // Edit Button
                 TextButton(
                     onClick = onEdit,
@@ -1530,6 +1879,234 @@ private fun TransactionLedgerRow(
                         style = typography.labelMedium,
                         color = colors.lossGlyph,
                     )
+                }
+            }
+        }
+    }
+}
+
+private data class DocAuditBadge(
+    val label: String,
+    val foreground: androidx.compose.ui.graphics.Color,
+    val background: androidx.compose.ui.graphics.Color,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AssetLinkedDocumentCard(
+    item: AssetLinkedDocumentItem,
+    onOpenPage: (Int?) -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+    val clipboard = LocalClipboardManager.current
+    var copiedHash by remember(item.document.id) { mutableStateOf(false) }
+    val doc = item.document
+    val isPhysical = !doc.id.startsWith("manual_") && doc.localPath.isNotBlank()
+    val defaultPage = item.matchedPages.firstOrNull() ?: 1.takeIf { isPhysical }
+    val badge = when (item.auditResult?.status) {
+        VaultAuditStatus.VERIFIED_INTACT -> DocAuditBadge(
+            label = "Verified Intact",
+            foreground = colors.gainGlyph,
+            background = colors.gainSubtle,
+            icon = Icons.Filled.VerifiedUser,
+        )
+        VaultAuditStatus.ENCRYPTED_HASH_MISMATCH -> DocAuditBadge(
+            label = "Hash Mismatch",
+            foreground = colors.lossGlyph,
+            background = colors.lossSubtle,
+            icon = Icons.Filled.Warning,
+        )
+        VaultAuditStatus.FILE_MISSING -> DocAuditBadge(
+            label = "File Missing",
+            foreground = colors.lossGlyph,
+            background = colors.lossSubtle,
+            icon = Icons.Filled.Warning,
+        )
+        VaultAuditStatus.MANUAL_ENTRY -> DocAuditBadge(
+            label = "Manual Ledger",
+            foreground = colors.muted,
+            background = colors.surfaceSubtle,
+            icon = Icons.Filled.Description,
+        )
+        null -> DocAuditBadge(
+            label = "${item.linkedTransactionCount} txn",
+            foreground = colors.brand,
+            background = colors.brandSubtle,
+            icon = Icons.Filled.CheckCircle,
+        )
+    }
+
+    SectionSurfaceCard(cornerRadius = 16.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = doc.fileName,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.content,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
+                StatusPill(
+                    label = badge.label,
+                    foreground = badge.foreground,
+                    background = badge.background,
+                    leadingIcon = badge.icon,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "SHA-256: ${doc.fileHash}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace).withTabularFigures(),
+                    color = colors.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(doc.fileHash))
+                        copiedHash = true
+                    },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = if (copiedHash) Icons.Filled.CheckCircle else Icons.Filled.ContentCopy,
+                        contentDescription = "Copy SHA-256",
+                        tint = if (copiedHash) colors.gainGlyph else colors.brand,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            if (isPhysical) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (item.auditResult?.isEncryptedAtRest == true) {
+                        StatusPill(
+                            label = "AES-256",
+                            foreground = colors.brand,
+                            background = colors.brandSubtle,
+                            leadingIcon = Icons.Filled.Lock,
+                        )
+                    }
+                    item.matchedPages.forEach { page ->
+                        OutlinedButton(
+                            onClick = { onOpenPage(page) },
+                            modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("Open Page $page")
+                        }
+                    }
+                    if (item.matchedPages.isEmpty()) {
+                        OutlinedButton(
+                            onClick = { onOpenPage(defaultPage) },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Open in Viewer")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssetNotesEditorCard(
+    assetId: String,
+    savedNotes: String,
+    isSaving: Boolean,
+    onSaveNotes: (String) -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+    var draftNotes by remember(assetId, savedNotes) { mutableStateOf(savedNotes) }
+    val isDirty = draftNotes.trim() != savedNotes.trim()
+
+    SectionSurfaceCard(cornerRadius = 16.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Holding Notes & Investment Thesis",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.content,
+                )
+                if (isDirty) {
+                    StatusPill(
+                        label = "Unsaved",
+                        foreground = colors.warningGlyph,
+                        background = colors.warningSubtle,
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = draftNotes,
+                onValueChange = { draftNotes = it },
+                label = { Text("Notes (stored encrypted locally)") },
+                placeholder = { Text("Add conviction notes, target exit, tax harvesting reminders...") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 6,
+                maxLines = 14,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.brand,
+                    unfocusedBorderColor = colors.border,
+                    focusedTextColor = colors.content,
+                    unfocusedTextColor = colors.content,
+                ),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (draftNotes.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = { draftNotes = "" },
+                        enabled = !isSaving,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Clear")
+                    }
+                }
+                Button(
+                    onClick = { onSaveNotes(draftNotes) },
+                    enabled = isDirty && !isSaving,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.brand,
+                        contentColor = colors.onAccent,
+                    ),
+                ) {
+                    Text(if (isSaving) "Saving..." else "Save Notes")
                 }
             }
         }

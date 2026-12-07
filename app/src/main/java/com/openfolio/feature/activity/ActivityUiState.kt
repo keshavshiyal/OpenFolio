@@ -12,6 +12,18 @@ enum class ActivityDateRange(val label: String) {
     THIS_YEAR("This Year"),
 }
 
+enum class ActivityStatusFilter(val label: String) {
+    ALL("All"),
+    CONFIRMED("Confirmed"),
+    DRAFT("Drafts"),
+}
+
+enum class ActivityProvenance(val symbol: String, val label: String) {
+    MANUAL("●", "Manual"),
+    STRUCTURED("○", "Parsed"),
+    AI_EXTRACTED("◐", "AI"),
+}
+
 data class ActivityTransactionItem(
     val transaction: TransactionEntity,
     val assetDisplayName: String,
@@ -19,6 +31,7 @@ data class ActivityTransactionItem(
     val currency: String = "INR",
     val realizedPnL: BigDecimal? = null,
     val hasUnknownCostBasis: Boolean = false,
+    val provenance: ActivityProvenance = ActivityProvenance.MANUAL,
 )
 
 data class ActivityUiState(
@@ -26,10 +39,13 @@ data class ActivityUiState(
     val transactions: List<ActivityTransactionItem> = emptyList(),
     val filteredTransactions: List<ActivityTransactionItem> = emptyList(),
     val groupedTransactions: Map<String, List<ActivityTransactionItem>> = emptyMap(),
+    val dayGroupedTransactions: Map<String, List<ActivityTransactionItem>> = emptyMap(),
     val searchQuery: String = "",
     val selectedTypeFilter: TransactionType? = null,
     val selectedAssetClassFilter: AssetClass? = null,
     val selectedDateRange: ActivityDateRange = ActivityDateRange.ALL,
+    val selectedStatusFilter: ActivityStatusFilter = ActivityStatusFilter.ALL,
+    val draftCount: Int = 0,
     val showValues: Boolean = true,
     val totalCount: Int = 0,
     val totalBuyVolume: BigDecimal = BigDecimal.ZERO,
@@ -46,5 +62,6 @@ data class ActivityUiState(
 
     val isFilterActive: Boolean
         get() = searchQuery.isNotBlank() || selectedTypeFilter != null ||
-            selectedAssetClassFilter != null || selectedDateRange != ActivityDateRange.ALL
+            selectedAssetClassFilter != null || selectedDateRange != ActivityDateRange.ALL ||
+            selectedStatusFilter != ActivityStatusFilter.ALL
 }

@@ -7,6 +7,7 @@ import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
 import com.openfolio.core.data.remote.ai.AiAssetIdentifierMatch
 import com.openfolio.core.data.remote.ai.AiAssetLookupQuery
+import com.openfolio.core.data.remote.ai.AiProviderType
 import com.openfolio.core.data.remote.ai.IdentifierLookupAiProvider
 import com.openfolio.core.data.remote.market.AmfiNavIndex
 import com.openfolio.core.data.remote.market.AmfiNavIndexStore
@@ -125,6 +126,11 @@ class ResolveAssetIdentifiersUseCase(
         mode: IdentifierLookupMode,
         targetAssetIds: Set<String>? = null,
     ): Result<IdentifierResolutionResult> {
+        if (settingsRepository.getLocalOnlyMode()) {
+            return Result.failure(
+                IllegalStateException("Local-Only Mode is active. External identifier lookups are disabled."),
+            )
+        }
         if (!connectivityChecker.isConnected()) {
             return Result.failure(IllegalStateException("Internet connection is required to look up market identifiers."))
         }
@@ -232,7 +238,7 @@ class ResolveAssetIdentifiersUseCase(
     suspend fun searchAmfiSchemes(query: String, limit: Int = 15): List<AmfiSchemeQuote> {
         val trimmed = query.trim()
         if (trimmed.length < 2) return emptyList()
-        val index = if (connectivityChecker.isConnected()) {
+        val index = if (!settingsRepository.getLocalOnlyMode() && connectivityChecker.isConnected()) {
             amfiNavIndexStore.getOrRefreshIndex(forceRefresh = false).getOrNull()
         } else {
             null
@@ -243,8 +249,16 @@ class ResolveAssetIdentifiersUseCase(
     private suspend fun resolveViaAiAndVerify(candidates: List<AssetEntity>): List<AssetIdentifierSuggestion> {
         val providerType = settingsRepository.getAiProviderType()
         val apiKey = settingsRepository.getActiveApiKey().trim()
-        if (apiKey.isBlank()) {
-            throw MissingApiKeyException("${providerType.displayName} API key is not configured. Add it in AI Extraction settings or use Online Catalog lookup.")
+        val configured = when (providerType) {
+            AiProviderType.OLLAMA -> settingsRepository.isActiveAiProviderConfigured() ||
+                settingsRepository.getOllamaBaseUrl().isNotBlank()
+            AiProviderType.OPENAI_COMPATIBLE -> settingsRepository.isActiveAiProviderConfigured() ||
+                (apiKey.isNotBlank() && !settingsRepository.getLocalOnlyMode())
+            AiProviderType.GEMINI, AiProviderType.GROK ->
+                apiKey.isNotBlank() && !settingsRepository.getLocalOnlyMode()
+        }
+        if (!configured) {
+            throw MissingApiKeyException("${providerType.displayName} is not configured or is blocked by Local-Only Mode.")
         }
         val modelName = settingsRepository.getActiveModelName()
 

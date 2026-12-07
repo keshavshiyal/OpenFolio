@@ -235,11 +235,13 @@ class PreciousMetalAndSgbProvider(
         currency: String,
         goldBasis: GoldPriceBasis,
     ): SpotPerGram? {
-        val url = "https://data-asg.goldprice.org/dbXRates/$currency"
+        val cleanCurrency = currency.trim().uppercase()
+        if (!Regex("^[A-Z]{3}$").matches(cleanCurrency)) return null
+        val url = "https://data-asg.goldprice.org/dbXRates/$cleanCurrency"
         return try {
             val resp = httpClient.get(url)
             if (resp.statusCode !in 200..299) return null
-            parseGoldPriceOrgResponse(resp.body, metal, currency, goldBasis)
+            parseGoldPriceOrgResponse(resp.body, metal, cleanCurrency, goldBasis)
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {

@@ -118,6 +118,8 @@ object DatabaseModule {
         lotDao: LotDao,
         assetValuationDao: AssetValuationDao,
         fxRateDao: FxRateDao,
+        documentDao: DocumentDao,
+        accountDao: AccountDao,
     ): AssetRepository =
         AssetRepositoryImpl(
             database = database,
@@ -126,5 +128,7 @@ object DatabaseModule {
             lotDao = lotDao,
             assetValuationDao = assetValuationDao,
             fxRateDao = fxRateDao,
+            documentDao = documentDao,
+            accountDao = accountDao,
         )
 }

@@ -80,6 +80,12 @@ class OpenFolioApplication : Application(), Configuration.Provider {
                     entry.deleteRecursively()
                 }
             }
+            filesDir.listFiles()?.forEach { entry ->
+                val name = entry.name
+                if (name.contains(".old_") || name.contains(".staging_")) {
+                    entry.deleteRecursively()
+                }
+            }
         }
     }
 }

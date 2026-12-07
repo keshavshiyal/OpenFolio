@@ -4,6 +4,9 @@ import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.openfolio.core.data.local.CryptographicVaultAuditor
+import com.openfolio.core.data.local.DocumentVaultAuditResult
+import com.openfolio.core.data.local.VaultAuditStatus
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.DocumentEntity
@@ -47,6 +50,7 @@ class InboxViewModel @Inject constructor(
     private val documentIngestionUseCase: DocumentIngestionUseCase? = null,
     private val manualTransactionUseCase: ManualTransactionUseCase? = null,
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    private val vaultAuditor: CryptographicVaultAuditor? = null,
 ) : ViewModel() {
     private val _documents = MutableStateFlow<List<DocumentEntity>>(emptyList())
     val documents: StateFlow<List<DocumentEntity>> = _documents.asStateFlow()
@@ -59,6 +63,10 @@ class InboxViewModel @Inject constructor(
 
     private val _isActionBusy = MutableStateFlow(false)
     private val _isRecordingManual = MutableStateFlow(false)
+    private val _auditResults = MutableStateFlow<Map<String, DocumentVaultAuditResult>>(emptyMap())
+    val auditResults: StateFlow<Map<String, DocumentVaultAuditResult>> = _auditResults.asStateFlow()
+    private val _isAuditingVault = MutableStateFlow(false)
+    val isAuditingVault: StateFlow<Boolean> = _isAuditingVault.asStateFlow()
 
     private val _pendingAssetClass = MutableStateFlow(
         savedStateHandle.get<String?>(KEY_PENDING_ASSET_CLASS)?.let {
@@ -248,6 +256,41 @@ class InboxViewModel @Inject constructor(
 
     fun clearActionMessage() {
         _actionMessage.value = null
+    }
+
+    fun runVaultAudit() {
+        val auditor = vaultAuditor
+        if (auditor == null) {
+            _actionMessage.value = "Cryptographic vault auditor is unavailable."
+            return
+        }
+        if (!_isAuditingVault.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                val docs = _documents.value
+                val results = linkedMapOf<String, DocumentVaultAuditResult>()
+                for (doc in docs) {
+                    results[doc.id] = auditor.verifyDocument(doc)
+                }
+                _auditResults.value = results
+                val verifiedCount = results.values.count { it.status == VaultAuditStatus.VERIFIED_INTACT }
+                val warningCount = results.values.count {
+                    it.status == VaultAuditStatus.ENCRYPTED_HASH_MISMATCH ||
+                        it.status == VaultAuditStatus.FILE_MISSING
+                }
+                _actionMessage.value = if (warningCount == 0) {
+                    "Cryptographic Audit: $verifiedCount file(s) verified intact."
+                } else {
+                    "Cryptographic Audit: $verifiedCount verified, $warningCount integrity issue(s) found."
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _actionMessage.value = t.message ?: "Vault audit failed."
+            } finally {
+                _isAuditingVault.value = false
+            }
+        }
     }
 
     private companion object {

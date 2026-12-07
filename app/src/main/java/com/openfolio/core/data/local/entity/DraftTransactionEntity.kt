@@ -37,6 +37,8 @@ data class DraftTransactionEntity(
     @ColumnInfo(defaultValue = "NULL") val isin: String? = null,
     @ColumnInfo(defaultValue = "NULL") val ticker: String? = null,
     @ColumnInfo(defaultValue = "NULL") val sourcePage: Int? = null,
+    @ColumnInfo(defaultValue = "'INR'") val currency: String = "INR",
+    @ColumnInfo(defaultValue = "NULL") val boundingBoxJson: String? = null,
 ) {
     init {
         require(confidence in 0..100) { "Confidence must be between 0 and 100." }

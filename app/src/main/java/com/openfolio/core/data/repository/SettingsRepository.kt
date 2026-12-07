@@ -5,17 +5,24 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.openfolio.core.data.remote.ai.AiProviderType
+import com.openfolio.core.data.remote.ai.OpenAiChatCompletionsSupport
+import com.openfolio.core.data.remote.ai.OllamaAiProvider
+import com.openfolio.core.data.remote.ai.OpenAiCompatibleAiProvider
 import com.openfolio.core.di.ApplicationScope
 import com.openfolio.core.domain.market.GoldPriceBasis
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineDispatcher
@@ -78,6 +85,39 @@ class SettingsRepository internal constructor(
     private val _grokModelName = MutableStateFlow(DEFAULT_GROK_MODEL_NAME)
     val grokModelNameFlow: StateFlow<String> = _grokModelName.asStateFlow()
 
+    private val _openAiBaseUrl = MutableStateFlow(OpenAiCompatibleAiProvider.DEFAULT_BASE_URL)
+    val openAiBaseUrlFlow: StateFlow<String> = _openAiBaseUrl.asStateFlow()
+
+    private val _openAiApiKey = MutableStateFlow("")
+    val openAiApiKeyFlow: StateFlow<String> = _openAiApiKey.asStateFlow()
+
+    private val _openAiModelName = MutableStateFlow(OpenAiCompatibleAiProvider.DEFAULT_MODEL_NAME)
+    val openAiModelNameFlow: StateFlow<String> = _openAiModelName.asStateFlow()
+
+    private val _ollamaBaseUrl = MutableStateFlow(OllamaAiProvider.DEFAULT_BASE_URL)
+    val ollamaBaseUrlFlow: StateFlow<String> = _ollamaBaseUrl.asStateFlow()
+
+    private val _ollamaApiKey = MutableStateFlow("")
+    val ollamaApiKeyFlow: StateFlow<String> = _ollamaApiKey.asStateFlow()
+
+    private val _ollamaModelName = MutableStateFlow(OllamaAiProvider.DEFAULT_MODEL_NAME)
+    val ollamaModelNameFlow: StateFlow<String> = _ollamaModelName.asStateFlow()
+
+    private val _localOnlyMode = MutableStateFlow(false)
+    val localOnlyModeFlow: StateFlow<Boolean> = _localOnlyMode.asStateFlow()
+
+    private val _appLockEnabled = MutableStateFlow(false)
+    val appLockEnabledFlow: StateFlow<Boolean> = _appLockEnabled.asStateFlow()
+
+    private val _hasVaultPin = MutableStateFlow(false)
+    val hasVaultPinFlow: StateFlow<Boolean> = _hasVaultPin.asStateFlow()
+
+    private val _onboardingCompleted = MutableStateFlow(false)
+    val onboardingCompletedFlow: StateFlow<Boolean> = _onboardingCompleted.asStateFlow()
+
+    private val _storageInitialized = MutableStateFlow(false)
+    val storageInitializedFlow: StateFlow<Boolean> = _storageInitialized.asStateFlow()
+
     private val _showValues = MutableStateFlow(true)
     val showValuesFlow: StateFlow<Boolean> = _showValues.asStateFlow()
 
@@ -114,6 +154,12 @@ class SettingsRepository internal constructor(
     private val _grokApiKeyStorageError = MutableStateFlow<String?>(null)
     val grokApiKeyStorageError: StateFlow<String?> = _grokApiKeyStorageError.asStateFlow()
 
+    private val _openAiApiKeyStorageError = MutableStateFlow<String?>(null)
+    val openAiApiKeyStorageError: StateFlow<String?> = _openAiApiKeyStorageError.asStateFlow()
+
+    private val _ollamaApiKeyStorageError = MutableStateFlow<String?>(null)
+    val ollamaApiKeyStorageError: StateFlow<String?> = _ollamaApiKeyStorageError.asStateFlow()
+
     @Volatile
     private var initializedFromStorage = false
 
@@ -149,6 +195,26 @@ class SettingsRepository internal constructor(
                 errorFlow = _grokApiKeyStorageError,
             )
             _grokModelName.value = readGrokModelNameLocked()
+            _openAiBaseUrl.value = readOpenAiBaseUrlLocked()
+            _openAiApiKey.value = readEncryptedKeyLocked(
+                ivPrefKey = KEY_OPENAI_API_KEY_IV,
+                ctPrefKey = KEY_OPENAI_API_KEY_CIPHERTEXT,
+                providerLabel = "OpenAI-Compatible",
+                errorFlow = _openAiApiKeyStorageError,
+            )
+            _openAiModelName.value = readOpenAiModelNameLocked()
+            _ollamaBaseUrl.value = readOllamaBaseUrlLocked()
+            _ollamaApiKey.value = readEncryptedKeyLocked(
+                ivPrefKey = KEY_OLLAMA_API_KEY_IV,
+                ctPrefKey = KEY_OLLAMA_API_KEY_CIPHERTEXT,
+                providerLabel = "Ollama",
+                errorFlow = _ollamaApiKeyStorageError,
+            )
+            _ollamaModelName.value = readOllamaModelNameLocked()
+            _localOnlyMode.value = readLocalOnlyModeLocked()
+            _appLockEnabled.value = readAppLockEnabledLocked()
+            _hasVaultPin.value = readHasVaultPinLocked()
+            _onboardingCompleted.value = readOnboardingCompletedLocked()
             _showValues.value = readShowValuesLocked()
             _baseCurrency.value = readBaseCurrencyLocked()
             _themeMode.value = readThemeModeLocked()
@@ -160,6 +226,7 @@ class SettingsRepository internal constructor(
             _lastMarketSyncAtMillis.value = readLastMarketSyncAtLocked()
             _lastMarketSyncSummary.value = readLastMarketSyncSummaryLocked()
             initializedFromStorage = true
+            _storageInitialized.value = true
         }
     }
 
@@ -183,11 +250,35 @@ class SettingsRepository internal constructor(
     fun getActiveApiKey(): String = when (getAiProviderType()) {
         AiProviderType.GEMINI -> getGeminiApiKey()
         AiProviderType.GROK -> getGrokApiKey()
+        AiProviderType.OPENAI_COMPATIBLE -> getOpenAiApiKey()
+        AiProviderType.OLLAMA -> getOllamaApiKey()
     }
 
     fun getActiveModelName(): String = when (getAiProviderType()) {
         AiProviderType.GEMINI -> getGeminiModelName()
         AiProviderType.GROK -> getGrokModelName()
+        AiProviderType.OPENAI_COMPATIBLE -> getOpenAiModelName()
+        AiProviderType.OLLAMA -> getOllamaModelName()
+    }
+
+    fun isActiveAiProviderConfigured(): Boolean {
+        val localOnly = getLocalOnlyMode()
+        return when (getAiProviderType()) {
+            AiProviderType.GEMINI -> !localOnly && getGeminiApiKey().isNotBlank()
+            AiProviderType.GROK -> !localOnly && getGrokApiKey().isNotBlank()
+            AiProviderType.OPENAI_COMPATIBLE -> {
+                val baseUrl = getOpenAiBaseUrl()
+                if (baseUrl.isBlank()) return false
+                val isLocal = OpenAiChatCompletionsSupport.isLocalOrLoopbackUrl(baseUrl)
+                if (localOnly && !isLocal) return false
+                isLocal || getOpenAiApiKey().isNotBlank()
+            }
+            AiProviderType.OLLAMA -> {
+                val baseUrl = getOllamaBaseUrl()
+                if (baseUrl.isBlank()) return false
+                !localOnly || OpenAiChatCompletionsSupport.isLocalOrLoopbackUrl(baseUrl)
+            }
+        }
     }
 
     fun getGeminiApiKey(): String {
@@ -299,6 +390,295 @@ class SettingsRepository internal constructor(
         synchronized(lock) {
             uiPrefs.edit().putString(KEY_GROK_MODEL_NAME, resolved).commit()
             _grokModelName.value = resolved
+        }
+    }
+
+    fun getOpenAiBaseUrl(): String {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readOpenAiBaseUrlLocked()
+            _openAiBaseUrl.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setOpenAiBaseUrl(baseUrl: String) = withContext(ioDispatcher) {
+        ensureInitialized()
+        val resolved = baseUrl.trim().trimEnd('/').ifBlank { OpenAiCompatibleAiProvider.DEFAULT_BASE_URL }
+        synchronized(lock) {
+            uiPrefs.edit().putString(KEY_OPENAI_BASE_URL, resolved).commit()
+            _openAiBaseUrl.value = resolved
+        }
+    }
+
+    fun getOpenAiApiKey(): String {
+        ensureInitialized()
+        return synchronized(lock) {
+            val loaded = readEncryptedKeyLocked(
+                ivPrefKey = KEY_OPENAI_API_KEY_IV,
+                ctPrefKey = KEY_OPENAI_API_KEY_CIPHERTEXT,
+                providerLabel = "OpenAI-Compatible",
+                errorFlow = _openAiApiKeyStorageError,
+            )
+            _openAiApiKey.value = loaded
+            loaded
+        }
+    }
+
+    suspend fun setOpenAiApiKey(apiKey: String) = withContext(ioDispatcher) {
+        ensureInitialized()
+        synchronized(lock) {
+            writeEncryptedKeyLocked(
+                apiKey = apiKey,
+                ivPrefKey = KEY_OPENAI_API_KEY_IV,
+                ctPrefKey = KEY_OPENAI_API_KEY_CIPHERTEXT,
+                keyFlow = _openAiApiKey,
+                errorFlow = _openAiApiKeyStorageError,
+            )
+        }
+    }
+
+    suspend fun clearCorruptedOpenAiApiKey() = withContext(ioDispatcher) {
+        synchronized(lock) {
+            clearEncryptedKeyLocked(
+                ivPrefKey = KEY_OPENAI_API_KEY_IV,
+                ctPrefKey = KEY_OPENAI_API_KEY_CIPHERTEXT,
+                keyFlow = _openAiApiKey,
+                errorFlow = _openAiApiKeyStorageError,
+            )
+        }
+    }
+
+    fun getOpenAiModelName(): String {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readOpenAiModelNameLocked()
+            _openAiModelName.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setOpenAiModelName(modelName: String) = withContext(ioDispatcher) {
+        ensureInitialized()
+        val resolved = modelName.trim().ifBlank { OpenAiCompatibleAiProvider.DEFAULT_MODEL_NAME }
+        synchronized(lock) {
+            uiPrefs.edit().putString(KEY_OPENAI_MODEL_NAME, resolved).commit()
+            _openAiModelName.value = resolved
+        }
+    }
+
+    fun getOllamaBaseUrl(): String {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readOllamaBaseUrlLocked()
+            _ollamaBaseUrl.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setOllamaBaseUrl(baseUrl: String) = withContext(ioDispatcher) {
+        ensureInitialized()
+        val resolved = baseUrl.trim().trimEnd('/').ifBlank { OllamaAiProvider.DEFAULT_BASE_URL }
+        synchronized(lock) {
+            uiPrefs.edit().putString(KEY_OLLAMA_BASE_URL, resolved).commit()
+            _ollamaBaseUrl.value = resolved
+        }
+    }
+
+    fun getOllamaApiKey(): String {
+        ensureInitialized()
+        return synchronized(lock) {
+            val loaded = readEncryptedKeyLocked(
+                ivPrefKey = KEY_OLLAMA_API_KEY_IV,
+                ctPrefKey = KEY_OLLAMA_API_KEY_CIPHERTEXT,
+                providerLabel = "Ollama",
+                errorFlow = _ollamaApiKeyStorageError,
+            )
+            _ollamaApiKey.value = loaded
+            loaded
+        }
+    }
+
+    suspend fun setOllamaApiKey(apiKey: String) = withContext(ioDispatcher) {
+        ensureInitialized()
+        synchronized(lock) {
+            writeEncryptedKeyLocked(
+                apiKey = apiKey,
+                ivPrefKey = KEY_OLLAMA_API_KEY_IV,
+                ctPrefKey = KEY_OLLAMA_API_KEY_CIPHERTEXT,
+                keyFlow = _ollamaApiKey,
+                errorFlow = _ollamaApiKeyStorageError,
+            )
+        }
+    }
+
+    suspend fun clearCorruptedOllamaApiKey() = withContext(ioDispatcher) {
+        synchronized(lock) {
+            clearEncryptedKeyLocked(
+                ivPrefKey = KEY_OLLAMA_API_KEY_IV,
+                ctPrefKey = KEY_OLLAMA_API_KEY_CIPHERTEXT,
+                keyFlow = _ollamaApiKey,
+                errorFlow = _ollamaApiKeyStorageError,
+            )
+        }
+    }
+
+    fun getOllamaModelName(): String {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readOllamaModelNameLocked()
+            _ollamaModelName.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setOllamaModelName(modelName: String) = withContext(ioDispatcher) {
+        ensureInitialized()
+        val resolved = modelName.trim().ifBlank { OllamaAiProvider.DEFAULT_MODEL_NAME }
+        synchronized(lock) {
+            uiPrefs.edit().putString(KEY_OLLAMA_MODEL_NAME, resolved).commit()
+            _ollamaModelName.value = resolved
+        }
+    }
+
+    fun getLocalOnlyMode(): Boolean {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readLocalOnlyModeLocked()
+            _localOnlyMode.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setLocalOnlyMode(enabled: Boolean) = withContext(ioDispatcher) {
+        ensureInitialized()
+        synchronized(lock) {
+            uiPrefs.edit().putBoolean(KEY_LOCAL_ONLY_MODE, enabled).commit()
+            _localOnlyMode.value = enabled
+        }
+    }
+
+    fun getAppLockEnabled(): Boolean {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readAppLockEnabledLocked()
+            _appLockEnabled.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setAppLockEnabled(enabled: Boolean) = withContext(ioDispatcher) {
+        ensureInitialized()
+        synchronized(lock) {
+            uiPrefs.edit().putBoolean(KEY_APP_LOCK_ENABLED, enabled).commit()
+            _appLockEnabled.value = enabled
+        }
+    }
+
+    fun hasVaultPin(): Boolean {
+        ensureInitialized()
+        return synchronized(lock) {
+            val configured = readHasVaultPinLocked()
+            _hasVaultPin.value = configured
+            configured
+        }
+    }
+
+    suspend fun setVaultPin(pin: String) = withContext(ioDispatcher) {
+        ensureInitialized()
+        val clean = pin.trim()
+        require(clean.length in 4..8 && clean.all(Char::isDigit)) {
+            "PIN must be 4 to 8 digits."
+        }
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val hash = hashVaultPin(clean, salt)
+        val saltB64 = Base64.getEncoder().encodeToString(salt)
+        val hashB64 = Base64.getEncoder().encodeToString(hash)
+        synchronized(lock) {
+            securePrefs.edit()
+                .putString(KEY_VAULT_PIN_SALT, saltB64)
+                .putString(KEY_VAULT_PIN_HASH, hashB64)
+                .commit()
+            _hasVaultPin.value = true
+        }
+    }
+
+    fun verifyVaultPin(pin: String): Boolean {
+        ensureInitialized()
+        val clean = pin.trim()
+        if (clean.isEmpty()) return false
+        return synchronized(lock) {
+            val saltB64 = securePrefs.getString(KEY_VAULT_PIN_SALT, null) ?: return false
+            val hashB64 = securePrefs.getString(KEY_VAULT_PIN_HASH, null) ?: return false
+            val salt = runCatching { Base64.getDecoder().decode(saltB64) }.getOrNull() ?: return false
+            val expected = runCatching { Base64.getDecoder().decode(hashB64) }.getOrNull() ?: return false
+            val candidate = hashVaultPin(clean, salt)
+            MessageDigest.isEqual(candidate, expected)
+        }
+    }
+
+    suspend fun clearVaultPin() = withContext(ioDispatcher) {
+        ensureInitialized()
+        synchronized(lock) {
+            securePrefs.edit()
+                .remove(KEY_VAULT_PIN_SALT)
+                .remove(KEY_VAULT_PIN_HASH)
+                .commit()
+            _hasVaultPin.value = false
+        }
+    }
+
+    fun getOnboardingCompleted(): Boolean {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readOnboardingCompletedLocked()
+            _onboardingCompleted.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) = withContext(ioDispatcher) {
+        ensureInitialized()
+        synchronized(lock) {
+            uiPrefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, completed).commit()
+            _onboardingCompleted.value = completed
+        }
+    }
+
+    suspend fun wipeAllSettings() = withContext(ioDispatcher) {
+        synchronized(lock) {
+            securePrefs.edit().clear().commit()
+            uiPrefs.edit().clear().commit()
+            legacyFallbackPrefs?.edit()?.clear()?.commit()
+            _aiProvider.value = AiProviderType.GEMINI
+            _geminiApiKey.value = ""
+            _geminiModelName.value = DEFAULT_GEMINI_MODEL_NAME
+            _grokApiKey.value = ""
+            _grokModelName.value = DEFAULT_GROK_MODEL_NAME
+            _openAiBaseUrl.value = OpenAiCompatibleAiProvider.DEFAULT_BASE_URL
+            _openAiApiKey.value = ""
+            _openAiModelName.value = OpenAiCompatibleAiProvider.DEFAULT_MODEL_NAME
+            _ollamaBaseUrl.value = OllamaAiProvider.DEFAULT_BASE_URL
+            _ollamaApiKey.value = ""
+            _ollamaModelName.value = OllamaAiProvider.DEFAULT_MODEL_NAME
+            _localOnlyMode.value = false
+            _appLockEnabled.value = false
+            _hasVaultPin.value = false
+            _onboardingCompleted.value = false
+            _showValues.value = true
+            _baseCurrency.value = DEFAULT_BASE_CURRENCY
+            _themeMode.value = ThemeMode.SYSTEM
+            _compactMode.value = false
+            _autoPriceSyncEnabled.value = true
+            _priceSyncIntervalHours.value = DEFAULT_PRICE_SYNC_INTERVAL_HOURS
+            _priceSyncWifiOnly.value = false
+            _goldPriceBasis.value = GoldPriceBasis.INTERNATIONAL_SPOT
+            _lastMarketSyncAtMillis.value = null
+            _lastMarketSyncSummary.value = null
+            _apiKeyStorageError.value = null
+            _grokApiKeyStorageError.value = null
+            _openAiApiKeyStorageError.value = null
+            _ollamaApiKeyStorageError.value = null
         }
     }
 
@@ -587,6 +967,45 @@ class SettingsRepository internal constructor(
             ?.takeIf(String::isNotBlank)
             ?: DEFAULT_GROK_MODEL_NAME
 
+    private fun readOpenAiBaseUrlLocked(): String =
+        uiPrefs.getString(KEY_OPENAI_BASE_URL, null)
+            ?.trim()
+            ?.trimEnd('/')
+            ?.takeIf(String::isNotBlank)
+            ?: OpenAiCompatibleAiProvider.DEFAULT_BASE_URL
+
+    private fun readOpenAiModelNameLocked(): String =
+        uiPrefs.getString(KEY_OPENAI_MODEL_NAME, null)
+            ?.trim()
+            ?.takeIf(String::isNotBlank)
+            ?: OpenAiCompatibleAiProvider.DEFAULT_MODEL_NAME
+
+    private fun readOllamaBaseUrlLocked(): String =
+        uiPrefs.getString(KEY_OLLAMA_BASE_URL, null)
+            ?.trim()
+            ?.trimEnd('/')
+            ?.takeIf(String::isNotBlank)
+            ?: OllamaAiProvider.DEFAULT_BASE_URL
+
+    private fun readOllamaModelNameLocked(): String =
+        uiPrefs.getString(KEY_OLLAMA_MODEL_NAME, null)
+            ?.trim()
+            ?.takeIf(String::isNotBlank)
+            ?: OllamaAiProvider.DEFAULT_MODEL_NAME
+
+    private fun readLocalOnlyModeLocked(): Boolean =
+        uiPrefs.getBoolean(KEY_LOCAL_ONLY_MODE, false)
+
+    private fun readAppLockEnabledLocked(): Boolean =
+        uiPrefs.getBoolean(KEY_APP_LOCK_ENABLED, false)
+
+    private fun readHasVaultPinLocked(): Boolean =
+        !securePrefs.getString(KEY_VAULT_PIN_SALT, null).isNullOrBlank() &&
+            !securePrefs.getString(KEY_VAULT_PIN_HASH, null).isNullOrBlank()
+
+    private fun readOnboardingCompletedLocked(): Boolean =
+        uiPrefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
+
     private fun readShowValuesLocked(): Boolean = uiPrefs.getBoolean(KEY_SHOW_VALUES, true)
 
     private fun readBaseCurrencyLocked(): String =
@@ -690,6 +1109,19 @@ class SettingsRepository internal constructor(
         private const val KEY_GROK_API_KEY_CIPHERTEXT = "grok_api_key_ct_v1"
         const val KEY_GROK_MODEL_NAME = "grok_model_name"
         const val DEFAULT_GROK_MODEL_NAME = "grok-4.3"
+        const val KEY_OPENAI_BASE_URL = "openai_base_url"
+        private const val KEY_OPENAI_API_KEY_IV = "openai_api_key_iv_v1"
+        private const val KEY_OPENAI_API_KEY_CIPHERTEXT = "openai_api_key_ct_v1"
+        const val KEY_OPENAI_MODEL_NAME = "openai_model_name"
+        const val KEY_OLLAMA_BASE_URL = "ollama_base_url"
+        private const val KEY_OLLAMA_API_KEY_IV = "ollama_api_key_iv_v1"
+        private const val KEY_OLLAMA_API_KEY_CIPHERTEXT = "ollama_api_key_ct_v1"
+        const val KEY_OLLAMA_MODEL_NAME = "ollama_model_name"
+        const val KEY_LOCAL_ONLY_MODE = "local_only_mode"
+        const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"
+        private const val KEY_VAULT_PIN_SALT = "vault_pin_salt_v1"
+        private const val KEY_VAULT_PIN_HASH = "vault_pin_hash_v1"
+        const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
         const val KEY_SHOW_VALUES = "show_values"
         const val KEY_BASE_CURRENCY = "base_currency"
         const val KEY_THEME_MODE = "theme_mode"
@@ -716,6 +1148,30 @@ class SettingsRepository internal constructor(
             "grok-4.6",
             "grok-4.20-0309-non-reasoning",
         )
+        val SUPPORTED_OPENAI_MODELS = listOf(
+            "gpt-4o-mini",
+            "gpt-4o",
+            "gpt-4.1-mini",
+            "deepseek-chat",
+        )
+        val SUPPORTED_OLLAMA_MODELS = listOf(
+            "qwen2.5:7b",
+            "llama3.1:8b",
+            "mistral-nemo",
+            "gemma2:9b",
+        )
+        private const val PIN_PBKDF2_ITERATIONS = 100_000
+        private const val PIN_HASH_BITS = 256
+
+        private fun hashVaultPin(pin: String, salt: ByteArray): ByteArray {
+            val spec = PBEKeySpec(pin.toCharArray(), salt, PIN_PBKDF2_ITERATIONS, PIN_HASH_BITS)
+            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            return try {
+                factory.generateSecret(spec).encoded
+            } finally {
+                spec.clearPassword()
+            }
+        }
         private val DEPRECATED_GEMINI_MODELS = setOf(
             "gemini-1.5-flash",
             "gemini-1.5-pro",

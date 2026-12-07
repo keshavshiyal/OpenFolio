@@ -13,7 +13,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONException
@@ -382,9 +384,7 @@ class GeminiAiProvider internal constructor(
         var delayMillis = initialDelayMs
         var lastError: Throwable? = null
         for (attempt in 1..maxAttempts) {
-            kotlinx.coroutines.currentCoroutineContext().let {
-                kotlinx.coroutines.Job().run {}
-            }
+            currentCoroutineContext().ensureActive()
             try {
                 return block()
             } catch (ce: CancellationException) {

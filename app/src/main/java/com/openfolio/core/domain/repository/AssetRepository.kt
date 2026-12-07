@@ -1,8 +1,10 @@
 package com.openfolio.core.domain.repository
 
+import com.openfolio.core.data.local.entity.AccountEntity
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetValuationEntity
+import com.openfolio.core.data.local.entity.DocumentEntity
 import com.openfolio.core.data.local.entity.FxRateEntity
 import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionType
@@ -19,19 +21,24 @@ interface AssetRepository {
     suspend fun getAssetByIdOnce(id: String): AssetEntity?
     fun getTransactionsForAsset(assetId: String): Flow<List<TransactionEntity>>
     suspend fun getTransactionsForAssetOnce(assetId: String): List<TransactionEntity>
+    suspend fun getTransactionByIdOnce(transactionId: String): TransactionEntity? = null
     fun getAllTransactions(): Flow<List<TransactionEntity>> = flowOf(emptyList())
     fun getAllValuations(): Flow<List<AssetValuationEntity>> = flowOf(emptyList())
     fun getValuationsForAsset(assetId: String): Flow<List<AssetValuationEntity>> = flowOf(emptyList())
     fun getAllFxRates(): Flow<List<FxRateEntity>> = flowOf(emptyList())
+    fun getAllAccounts(): Flow<List<AccountEntity>> = flowOf(emptyList())
+    fun getDocumentsForAsset(assetId: String): Flow<List<DocumentEntity>> = flowOf(emptyList())
 
     suspend fun saveTransaction(transaction: TransactionEntity)
     suspend fun updateTransaction(transaction: TransactionEntity)
+    suspend fun confirmDraftTransaction(transactionId: String) {}
     suspend fun deleteTransaction(transactionId: String)
     suspend fun recalculateAsset(assetId: String)
     suspend fun deleteAsset(assetId: String)
     suspend fun saveAsset(asset: AssetEntity) {}
     suspend fun updateAsset(asset: AssetEntity) {}
     suspend fun updateAssetDisplayName(assetId: String, newDisplayName: String) {}
+    suspend fun updateAssetNotes(assetId: String, notes: String?) {}
     suspend fun updateAssetParameters(assetId: String, parameters: AssetParameters, currency: String? = null) {}
 
     suspend fun recordAssetValuation(

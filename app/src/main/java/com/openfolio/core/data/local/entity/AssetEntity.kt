@@ -1,5 +1,6 @@
 package com.openfolio.core.data.local.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import java.math.BigDecimal
@@ -21,6 +22,7 @@ data class AssetEntity(
     val currentPriceSource: String? = null,
     val identifiersJson: String = "{}",
     val detailsJson: String = "{}",
+    @ColumnInfo(defaultValue = "NULL") val notes: String? = null,
     val status: AssetStatus = AssetStatus.ACTIVE,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),

@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.openfolio.core.data.local.AssetIdentifiers
 import com.openfolio.core.data.local.AssetIdentifiersCodec
+import com.openfolio.core.data.local.VaultWipeManager
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.export.AppBackupManager
 import com.openfolio.core.data.local.export.BackupDecryptionException
@@ -18,6 +19,8 @@ import com.openfolio.core.data.local.export.DatabaseExporter
 import com.openfolio.core.data.local.export.InvalidBackupFormatException
 import com.openfolio.core.data.local.export.LegalDossierGenerator
 import com.openfolio.core.data.remote.ai.AiProviderType
+import com.openfolio.core.data.remote.ai.OllamaAiProvider
+import com.openfolio.core.data.remote.ai.OpenAiCompatibleAiProvider
 import com.openfolio.core.data.remote.market.AmfiSchemeQuote
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.data.repository.ThemeMode
@@ -66,14 +69,28 @@ data class SettingsUiState(
     val modelName: String = SettingsRepository.DEFAULT_GEMINI_MODEL_NAME,
     val grokApiKey: String = "",
     val grokModelName: String = SettingsRepository.DEFAULT_GROK_MODEL_NAME,
+    val openAiBaseUrl: String = OpenAiCompatibleAiProvider.DEFAULT_BASE_URL,
+    val openAiApiKey: String = "",
+    val openAiModelName: String = OpenAiCompatibleAiProvider.DEFAULT_MODEL_NAME,
+    val ollamaBaseUrl: String = OllamaAiProvider.DEFAULT_BASE_URL,
+    val ollamaApiKey: String = "",
+    val ollamaModelName: String = OllamaAiProvider.DEFAULT_MODEL_NAME,
+    val localOnlyMode: Boolean = false,
+    val appLockEnabled: Boolean = false,
+    val hasVaultPin: Boolean = false,
     val baseCurrency: String = SettingsRepository.DEFAULT_BASE_CURRENCY,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val showValues: Boolean = true,
     val compactMode: Boolean = false,
     val isKeyVisible: Boolean = false,
     val isGrokKeyVisible: Boolean = false,
+    val isOpenAiKeyVisible: Boolean = false,
+    val isOllamaKeyVisible: Boolean = false,
     val isSaving: Boolean = false,
     val isSavingGrok: Boolean = false,
+    val isSavingOpenAi: Boolean = false,
+    val isSavingOllama: Boolean = false,
+    val isWipingVault: Boolean = false,
     val isExporting: Boolean = false,
     val isExportingDossier: Boolean = false,
     val isExportingBackup: Boolean = false,
@@ -85,6 +102,8 @@ data class SettingsUiState(
     val lastExportedFileName: String? = null,
     val apiKeyStorageError: String? = null,
     val grokApiKeyStorageError: String? = null,
+    val openAiApiKeyStorageError: String? = null,
+    val ollamaApiKeyStorageError: String? = null,
     val autoPriceSyncEnabled: Boolean = true,
     val priceSyncIntervalHours: Int = SettingsRepository.DEFAULT_PRICE_SYNC_INTERVAL_HOURS,
     val priceSyncWifiOnly: Boolean = false,
@@ -109,6 +128,7 @@ data class SettingsUiState(
 
 sealed interface SettingsEvent {
     data class ShowSnackbar(val message: String) : SettingsEvent
+    data object VaultWipedRestart : SettingsEvent
     data class ShareExportFile(
         val uri: Uri,
         val title: String,
@@ -129,6 +149,7 @@ class SettingsViewModel @Inject constructor(
     private val marketPriceSyncUseCase: MarketPriceSyncUseCase? = null,
     private val marketPriceSyncScheduler: MarketPriceSyncScheduler? = null,
     private val resolveAssetIdentifiersUseCase: ResolveAssetIdentifiersUseCase? = null,
+    private val vaultWipeManager: VaultWipeManager? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -204,6 +225,50 @@ class SettingsViewModel @Inject constructor(
             grokErrorFlow?.collect { error ->
                 _uiState.update { it.copy(grokApiKeyStorageError = error) }
             }
+        }
+        viewModelScope.launch {
+            val f: StateFlow<String>? = settingsRepository.openAiBaseUrlFlow
+            f?.collect { v -> _uiState.update { it.copy(openAiBaseUrl = v) } }
+        }
+        viewModelScope.launch {
+            val f: StateFlow<String>? = settingsRepository.openAiApiKeyFlow
+            f?.collect { v -> _uiState.update { it.copy(openAiApiKey = v) } }
+        }
+        viewModelScope.launch {
+            val f: StateFlow<String>? = settingsRepository.openAiModelNameFlow
+            f?.collect { v -> _uiState.update { it.copy(openAiModelName = v) } }
+        }
+        viewModelScope.launch {
+            val f: StateFlow<String?>? = settingsRepository.openAiApiKeyStorageError
+            f?.collect { v -> _uiState.update { it.copy(openAiApiKeyStorageError = v) } }
+        }
+        viewModelScope.launch {
+            val f: StateFlow<String>? = settingsRepository.ollamaBaseUrlFlow
+            f?.collect { v -> _uiState.update { it.copy(ollamaBaseUrl = v) } }
+        }
+        viewModelScope.launch {
+            val f: StateFlow<String>? = settingsRepository.ollamaApiKeyFlow
+            f?.collect { v -> _uiState.update { it.copy(ollamaApiKey = v) } }
+        }
+        viewModelScope.launch {
+            val f: StateFlow<String>? = settingsRepository.ollamaModelNameFlow
+            f?.collect { v -> _uiState.update { it.copy(ollamaModelName = v) } }
+        }
+        viewModelScope.launch {
+            val f: StateFlow<String?>? = settingsRepository.ollamaApiKeyStorageError
+            f?.collect { v -> _uiState.update { it.copy(ollamaApiKeyStorageError = v) } }
+        }
+        viewModelScope.launch {
+            val f: StateFlow<Boolean>? = settingsRepository.localOnlyModeFlow
+            f?.collect { v -> _uiState.update { it.copy(localOnlyMode = v) } }
+        }
+        viewModelScope.launch {
+            val f: StateFlow<Boolean>? = settingsRepository.appLockEnabledFlow
+            f?.collect { v -> _uiState.update { it.copy(appLockEnabled = v) } }
+        }
+        viewModelScope.launch {
+            val f: StateFlow<Boolean>? = settingsRepository.hasVaultPinFlow
+            f?.collect { v -> _uiState.update { it.copy(hasVaultPin = v) } }
         }
         viewModelScope.launch {
             val currencyFlow: StateFlow<String>? = settingsRepository.baseCurrencyFlow
@@ -391,6 +456,175 @@ class SettingsViewModel @Inject constructor(
             settingsRepository.clearCorruptedGrokApiKey()
             _uiState.update { it.copy(grokApiKey = "", grokApiKeyStorageError = null) }
             _events.emit(SettingsEvent.ShowSnackbar("Grok secure key storage reset. Please re-enter your API key."))
+        }
+    }
+
+    fun onOpenAiBaseUrlChange(newUrl: String) {
+        _uiState.update { it.copy(openAiBaseUrl = newUrl) }
+    }
+
+    fun onOpenAiApiKeyChange(newKey: String) {
+        _uiState.update { it.copy(openAiApiKey = newKey) }
+    }
+
+    fun onOpenAiModelNameChange(newModelName: String) {
+        _uiState.update { it.copy(openAiModelName = newModelName) }
+    }
+
+    fun toggleOpenAiKeyVisibility() {
+        _uiState.update { it.copy(isOpenAiKeyVisible = !it.isOpenAiKeyVisible) }
+    }
+
+    fun saveOpenAiSettings() {
+        val snapshot = _uiState.value
+        if (!tryStartStateTransition({ it.isSavingOpenAi }, { it.copy(isSavingOpenAi = true) })) return
+        viewModelScope.launch {
+            try {
+                settingsRepository.setOpenAiBaseUrl(snapshot.openAiBaseUrl)
+                settingsRepository.setOpenAiApiKey(snapshot.openAiApiKey)
+                val resolvedModel = snapshot.openAiModelName.trim()
+                    .ifBlank { OpenAiCompatibleAiProvider.DEFAULT_MODEL_NAME }
+                settingsRepository.setOpenAiModelName(resolvedModel)
+                _events.emit(SettingsEvent.ShowSnackbar("OpenAI-compatible endpoint settings saved."))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _events.emit(SettingsEvent.ShowSnackbar(t.message ?: "Failed to save OpenAI-compatible settings."))
+            } finally {
+                _uiState.update { it.copy(isSavingOpenAi = false) }
+            }
+        }
+    }
+
+    fun clearCorruptedOpenAiKeyStorage() {
+        viewModelScope.launch {
+            settingsRepository.clearCorruptedOpenAiApiKey()
+            _uiState.update { it.copy(openAiApiKey = "", openAiApiKeyStorageError = null) }
+            _events.emit(SettingsEvent.ShowSnackbar("OpenAI key storage reset."))
+        }
+    }
+
+    fun onOllamaBaseUrlChange(newUrl: String) {
+        _uiState.update { it.copy(ollamaBaseUrl = newUrl) }
+    }
+
+    fun onOllamaApiKeyChange(newKey: String) {
+        _uiState.update { it.copy(ollamaApiKey = newKey) }
+    }
+
+    fun onOllamaModelNameChange(newModelName: String) {
+        _uiState.update { it.copy(ollamaModelName = newModelName) }
+    }
+
+    fun toggleOllamaKeyVisibility() {
+        _uiState.update { it.copy(isOllamaKeyVisible = !it.isOllamaKeyVisible) }
+    }
+
+    fun saveOllamaSettings() {
+        val snapshot = _uiState.value
+        if (!tryStartStateTransition({ it.isSavingOllama }, { it.copy(isSavingOllama = true) })) return
+        viewModelScope.launch {
+            try {
+                settingsRepository.setOllamaBaseUrl(snapshot.ollamaBaseUrl)
+                settingsRepository.setOllamaApiKey(snapshot.ollamaApiKey)
+                val resolvedModel = snapshot.ollamaModelName.trim()
+                    .ifBlank { OllamaAiProvider.DEFAULT_MODEL_NAME }
+                settingsRepository.setOllamaModelName(resolvedModel)
+                _events.emit(SettingsEvent.ShowSnackbar("Ollama settings saved."))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _events.emit(SettingsEvent.ShowSnackbar(t.message ?: "Failed to save Ollama settings."))
+            } finally {
+                _uiState.update { it.copy(isSavingOllama = false) }
+            }
+        }
+    }
+
+    fun clearCorruptedOllamaKeyStorage() {
+        viewModelScope.launch {
+            settingsRepository.clearCorruptedOllamaApiKey()
+            _uiState.update { it.copy(ollamaApiKey = "", ollamaApiKeyStorageError = null) }
+            _events.emit(SettingsEvent.ShowSnackbar("Ollama key storage reset."))
+        }
+    }
+
+    fun onLocalOnlyModeChanged(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setLocalOnlyMode(enabled)
+            _uiState.update { it.copy(localOnlyMode = enabled) }
+            val msg = if (enabled) {
+                "Local-Only Mode enabled: external cloud AI & market sync disabled."
+            } else {
+                "Local-Only Mode disabled."
+            }
+            _events.emit(SettingsEvent.ShowSnackbar(msg))
+        }
+    }
+
+    fun onAppLockEnabledChanged(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAppLockEnabled(enabled)
+            _uiState.update { it.copy(appLockEnabled = enabled) }
+            val msg = if (enabled) {
+                "App Lock enabled."
+            } else {
+                "App Lock disabled."
+            }
+            _events.emit(SettingsEvent.ShowSnackbar(msg))
+        }
+    }
+
+    fun setVaultPin(pin: String) {
+        viewModelScope.launch {
+            try {
+                settingsRepository.setVaultPin(pin)
+                settingsRepository.setAppLockEnabled(true)
+                _uiState.update { it.copy(hasVaultPin = true, appLockEnabled = true) }
+                _events.emit(SettingsEvent.ShowSnackbar("Vault PIN set and App Lock enabled."))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _events.emit(SettingsEvent.ShowSnackbar(t.message ?: "Unable to set PIN."))
+            }
+        }
+    }
+
+    fun clearVaultPin() {
+        viewModelScope.launch {
+            settingsRepository.clearVaultPin()
+            _uiState.update { it.copy(hasVaultPin = false) }
+            _events.emit(SettingsEvent.ShowSnackbar("Vault PIN removed."))
+        }
+    }
+
+    fun reopenOnboarding() {
+        viewModelScope.launch {
+            settingsRepository.setOnboardingCompleted(false)
+        }
+    }
+
+    fun wipeAllLocalData() {
+        val manager = vaultWipeManager
+        if (manager == null) {
+            viewModelScope.launch {
+                _events.emit(SettingsEvent.ShowSnackbar("Vault wipe service unavailable."))
+            }
+            return
+        }
+        if (!tryStartStateTransition({ it.isWipingVault }, { it.copy(isWipingVault = true) })) return
+        viewModelScope.launch(ioDispatcher) {
+            val result = manager.wipeAllVaultData()
+            _uiState.update { it.copy(isWipingVault = false) }
+            if (result.isSuccess) {
+                _events.emit(SettingsEvent.VaultWipedRestart)
+            } else {
+                _events.emit(
+                    SettingsEvent.ShowSnackbar(
+                        result.exceptionOrNull()?.localizedMessage ?: "Failed to wipe vault cleanly.",
+                    ),
+                )
+            }
         }
     }
 

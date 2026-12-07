@@ -254,6 +254,7 @@ class ResolveAssetIdentifiersUseCaseTest {
         assertTrue(missingKeyResult.exceptionOrNull() is MissingApiKeyException)
 
         whenever(settingsRepository.getActiveApiKey()).thenReturn("AIza-valid-key")
+        whenever(settingsRepository.isActiveAiProviderConfigured()).thenReturn(true)
         val queryCaptor = argumentCaptor<List<AiAssetLookupQuery>>()
         whenever(
             aiProvider.lookupAssetIdentifiers(
