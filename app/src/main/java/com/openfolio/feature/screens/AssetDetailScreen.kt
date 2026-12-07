@@ -723,6 +723,7 @@ private fun AssetSummaryCard(
                         text = when {
                             isLiability -> "OUTSTANDING"
                             asset.assetClass == AssetClass.CASH -> "BALANCE"
+                            asset.assetClass in setOf(AssetClass.HOUSE, AssetClass.LAND, AssetClass.VEHICLE) -> "EST. VALUE"
                             isNonUnitized -> "PRINCIPAL"
                             else -> "HOLDINGS"
                         },
@@ -959,7 +960,17 @@ private fun AssetSummaryCard(
                                 )
                             } else {
                                 Text(
-                                    text = summary?.priceSource?.let { "Source: $it" } ?: "Tap Refresh or Update Price to mark to market",
+                                    text = summary?.priceSource?.let { "Source: $it" }
+                                        ?: if (asset.assetClass in setOf(
+                                                AssetClass.FD, AssetClass.RD, AssetClass.BOND,
+                                                AssetClass.HOUSE, AssetClass.LAND, AssetClass.VEHICLE,
+                                                AssetClass.NPS, AssetClass.INSURANCE, AssetClass.OTHER,
+                                            )
+                                        ) {
+                                            "Configure rate, term, or update valuation to compute current value"
+                                        } else {
+                                            "Tap Refresh or Update Price to mark to market"
+                                        },
                                     style = typography.labelSmall,
                                     color = colors.muted,
                                 )
@@ -1138,14 +1149,28 @@ private fun AssetSummaryCard(
                         obj.keys().asSequence().map { "$it: ${obj.getString(it)}" }.joinToString(" • ")
                     }.getOrNull().orEmpty()
                 }
-                Text(
-                    text = idSummary.ifBlank { "Parameters: ${describeParametersShort(asset.assetClass, parameters)}" },
-                    style = typography.bodySmall,
-                    color = colors.muted,
+                val paramSummary = describeParametersShort(asset.assetClass, parameters)
+                Column(
                     modifier = Modifier.weight(1f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (idSummary.isNotBlank()) {
+                        Text(
+                            text = idSummary,
+                            style = typography.bodySmall,
+                            color = colors.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = "Parameters: $paramSummary",
+                        style = typography.bodySmall,
+                        color = colors.muted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 TextButton(
                     onClick = onEditParametersClick,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -1210,27 +1235,46 @@ private fun AnalyticsChip(
 }
 
 private fun describeParametersShort(assetClass: AssetClass, params: AssetParameters): String = when (params) {
-    is AssetParameters.FixedIncome ->
-        "${params.annualRatePct}% (${params.compounding.name.lowercase()}) • Mat: ${params.maturityDate ?: "N/A"}"
+    is AssetParameters.FixedIncome -> buildString {
+        append("${params.annualRatePct.stripTrailingZeros().toPlainString()}% (${params.compounding.name.lowercase()})")
+        if (params.tenureMonths > 0) append(" • ${params.tenureMonths}m")
+        params.maturityDate?.let { append(" • Mat: $it") }
+        if (params.autoRenew) append(" • Auto-renew")
+    }
     is AssetParameters.ProvidentFund ->
-        "${params.annualRatePct}% p.a. • FY start month ${params.fiscalYearStartMonth}"
-    is AssetParameters.MutualFund ->
-        buildString {
+        "${params.annualRatePct.stripTrailingZeros().toPlainString()}% p.a. • FY start month ${params.fiscalYearStartMonth}"
+    is AssetParameters.MutualFund -> buildString {
+        if (assetClass in setOf(AssetClass.NPS, AssetClass.INSURANCE)) {
+            append("Expected return ${params.expectedAnnualReturnPct.stripTrailingZeros().toPlainString()}% p.a.")
+        } else {
             append(if (params.isDebtOrHybrid) "Debt/Hybrid" else "Equity")
             if (params.lockInDays > 0) append(" • Lock-in ${params.lockInDays}d")
         }
+    }
     is AssetParameters.SovereignGoldBond ->
         "Coupon ${params.couponRatePct}% • Mat: ${params.maturityDate ?: "8Y"}"
-    is AssetParameters.RealEstate ->
-        "Ownership ${params.ownershipPct}% • Extras ${params.stampDutyAndReg.add(params.improvementCapex)}"
+    is AssetParameters.RealEstate -> buildString {
+        append("Ownership ${params.ownershipPct.stripTrailingZeros().toPlainString()}%")
+        if (params.annualAppreciationPct > BigDecimal.ZERO) {
+            append(" • Est. +${params.annualAppreciationPct.stripTrailingZeros().toPlainString()}%/yr")
+        }
+        val extras = params.stampDutyAndReg.add(params.improvementCapex)
+        if (extras > BigDecimal.ZERO) append(" • Extras $extras")
+    }
     is AssetParameters.Vehicle ->
-        "${params.depreciationMethod.name} • ${params.annualDepreciationRatePct}%/yr"
+        "${params.depreciationMethod.name.replace("_", " ")} • ${params.annualDepreciationRatePct.stripTrailingZeros().toPlainString()}%/yr"
     is AssetParameters.PreciousMetal ->
-        "${params.weightUnit.name} • Purity ${params.purityFraction}"
+        "${params.weightUnit.name} • Purity ${params.purityFraction.stripTrailingZeros().toPlainString()}"
     is AssetParameters.Liability ->
-        "${params.annualRatePct}% • Tenure ${params.tenureMonths}m"
-    is AssetParameters.Custom ->
-        params.valuationMode.name
+        "${params.annualRatePct.stripTrailingZeros().toPlainString()}% • Tenure ${params.tenureMonths}m"
+    is AssetParameters.Custom -> buildString {
+        append(params.valuationMode.name.replace("_", " "))
+        when (params.valuationMode) {
+            CustomValuationMode.FIXED_INCOME -> append(" • ${params.annualRatePct.stripTrailingZeros().toPlainString()}%/yr")
+            CustomValuationMode.DEPRECIATING -> append(" • -${params.depreciationRatePct.stripTrailingZeros().toPlainString()}%/yr")
+            else -> Unit
+        }
+    }
     AssetParameters.None -> "${assetClass.toDisplayTitle()} defaults"
 }
 
@@ -2205,6 +2249,21 @@ fun EditAssetDetailsDialog(
                     else -> Unit
                 }
 
+                manualIdentifierGuideForClass(selectedClass)?.let { guide ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.brandSubtle,
+                    ) {
+                        Text(
+                            text = guide,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.content,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+
                 // Asset Class Dropdown
                 ExposedDropdownMenuBox(
                     expanded = classDropdownExpanded,
@@ -2552,16 +2611,32 @@ private fun EditAssetParametersDialog(
     onSave: (AssetParameters) -> Unit,
 ) {
     val colors = LocalOpenFolioColors.current
+    val paramFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = colors.brand,
+        unfocusedBorderColor = colors.border,
+        focusedTextColor = colors.content,
+        unfocusedTextColor = colors.content,
+    )
+
     var rateText by rememberSaveable(asset.id) {
         val initial = when (currentParams) {
-            is AssetParameters.FixedIncome -> currentParams.annualRatePct.toPlainString()
-            is AssetParameters.ProvidentFund -> currentParams.annualRatePct.toPlainString()
-            is AssetParameters.SovereignGoldBond -> currentParams.couponRatePct.toPlainString()
-            is AssetParameters.Vehicle -> currentParams.annualDepreciationRatePct.toPlainString()
-            is AssetParameters.Liability -> currentParams.annualRatePct.toPlainString()
-            is AssetParameters.RealEstate -> currentParams.ownershipPct.toPlainString()
-            is AssetParameters.PreciousMetal -> currentParams.purityFraction.toPlainString()
-            is AssetParameters.Custom -> currentParams.annualRatePct.toPlainString()
+            is AssetParameters.FixedIncome -> currentParams.annualRatePct.stripTrailingZeros().toPlainString()
+            is AssetParameters.ProvidentFund -> currentParams.annualRatePct.stripTrailingZeros().toPlainString()
+            is AssetParameters.SovereignGoldBond -> currentParams.couponRatePct.stripTrailingZeros().toPlainString()
+            is AssetParameters.Vehicle -> currentParams.annualDepreciationRatePct.stripTrailingZeros().toPlainString()
+            is AssetParameters.Liability -> currentParams.annualRatePct.stripTrailingZeros().toPlainString()
+            is AssetParameters.RealEstate -> currentParams.ownershipPct.stripTrailingZeros().toPlainString()
+            is AssetParameters.PreciousMetal -> currentParams.purityFraction.stripTrailingZeros().toPlainString()
+            is AssetParameters.MutualFund -> if (asset.assetClass in setOf(AssetClass.NPS, AssetClass.INSURANCE)) {
+                currentParams.expectedAnnualReturnPct.stripTrailingZeros().toPlainString()
+            } else {
+                (currentParams.longTermHoldingDaysOverride ?: 0L).toString()
+            }
+            is AssetParameters.Custom -> if (currentParams.valuationMode == CustomValuationMode.DEPRECIATING) {
+                currentParams.depreciationRatePct.stripTrailingZeros().toPlainString()
+            } else {
+                currentParams.annualRatePct.stripTrailingZeros().toPlainString()
+            }
             else -> "0"
         }
         mutableStateOf(initial)
@@ -2570,12 +2645,27 @@ private fun EditAssetParametersDialog(
         val initial = when (currentParams) {
             is AssetParameters.MutualFund -> currentParams.lockInDays.toString()
             is AssetParameters.Liability -> currentParams.tenureMonths.toString()
-            is AssetParameters.RealEstate -> currentParams.stampDutyAndReg.toPlainString()
-            is AssetParameters.Vehicle -> currentParams.salvageFloorPct.toPlainString()
-            is AssetParameters.PreciousMetal -> currentParams.makingCharges.toPlainString()
-            is AssetParameters.FixedIncome -> currentParams.tdsDeducted.toPlainString()
+            is AssetParameters.RealEstate -> currentParams.stampDutyAndReg.stripTrailingZeros().toPlainString()
+            is AssetParameters.Vehicle -> currentParams.salvageFloorPct.stripTrailingZeros().toPlainString()
+            is AssetParameters.PreciousMetal -> currentParams.makingCharges.stripTrailingZeros().toPlainString()
+            is AssetParameters.FixedIncome -> currentParams.tdsDeducted.stripTrailingZeros().toPlainString()
+            is AssetParameters.SovereignGoldBond -> currentParams.issuePricePerGram?.stripTrailingZeros()?.toPlainString().orEmpty()
+            is AssetParameters.Custom -> currentParams.salvageFloorPct.stripTrailingZeros().toPlainString()
             else -> "0"
         }
+        mutableStateOf(initial)
+    }
+    var tertiaryNumberText by rememberSaveable(asset.id) {
+        val initial = when (currentParams) {
+            is AssetParameters.FixedIncome -> currentParams.tenureMonths.takeIf { it > 0 }?.toString().orEmpty()
+            is AssetParameters.RealEstate -> currentParams.annualAppreciationPct.takeIf { it > BigDecimal.ZERO }?.stripTrailingZeros()?.toPlainString().orEmpty()
+            is AssetParameters.Liability -> currentParams.emiAmount?.stripTrailingZeros()?.toPlainString().orEmpty()
+            else -> ""
+        }
+        mutableStateOf(initial)
+    }
+    var extraCapexText by rememberSaveable(asset.id) {
+        val initial = (currentParams as? AssetParameters.RealEstate)?.improvementCapex?.takeIf { it > BigDecimal.ZERO }?.stripTrailingZeros()?.toPlainString().orEmpty()
         mutableStateOf(initial)
     }
     var dateText by rememberSaveable(asset.id) {
@@ -2583,6 +2673,7 @@ private fun EditAssetParametersDialog(
             is AssetParameters.FixedIncome -> currentParams.maturityDate?.toString().orEmpty()
             is AssetParameters.SovereignGoldBond -> currentParams.maturityDate?.toString().orEmpty()
             is AssetParameters.Vehicle -> currentParams.purchaseDate?.toString().orEmpty()
+            is AssetParameters.RealEstate -> currentParams.purchaseDate?.toString().orEmpty()
             is AssetParameters.Liability -> currentParams.startDate?.toString().orEmpty()
             else -> ""
         }
@@ -2600,6 +2691,18 @@ private fun EditAssetParametersDialog(
         val initial = (currentParams as? AssetParameters.FixedIncome)?.compounding ?: CompoundingFrequency.QUARTERLY
         mutableStateOf(initial)
     }
+    var depreciationMethod by rememberSaveable(asset.id) {
+        val initial = (currentParams as? AssetParameters.Vehicle)?.depreciationMethod ?: DepreciationMethod.IDV_SLAB
+        mutableStateOf(initial)
+    }
+    var weightUnit by rememberSaveable(asset.id) {
+        val initial = (currentParams as? AssetParameters.PreciousMetal)?.weightUnit ?: WeightUnit.GRAM
+        mutableStateOf(initial)
+    }
+    var customValuationMode by rememberSaveable(asset.id) {
+        val initial = (currentParams as? AssetParameters.Custom)?.valuationMode ?: CustomValuationMode.UNIT_FIFO
+        mutableStateOf(initial)
+    }
     var flagValue by rememberSaveable(asset.id) {
         val initial = when (currentParams) {
             is AssetParameters.FixedIncome -> currentParams.isCumulative
@@ -2608,6 +2711,9 @@ private fun EditAssetParametersDialog(
             else -> false
         }
         mutableStateOf(initial)
+    }
+    var autoRenewFlag by rememberSaveable(asset.id) {
+        mutableStateOf((currentParams as? AssetParameters.FixedIncome)?.autoRenew == true)
     }
 
     AlertDialog(
@@ -2630,14 +2736,91 @@ private fun EditAssetParametersDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (asset.assetClass == AssetClass.OTHER) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Valuation Model",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                CustomValuationMode.UNIT_FIFO to "Unit FIFO",
+                                CustomValuationMode.MANUAL_VALUATION to "Appraisal",
+                                CustomValuationMode.FIXED_INCOME to "Fixed Income %",
+                                CustomValuationMode.DEPRECIATING to "Depreciating %",
+                                CustomValuationMode.BALANCE_LEDGER to "Balance",
+                            ).forEach { (mode, label) ->
+                                FilterChip(
+                                    selected = customValuationMode == mode,
+                                    onClick = { customValuationMode = mode },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.brandSubtle,
+                                        selectedLabelColor = colors.brand,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (asset.assetClass == AssetClass.VEHICLE) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Depreciation Schedule",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                DepreciationMethod.IDV_SLAB to "IDV Slab (India)",
+                                DepreciationMethod.DECLINING_BALANCE to "Declining %",
+                                DepreciationMethod.STRAIGHT_LINE to "Straight Line",
+                                DepreciationMethod.MANUAL_ONLY to "Manual Only",
+                            ).forEach { (method, label) ->
+                                FilterChip(
+                                    selected = depreciationMethod == method,
+                                    onClick = { depreciationMethod = method },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.brandSubtle,
+                                        selectedLabelColor = colors.brand,
+                                    ),
+                                )
+                            }
+                        }
+                        if (depreciationMethod == DepreciationMethod.IDV_SLAB) {
+                            Text(
+                                text = "IDV Slab uses standard Indian insurance retention (95% → 85% → 80% → 70% → 60% → 50%). Choose Declining % or Straight Line to apply a custom rate.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.muted,
+                            )
+                        }
+                    }
+                }
+
                 val primaryLabel = when (asset.assetClass) {
                     AssetClass.HOUSE, AssetClass.LAND -> "Ownership Share (%)"
                     AssetClass.VEHICLE -> "Annual Depreciation Rate (%)"
                     AssetClass.GOLD, AssetClass.COMMODITY -> "Purity Fraction (e.g., 0.916 for 22K)"
-                    AssetClass.MUTUAL_FUND, AssetClass.NPS -> "Long-Term Threshold Override (days, 0 = auto)"
+                    AssetClass.MUTUAL_FUND -> "Long-Term Threshold Override (days, 0 = auto)"
+                    AssetClass.NPS, AssetClass.INSURANCE -> "Expected Annual Return / Bonus Rate (%)"
+                    AssetClass.OTHER -> if (customValuationMode == CustomValuationMode.DEPRECIATING) {
+                        "Annual Depreciation Rate (%)"
+                    } else {
+                        "Annual Interest / Growth Rate (%)"
+                    }
                     else -> "Annual Interest / Coupon / Return Rate (%)"
                 }
                 OutlinedTextField(
@@ -2647,44 +2830,126 @@ private fun EditAssetParametersDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.brand,
-                        unfocusedBorderColor = colors.border,
-                        focusedTextColor = colors.content,
-                        unfocusedTextColor = colors.content,
-                    ),
+                    colors = paramFieldColors,
                 )
 
-                val secondaryLabel = when (asset.assetClass) {
-                    AssetClass.MUTUAL_FUND, AssetClass.NPS -> "Lock-In Days (1095 = 3Y ELSS)"
-                    AssetClass.LOAN, AssetClass.CREDIT_CARD -> "Tenure (months)"
-                    AssetClass.HOUSE, AssetClass.LAND -> "Stamp Duty & Registration"
-                    AssetClass.VEHICLE -> "Salvage Floor (%)"
-                    AssetClass.GOLD, AssetClass.COMMODITY -> "Making Charges"
-                    AssetClass.FD, AssetClass.RD, AssetClass.BOND -> "TDS Deducted"
-                    else -> "Additional Metric (0)"
+                if (asset.assetClass in setOf(AssetClass.GOLD, AssetClass.COMMODITY)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf("24K (0.999)" to "0.999", "22K (0.916)" to "0.916", "18K (0.750)" to "0.750").forEach { (label, frac) ->
+                            FilterChip(
+                                selected = rateText.trim() == frac,
+                                onClick = { rateText = frac },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colors.brandSubtle,
+                                    selectedLabelColor = colors.brand,
+                                ),
+                            )
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Weight Unit",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            WeightUnit.entries.forEach { unit ->
+                                FilterChip(
+                                    selected = weightUnit == unit,
+                                    onClick = { weightUnit = unit },
+                                    label = {
+                                        Text(
+                                            text = unit.name.lowercase().replaceFirstChar(Char::titlecase),
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.brandSubtle,
+                                        selectedLabelColor = colors.brand,
+                                    ),
+                                )
+                            }
+                        }
+                    }
                 }
-                OutlinedTextField(
-                    value = secondaryNumberText,
-                    onValueChange = { secondaryNumberText = it },
-                    label = { Text(secondaryLabel) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.brand,
-                        unfocusedBorderColor = colors.border,
-                        focusedTextColor = colors.content,
-                        unfocusedTextColor = colors.content,
-                    ),
-                )
+
+                if (asset.assetClass !in setOf(AssetClass.NPS, AssetClass.INSURANCE, AssetClass.PPF, AssetClass.EPF, AssetClass.CASH)) {
+                    val secondaryLabel = when (asset.assetClass) {
+                        AssetClass.MUTUAL_FUND -> "Lock-In Days (1095 = 3Y ELSS)"
+                        AssetClass.LOAN, AssetClass.CREDIT_CARD -> "Tenure (months)"
+                        AssetClass.HOUSE, AssetClass.LAND -> "Stamp Duty & Registration"
+                        AssetClass.VEHICLE, AssetClass.OTHER -> "Salvage Floor (%)"
+                        AssetClass.GOLD, AssetClass.COMMODITY -> "Making Charges"
+                        AssetClass.FD, AssetClass.RD, AssetClass.BOND -> "TDS Deducted"
+                        AssetClass.SGB -> "Issue Price / Gram (optional)"
+                        else -> "Additional Metric (0)"
+                    }
+                    OutlinedTextField(
+                        value = secondaryNumberText,
+                        onValueChange = { secondaryNumberText = it },
+                        label = { Text(secondaryLabel) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = paramFieldColors,
+                    )
+                }
+
+                if (asset.assetClass in setOf(AssetClass.FD, AssetClass.RD, AssetClass.BOND)) {
+                    OutlinedTextField(
+                        value = tertiaryNumberText,
+                        onValueChange = { tertiaryNumberText = it.filter(Char::isDigit) },
+                        label = { Text("Term / Tenure (months, optional)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = paramFieldColors,
+                    )
+                } else if (asset.assetClass in setOf(AssetClass.HOUSE, AssetClass.LAND)) {
+                    OutlinedTextField(
+                        value = tertiaryNumberText,
+                        onValueChange = { tertiaryNumberText = it },
+                        label = { Text("Estimated Annual Appreciation % (optional)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = paramFieldColors,
+                    )
+                    OutlinedTextField(
+                        value = extraCapexText,
+                        onValueChange = { extraCapexText = it },
+                        label = { Text("Improvement / Renovation Capex (optional)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = paramFieldColors,
+                    )
+                } else if (asset.assetClass == AssetClass.LOAN) {
+                    OutlinedTextField(
+                        value = tertiaryNumberText,
+                        onValueChange = { tertiaryNumberText = it },
+                        label = { Text("Monthly EMI (optional)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = paramFieldColors,
+                    )
+                }
 
                 val showDateField = asset.assetClass in setOf(
-                    AssetClass.FD, AssetClass.RD, AssetClass.BOND, AssetClass.SGB, AssetClass.VEHICLE, AssetClass.LOAN,
+                    AssetClass.FD, AssetClass.RD, AssetClass.BOND, AssetClass.SGB,
+                    AssetClass.VEHICLE, AssetClass.HOUSE, AssetClass.LAND, AssetClass.LOAN,
                 )
                 if (showDateField) {
                     val dateLabel = when (asset.assetClass) {
-                        AssetClass.VEHICLE -> "Purchase Date (YYYY-MM-DD)"
+                        AssetClass.VEHICLE, AssetClass.HOUSE, AssetClass.LAND -> "Purchase Date (YYYY-MM-DD)"
                         AssetClass.LOAN -> "Loan Start Date (YYYY-MM-DD)"
                         else -> "Maturity Date (YYYY-MM-DD, optional)"
                     }
@@ -2694,12 +2959,7 @@ private fun EditAssetParametersDialog(
                         label = { Text(dateLabel) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.brand,
-                            unfocusedBorderColor = colors.border,
-                            focusedTextColor = colors.content,
-                            unfocusedTextColor = colors.content,
-                        ),
+                        colors = paramFieldColors,
                     )
                 }
 
@@ -2715,12 +2975,7 @@ private fun EditAssetParametersDialog(
                         },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.brand,
-                            unfocusedBorderColor = colors.border,
-                            focusedTextColor = colors.content,
-                            unfocusedTextColor = colors.content,
-                        ),
+                        colors = paramFieldColors,
                     )
                 }
 
@@ -2779,6 +3034,24 @@ private fun EditAssetParametersDialog(
                         )
                     }
                 }
+                if (asset.assetClass in setOf(AssetClass.FD, AssetClass.RD)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Auto-Renew on Maturity",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.content,
+                            modifier = Modifier.weight(1f),
+                        )
+                        androidx.compose.material3.Switch(
+                            checked = autoRenewFlag,
+                            onCheckedChange = { autoRenewFlag = it },
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -2786,6 +3059,8 @@ private fun EditAssetParametersDialog(
                 onClick = {
                     val primaryBd = rateText.replace(",", "").trim().toBigDecimalOrNull() ?: BigDecimal.ZERO
                     val secondaryBd = secondaryNumberText.replace(",", "").trim().toBigDecimalOrNull() ?: BigDecimal.ZERO
+                    val tertiaryBd = tertiaryNumberText.replace(",", "").trim().toBigDecimalOrNull() ?: BigDecimal.ZERO
+                    val extraCapexBd = extraCapexText.replace(",", "").trim().toBigDecimalOrNull() ?: BigDecimal.ZERO
                     val parsedDate = dateText.trim().takeIf(String::isNotBlank)?.let {
                         runCatching { LocalDate.parse(it) }.getOrNull()
                     }
@@ -2795,20 +3070,26 @@ private fun EditAssetParametersDialog(
                     val updated: AssetParameters = when (asset.assetClass) {
                         AssetClass.FD, AssetClass.RD, AssetClass.BOND -> {
                             val prev = currentParams as? AssetParameters.FixedIncome ?: AssetParameters.FixedIncome()
+                            val tenure = tertiaryBd.toInt().coerceAtLeast(0)
+                            val effectiveStart = parsedStartDate ?: prev.startDate
+                            val effectiveMaturity = parsedDate
+                                ?: if (tenure > 0 && effectiveStart != null) effectiveStart.plusMonths(tenure.toLong()) else prev.maturityDate
                             prev.copy(
                                 annualRatePct = primaryBd.max(BigDecimal.ZERO),
                                 compounding = compoundingFreq,
                                 tdsDeducted = secondaryBd.max(BigDecimal.ZERO),
-                                startDate = parsedStartDate ?: prev.startDate,
-                                maturityDate = parsedDate ?: prev.maturityDate,
+                                startDate = effectiveStart,
+                                maturityDate = effectiveMaturity,
+                                tenureMonths = tenure,
                                 isCumulative = flagValue,
+                                autoRenew = autoRenewFlag,
                             )
                         }
                         AssetClass.PPF, AssetClass.EPF -> {
                             val prev = currentParams as? AssetParameters.ProvidentFund ?: AssetParameters.ProvidentFund()
                             prev.copy(annualRatePct = primaryBd.max(BigDecimal.ZERO))
                         }
-                        AssetClass.MUTUAL_FUND, AssetClass.NPS -> {
+                        AssetClass.MUTUAL_FUND -> {
                             val prev = currentParams as? AssetParameters.MutualFund ?: AssetParameters.MutualFund()
                             prev.copy(
                                 isDebtOrHybrid = flagValue,
@@ -2816,10 +3097,15 @@ private fun EditAssetParametersDialog(
                                 longTermHoldingDaysOverride = primaryBd.toLong().takeIf { it > 0L },
                             )
                         }
+                        AssetClass.NPS, AssetClass.INSURANCE -> {
+                            val prev = currentParams as? AssetParameters.MutualFund ?: AssetParameters.MutualFund()
+                            prev.copy(expectedAnnualReturnPct = primaryBd.max(BigDecimal.ZERO))
+                        }
                         AssetClass.SGB -> {
                             val prev = currentParams as? AssetParameters.SovereignGoldBond ?: AssetParameters.SovereignGoldBond()
                             prev.copy(
                                 couponRatePct = primaryBd.max(BigDecimal.ZERO),
+                                issuePricePerGram = secondaryBd.takeIf { it > BigDecimal.ZERO },
                                 issueDate = parsedStartDate ?: prev.issueDate,
                                 maturityDate = parsedDate ?: prev.maturityDate,
                             )
@@ -2829,11 +3115,15 @@ private fun EditAssetParametersDialog(
                             prev.copy(
                                 ownershipPct = primaryBd.coerceIn(BigDecimal.ZERO, BigDecimal("100")),
                                 stampDutyAndReg = secondaryBd.max(BigDecimal.ZERO),
+                                annualAppreciationPct = tertiaryBd.max(BigDecimal.ZERO),
+                                improvementCapex = extraCapexBd.max(BigDecimal.ZERO),
+                                purchaseDate = parsedDate ?: prev.purchaseDate,
                             )
                         }
                         AssetClass.VEHICLE -> {
                             val prev = currentParams as? AssetParameters.Vehicle ?: AssetParameters.Vehicle()
                             prev.copy(
+                                depreciationMethod = depreciationMethod,
                                 annualDepreciationRatePct = primaryBd.coerceIn(BigDecimal.ZERO, BigDecimal("100")),
                                 salvageFloorPct = secondaryBd.coerceIn(BigDecimal.ZERO, BigDecimal("100")),
                                 purchaseDate = parsedDate ?: prev.purchaseDate,
@@ -2843,6 +3133,7 @@ private fun EditAssetParametersDialog(
                             val prev = currentParams as? AssetParameters.PreciousMetal ?: AssetParameters.PreciousMetal()
                             prev.copy(
                                 purityFraction = primaryBd.coerceIn(BigDecimal("0.001"), BigDecimal.ONE),
+                                weightUnit = weightUnit,
                                 makingCharges = secondaryBd.max(BigDecimal.ZERO),
                             )
                         }
@@ -2851,13 +3142,19 @@ private fun EditAssetParametersDialog(
                             prev.copy(
                                 annualRatePct = primaryBd.max(BigDecimal.ZERO),
                                 tenureMonths = secondaryBd.toInt().coerceAtLeast(0),
+                                emiAmount = tertiaryBd.takeIf { it > BigDecimal.ZERO },
                                 startDate = parsedDate ?: prev.startDate,
                                 isRevolving = flagValue || asset.assetClass == AssetClass.CREDIT_CARD,
                             )
                         }
                         AssetClass.OTHER -> {
                             val prev = currentParams as? AssetParameters.Custom ?: AssetParameters.Custom()
-                            prev.copy(annualRatePct = primaryBd.max(BigDecimal.ZERO))
+                            prev.copy(
+                                valuationMode = customValuationMode,
+                                annualRatePct = if (customValuationMode == CustomValuationMode.DEPRECIATING) prev.annualRatePct else primaryBd.max(BigDecimal.ZERO),
+                                depreciationRatePct = if (customValuationMode == CustomValuationMode.DEPRECIATING) primaryBd.coerceIn(BigDecimal.ZERO, BigDecimal("100")) else prev.depreciationRatePct,
+                                salvageFloorPct = secondaryBd.coerceIn(BigDecimal.ZERO, BigDecimal("100")),
+                            )
                         }
                         else -> currentParams
                     }
@@ -2879,4 +3176,18 @@ private fun EditAssetParametersDialog(
         },
         containerColor = colors.surface,
     )
+}
+
+internal fun manualIdentifierGuideForClass(assetClass: AssetClass): String? = when (assetClass) {
+    AssetClass.STOCK, AssetClass.REIT_INVIT, AssetClass.ESOP_RSU ->
+        "Tip: Enter the 12-char ISIN (from broker/CDSL/NSDL) or Yahoo symbol — Indian NSE stocks use `.NS` (e.g., `RELIANCE.NS`), BSE uses `.BO` (e.g., `500325.BO`), US stocks use ticker directly (e.g., `AAPL`)."
+    AssetClass.MUTUAL_FUND ->
+        "Tip: Search the built-in AMFI catalog above by scheme name, or enter the 6-digit AMFI scheme code (e.g., `122639`) or `INF...` ISIN from your CAS/AMC statement."
+    AssetClass.CRYPTO ->
+        "Tip: Enter the lowercase CoinGecko ID from the coin's coingecko.com URL (e.g., `bitcoin`, `ethereum`, `solana`) and ticker (`BTC`, `ETH`)."
+    AssetClass.SGB ->
+        "Tip: Add the NSE tranche symbol (e.g., `SGBFEB32IV.NS`) if listed, or leave unlinked to value automatically using live 24K Gold spot per gram."
+    AssetClass.BOND ->
+        "Tip: For listed bonds, add Yahoo symbol or ISIN; for hold-to-maturity bonds, configure interest rate & maturity in Configure Parameters."
+    else -> null
 }

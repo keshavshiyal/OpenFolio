@@ -7,6 +7,7 @@ import com.openfolio.finance.math.DraftMathValidator
 import com.openfolio.finance.math.ReturnAnalyticsCalculator
 import com.openfolio.finance.model.AssetParameters
 import com.openfolio.finance.model.CompoundingFrequency
+import com.openfolio.finance.model.CustomValuationMode
 import com.openfolio.finance.model.DepreciationMethod
 import com.openfolio.finance.model.EngineAsset
 import com.openfolio.finance.model.EngineAssetClass
@@ -483,5 +484,105 @@ class PortfolioValuationEngineTest {
         )
         assertEquals(0, BigDecimal("31000.00").compareTo(res.currentValue))
         assertEquals("YAHOO_FINANCE", res.priceSource)
+    }
+
+    @Test
+    fun allAssetClassesComputeCurrentValuesFromTermRateAppreciationAndCustomModels() {
+        // 1. FD with tenureMonths (term) instead of explicit maturityDate + autoRenew
+        val fdWithTerm = asset(
+            "fd_term",
+            EngineAssetClass.FD,
+            params = AssetParameters.FixedIncome(
+                annualRatePct = BigDecimal("8.0"),
+                compounding = CompoundingFrequency.QUARTERLY,
+                startDate = LocalDate.of(2024, 1, 1),
+                tenureMonths = 12,
+                autoRenew = false,
+            ),
+        )
+        val fdBuy = txn("b1", "fd_term", EngineTransactionType.BUY, LocalDate.of(2024, 1, 1), net = "100000")
+        val fdMatured = PortfolioValuationEngine.evaluateAsset(fdWithTerm, listOf(fdBuy), asOfDate = LocalDate.of(2025, 1, 1))
+        assertEquals(EngineAssetStatus.MATURED, fdMatured.status)
+        assertTrue(fdMatured.currentValue > BigDecimal("108200.00"))
+        assertNotNull(fdMatured.projectedMaturityValue)
+
+        // Auto-renew continues accruing past 12-month term
+        val fdAutoRenew = fdWithTerm.copy(
+            parameters = (fdWithTerm.parameters as AssetParameters.FixedIncome).copy(autoRenew = true),
+        )
+        val fdRenewed = PortfolioValuationEngine.evaluateAsset(fdAutoRenew, listOf(fdBuy), asOfDate = LocalDate.of(2026, 1, 1))
+        assertEquals(EngineAssetStatus.ACTIVE, fdRenewed.status)
+        assertTrue(fdRenewed.currentValue > BigDecimal("117000.00"))
+
+        // 2. Vehicle declining balance vs straight line
+        val carDeclining = asset(
+            "car_db",
+            EngineAssetClass.VEHICLE,
+            params = AssetParameters.Vehicle(
+                purchaseDate = LocalDate.of(2024, 1, 1),
+                depreciationMethod = DepreciationMethod.DECLINING_BALANCE,
+                annualDepreciationRatePct = BigDecimal("20"),
+                salvageFloorPct = BigDecimal("10"),
+            ),
+        )
+        val carBuy = txn("c1", "car_db", EngineTransactionType.BUY, LocalDate.of(2024, 1, 1), net = "1000000")
+        val carAfter1Y = PortfolioValuationEngine.evaluateAsset(carDeclining, listOf(carBuy), asOfDate = LocalDate.of(2025, 1, 1))
+        assertEquals(ValuationMethod.DEPRECIATION_MODEL, carAfter1Y.valuationMethod)
+        assertTrue(carAfter1Y.currentValue in BigDecimal("799000.00")..BigDecimal("801000.00"))
+
+        // 3. Real Estate appreciation model when no manual appraisal exists
+        val houseAppreciated = asset(
+            "house_appr",
+            EngineAssetClass.HOUSE,
+            params = AssetParameters.RealEstate(
+                purchaseDate = LocalDate.of(2024, 1, 1),
+                annualAppreciationPct = BigDecimal("10"),
+                ownershipPct = BigDecimal("100"),
+            ),
+        )
+        val houseBuy = txn("h1", "house_appr", EngineTransactionType.BUY, LocalDate.of(2024, 1, 1), net = "5000000")
+        val houseAfter1Y = PortfolioValuationEngine.evaluateAsset(houseAppreciated, listOf(houseBuy), asOfDate = LocalDate.of(2025, 1, 1))
+        assertEquals(ValuationMethod.APPRAISAL, houseAfter1Y.valuationMethod)
+        assertEquals("APPRECIATION_MODEL", houseAfter1Y.priceSource)
+        assertTrue(houseAfter1Y.currentValue > BigDecimal("5490000.00"))
+
+        // 4. NPS / Insurance expected annual return model
+        val nps = asset(
+            "nps_1",
+            EngineAssetClass.NPS,
+            params = AssetParameters.MutualFund(expectedAnnualReturnPct = BigDecimal("10")),
+        )
+        val npsBuy = txn("n1", "nps_1", EngineTransactionType.BUY, LocalDate.of(2024, 1, 1), "100", "100", "10000")
+        val npsRes = PortfolioValuationEngine.evaluateAsset(nps, listOf(npsBuy), asOfDate = LocalDate.of(2025, 1, 1))
+        assertEquals(ValuationMethod.FIXED_INCOME_ACCRUAL, npsRes.valuationMethod)
+        assertTrue(npsRes.currentValue > BigDecimal("10990.00"))
+
+        // 5. OTHER with CustomValuationMode.FIXED_INCOME and DEPRECIATING
+        val otherFi = asset(
+            "other_fi",
+            EngineAssetClass.OTHER,
+            params = AssetParameters.Custom(
+                valuationMode = CustomValuationMode.FIXED_INCOME,
+                annualRatePct = BigDecimal("9"),
+            ),
+        )
+        val otherFiBuy = txn("of1", "other_fi", EngineTransactionType.BUY, LocalDate.of(2024, 1, 1), net = "50000")
+        val otherFiRes = PortfolioValuationEngine.evaluateAsset(otherFi, listOf(otherFiBuy), asOfDate = LocalDate.of(2025, 1, 1))
+        assertEquals(ValuationMethod.FIXED_INCOME_ACCRUAL, otherFiRes.valuationMethod)
+        assertTrue(otherFiRes.currentValue > BigDecimal("54400.00"))
+
+        val otherDep = asset(
+            "other_dep",
+            EngineAssetClass.OTHER,
+            params = AssetParameters.Custom(
+                valuationMode = CustomValuationMode.DEPRECIATING,
+                depreciationRatePct = BigDecimal("25"),
+                salvageFloorPct = BigDecimal("10"),
+            ),
+        )
+        val otherDepBuy = txn("od1", "other_dep", EngineTransactionType.BUY, LocalDate.of(2024, 1, 1), net = "40000")
+        val otherDepRes = PortfolioValuationEngine.evaluateAsset(otherDep, listOf(otherDepBuy), asOfDate = LocalDate.of(2025, 1, 1))
+        assertEquals(ValuationMethod.DEPRECIATION_MODEL, otherDepRes.valuationMethod)
+        assertTrue(otherDepRes.currentValue in BigDecimal("29900.00")..BigDecimal("30100.00"))
     }
 }

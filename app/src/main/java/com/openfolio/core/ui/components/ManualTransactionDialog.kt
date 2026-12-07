@@ -76,6 +76,7 @@ import com.openfolio.core.utils.DateParser
 import com.openfolio.feature.assets.toDisplayTitle
 import com.openfolio.finance.model.AssetParameters
 import com.openfolio.finance.model.CompoundingFrequency
+import com.openfolio.finance.model.DepreciationMethod
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
@@ -136,6 +137,7 @@ fun ManualEntryBottomSheet(
     var tenureOrMonthsText by rememberSaveable { mutableStateOf("") }
     var maturityOrStartDateText by rememberSaveable { mutableStateOf("") }
     var fdCompounding by rememberSaveable { mutableStateOf(CompoundingFrequency.QUARTERLY) }
+    var vehicleDepMethod by rememberSaveable { mutableStateOf(DepreciationMethod.IDV_SLAB) }
 
     val today = remember { LocalDate.now() }
     var tradeDateText by rememberSaveable { mutableStateOf(today.format(DateTimeFormatter.ISO_LOCAL_DATE)) }
@@ -861,13 +863,15 @@ fun ManualEntryBottomSheet(
                     }
                 }
 
-                // Optional class-specific terms for new fixed income / loans / property / vehicle / gold
+                // Optional class-specific terms for fixed income / loans / property / vehicle / gold / NPS / insurance
                 val supportsClassTerms = selectedExistingAsset == null && effectiveClass in setOf(
                     AssetClass.FD,
                     AssetClass.RD,
                     AssetClass.BOND,
                     AssetClass.PPF,
                     AssetClass.EPF,
+                    AssetClass.NPS,
+                    AssetClass.INSURANCE,
                     AssetClass.LOAN,
                     AssetClass.VEHICLE,
                     AssetClass.HOUSE,
@@ -877,9 +881,10 @@ fun ManualEntryBottomSheet(
                 )
                 if (supportsClassTerms) {
                     val primaryTermLabel = when (effectiveClass) {
-                        AssetClass.HOUSE, AssetClass.LAND -> "Ownership Share % (default 100)"
+                        AssetClass.HOUSE, AssetClass.LAND -> "Est. Appreciation %/yr (optional)"
                         AssetClass.VEHICLE -> "Annual Depreciation % (default 15)"
                         AssetClass.GOLD, AssetClass.COMMODITY -> "Purity Fraction (e.g., 0.916 for 22K)"
+                        AssetClass.NPS, AssetClass.INSURANCE -> "Expected Return % p.a. (optional)"
                         else -> "Interest / Rate % p.a. (optional)"
                     }
                     Row(
@@ -896,22 +901,12 @@ fun ManualEntryBottomSheet(
                             shape = RoundedCornerShape(10.dp),
                             colors = fieldColors,
                         )
-                        if (effectiveClass == AssetClass.LOAN) {
+                        if (effectiveClass in setOf(AssetClass.LOAN, AssetClass.FD, AssetClass.RD, AssetClass.BOND)) {
                             OutlinedTextField(
                                 value = tenureOrMonthsText,
-                                onValueChange = { tenureOrMonthsText = it },
-                                label = { Text("Tenure (months)") },
+                                onValueChange = { tenureOrMonthsText = it.filter(Char::isDigit) },
+                                label = { Text("Term (months)") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = fieldColors,
-                            )
-                        } else if (effectiveClass in setOf(AssetClass.FD, AssetClass.RD, AssetClass.BOND)) {
-                            OutlinedTextField(
-                                value = maturityOrStartDateText,
-                                onValueChange = { maturityOrStartDateText = it },
-                                label = { Text("Maturity (YYYY-MM-DD)") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(10.dp),
@@ -920,6 +915,15 @@ fun ManualEntryBottomSheet(
                         }
                     }
                     if (effectiveClass in setOf(AssetClass.FD, AssetClass.RD, AssetClass.BOND)) {
+                        OutlinedTextField(
+                            value = maturityOrStartDateText,
+                            onValueChange = { maturityOrStartDateText = it },
+                            label = { Text("Maturity Date (YYYY-MM-DD, optional if Term set)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = fieldColors,
+                        )
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -940,6 +944,25 @@ fun ManualEntryBottomSheet(
                                             style = MaterialTheme.typography.labelSmall,
                                         )
                                     },
+                                )
+                            }
+                        }
+                    }
+                    if (effectiveClass == AssetClass.VEHICLE) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                DepreciationMethod.IDV_SLAB to "IDV Slab",
+                                DepreciationMethod.DECLINING_BALANCE to "Declining %",
+                                DepreciationMethod.STRAIGHT_LINE to "Straight Line",
+                                DepreciationMethod.MANUAL_ONLY to "Manual",
+                            ).forEach { (method, label) ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = vehicleDepMethod == method,
+                                    onClick = { vehicleDepMethod = method },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
                                 )
                             }
                         }
@@ -1017,11 +1040,15 @@ fun ManualEntryBottomSheet(
                         val cleanFees = feesBd ?: BigDecimal.ZERO
                         val cleanTaxes = taxesBd ?: BigDecimal.ZERO
                         val cleanRate = annualRateText.replace(",", "").trim().toBigDecimalOrNull()
-                        val cleanTenure = tenureOrMonthsText.trim().toIntOrNull()
+                        val cleanTenure = tenureOrMonthsText.trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
                         val parsedMatDate = maturityOrStartDateText.trim().takeIf(String::isNotBlank)?.let {
                             runCatching { LocalDate.parse(it) }.getOrNull()
+                        } ?: if (cleanTenure > 0 && effectiveClass in setOf(AssetClass.FD, AssetClass.RD, AssetClass.BOND)) {
+                            resolvedDate.plusMonths(cleanTenure.toLong())
+                        } else {
+                            null
                         }
-                        val encodedDetails = if (selectedExistingAsset == null && (cleanRate != null || cleanTenure != null || parsedMatDate != null)) {
+                        val encodedDetails = if (selectedExistingAsset == null && (cleanRate != null || cleanTenure > 0 || parsedMatDate != null || effectiveClass == AssetClass.VEHICLE)) {
                             val params: AssetParameters = when (effectiveClass) {
                                 AssetClass.FD, AssetClass.RD, AssetClass.BOND -> AssetParameters.FixedIncome(
                                     principal = cleanAmount,
@@ -1029,17 +1056,24 @@ fun ManualEntryBottomSheet(
                                     compounding = fdCompounding,
                                     startDate = resolvedDate,
                                     maturityDate = parsedMatDate,
+                                    tenureMonths = cleanTenure,
+                                    isCumulative = effectiveClass != AssetClass.BOND,
                                 )
                                 AssetClass.PPF, AssetClass.EPF -> AssetParameters.ProvidentFund(
                                     annualRatePct = cleanRate ?: if (effectiveClass == AssetClass.EPF) BigDecimal("8.25") else BigDecimal("7.1"),
                                 )
+                                AssetClass.NPS, AssetClass.INSURANCE -> AssetParameters.MutualFund(
+                                    expectedAnnualReturnPct = (cleanRate ?: BigDecimal.ZERO).max(BigDecimal.ZERO),
+                                )
                                 AssetClass.HOUSE, AssetClass.LAND -> AssetParameters.RealEstate(
                                     purchasePrice = cleanAmount,
-                                    ownershipPct = (cleanRate ?: BigDecimal("100")).coerceIn(BigDecimal.ZERO, BigDecimal("100")),
+                                    purchaseDate = resolvedDate,
+                                    annualAppreciationPct = (cleanRate ?: BigDecimal.ZERO).max(BigDecimal.ZERO),
                                 )
                                 AssetClass.VEHICLE -> AssetParameters.Vehicle(
                                     purchasePrice = cleanAmount,
                                     purchaseDate = resolvedDate,
+                                    depreciationMethod = vehicleDepMethod,
                                     annualDepreciationRatePct = (cleanRate ?: BigDecimal("15")).coerceIn(BigDecimal.ZERO, BigDecimal("100")),
                                 )
                                 AssetClass.GOLD, AssetClass.COMMODITY -> AssetParameters.PreciousMetal(
@@ -1048,7 +1082,7 @@ fun ManualEntryBottomSheet(
                                 AssetClass.LOAN, AssetClass.CREDIT_CARD -> AssetParameters.Liability(
                                     sanctionedPrincipal = cleanAmount,
                                     annualRatePct = cleanRate ?: BigDecimal.ZERO,
-                                    tenureMonths = (cleanTenure ?: 0).coerceAtLeast(0),
+                                    tenureMonths = cleanTenure,
                                     startDate = resolvedDate,
                                     isRevolving = effectiveClass == AssetClass.CREDIT_CARD,
                                 )

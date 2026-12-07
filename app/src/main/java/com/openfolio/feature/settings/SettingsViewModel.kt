@@ -7,6 +7,9 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.openfolio.core.data.local.AssetIdentifiers
+import com.openfolio.core.data.local.AssetIdentifiersCodec
+import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.export.AppBackupManager
 import com.openfolio.core.data.local.export.BackupDecryptionException
 import com.openfolio.core.data.local.export.CsvReportExporter
@@ -15,6 +18,7 @@ import com.openfolio.core.data.local.export.DatabaseExporter
 import com.openfolio.core.data.local.export.InvalidBackupFormatException
 import com.openfolio.core.data.local.export.LegalDossierGenerator
 import com.openfolio.core.data.remote.ai.AiProviderType
+import com.openfolio.core.data.remote.market.AmfiSchemeQuote
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.data.repository.ThemeMode
 import com.openfolio.core.domain.market.AssetIdentifierSuggestion
@@ -46,6 +50,15 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import javax.inject.Inject
+
+data class IdentifierCandidateAsset(
+    val assetId: String,
+    val displayName: String,
+    val assetClass: AssetClass,
+    val currency: String,
+    val identifiers: AssetIdentifiers,
+    val hasMarketPrice: Boolean,
+)
 
 data class SettingsUiState(
     val aiProvider: AiProviderType = AiProviderType.GEMINI,
@@ -80,6 +93,11 @@ data class SettingsUiState(
     val lastMarketSyncSummary: String? = null,
     val isSyncingMarketPrices: Boolean = false,
     val candidateIdentifierAssetsCount: Int = 0,
+    val candidateIdentifierAssets: List<IdentifierCandidateAsset> = emptyList(),
+    val selectedCandidateAssetIds: Set<String> = emptySet(),
+    val unresolvedCandidateAssetIds: Set<String> = emptySet(),
+    val amfiSearchResults: List<AmfiSchemeQuote> = emptyList(),
+    val isSavingManualIdentifier: Boolean = false,
     val isResolvingIdentifiers: Boolean = false,
     val isApplyingIdentifiers: Boolean = false,
     val activeLookupMode: IdentifierLookupMode? = null,
@@ -470,17 +488,68 @@ class SettingsViewModel @Inject constructor(
     fun refreshIdentifierCandidateCount() {
         val resolver = resolveAssetIdentifiersUseCase ?: return
         viewModelScope.launch(ioDispatcher) {
-            runCatching { resolver.findCandidateAssets(includeUnquotedWithPartialId = true).size }
-                .onSuccess { count ->
-                    _uiState.update { it.copy(candidateIdentifierAssetsCount = count) }
+            runCatching { resolver.findCandidateAssets(includeUnquotedWithPartialId = true) }
+                .onSuccess { entities ->
+                    val mapped = entities.map { entity ->
+                        IdentifierCandidateAsset(
+                            assetId = entity.id,
+                            displayName = entity.displayName,
+                            assetClass = entity.assetClass,
+                            currency = entity.currency,
+                            identifiers = AssetIdentifiersCodec.decode(
+                                identifiersJson = entity.identifiersJson,
+                                fallbackDisplayName = entity.displayName,
+                                fallbackAssetId = entity.id,
+                            ),
+                            hasMarketPrice = entity.currentPrice != null,
+                        )
+                    }
+                    _uiState.update { state ->
+                        val previousAllIds = state.candidateIdentifierAssets.map { it.assetId }.toSet()
+                        val newIds = mapped.map { it.assetId }.toSet()
+                        val preserved = state.selectedCandidateAssetIds.intersect(newIds)
+                        val newlyAdded = newIds - previousAllIds
+                        val nextSelected = if (previousAllIds.isEmpty()) newIds else (preserved + newlyAdded)
+                        state.copy(
+                            candidateIdentifierAssets = mapped,
+                            candidateIdentifierAssetsCount = mapped.size,
+                            selectedCandidateAssetIds = nextSelected,
+                            unresolvedCandidateAssetIds = state.unresolvedCandidateAssetIds.intersect(newIds),
+                        )
+                    }
                 }
+        }
+    }
+
+    fun toggleCandidateAssetSelection(assetId: String) {
+        _uiState.update { state ->
+            val next = if (assetId in state.selectedCandidateAssetIds) {
+                state.selectedCandidateAssetIds - assetId
+            } else {
+                state.selectedCandidateAssetIds + assetId
+            }
+            state.copy(selectedCandidateAssetIds = next)
+        }
+    }
+
+    fun selectAllCandidateAssets(selectAll: Boolean) {
+        _uiState.update { state ->
+            val next = if (selectAll) state.candidateIdentifierAssets.map { it.assetId }.toSet() else emptySet()
+            state.copy(selectedCandidateAssetIds = next)
         }
     }
 
     fun resolveMissingIdentifiers(mode: IdentifierLookupMode) {
         val resolver = resolveAssetIdentifiersUseCase ?: return
+        val initialSnapshot = _uiState.value
+        if (initialSnapshot.candidateIdentifierAssets.isNotEmpty() && initialSnapshot.selectedCandidateAssetIds.isEmpty()) {
+            _uiState.update {
+                it.copy(identifierResolutionError = "Select at least one holding from the list above to search.")
+            }
+            return
+        }
         if (!tryStartStateTransition(
-                { it.isResolvingIdentifiers || it.isApplyingIdentifiers },
+                { it.isResolvingIdentifiers || it.isApplyingIdentifiers || it.isSavingManualIdentifier },
                 {
                     it.copy(
                         isResolvingIdentifiers = true,
@@ -495,7 +564,22 @@ class SettingsViewModel @Inject constructor(
         }
         viewModelScope.launch(ioDispatcher) {
             try {
-                val result = resolver.resolveIdentifiers(mode = mode)
+                val snapshot = _uiState.value
+                val allCandidateIds = snapshot.candidateIdentifierAssets.map { it.assetId }.toSet()
+                val targetIds: Set<String>? = if (
+                    allCandidateIds.isNotEmpty() &&
+                    snapshot.selectedCandidateAssetIds.isNotEmpty() &&
+                    snapshot.selectedCandidateAssetIds != allCandidateIds
+                ) {
+                    snapshot.selectedCandidateAssetIds
+                } else {
+                    null
+                }
+                val result = if (targetIds != null) {
+                    resolver.resolveIdentifiers(mode = mode, targetAssetIds = targetIds)
+                } else {
+                    resolver.resolveIdentifiers(mode = mode)
+                }
                 result.fold(
                     onSuccess = { resolved ->
                         val defaultSelected = resolved.suggestions
@@ -503,18 +587,24 @@ class SettingsViewModel @Inject constructor(
                             .map { it.assetId }
                             .toSet()
                             .ifEmpty { resolved.suggestions.map { it.assetId }.toSet() }
+                        val scannedIds = targetIds ?: allCandidateIds
+                        val matchedIds = resolved.suggestions.map { it.assetId }.toSet()
+                        val unresolved = (scannedIds - matchedIds)
                         _uiState.update {
                             it.copy(
                                 identifierSuggestions = resolved.suggestions,
                                 selectedSuggestionAssetIds = defaultSelected,
+                                unresolvedCandidateAssetIds = unresolved,
                                 identifierResolutionMessage = resolved.statusMessage,
                                 identifierResolutionError = null,
                             )
                         }
                     },
                     onFailure = { err ->
+                        val scannedIds = targetIds ?: allCandidateIds
                         _uiState.update {
                             it.copy(
+                                unresolvedCandidateAssetIds = scannedIds,
                                 identifierResolutionError = err.message ?: "Failed to resolve asset identifiers.",
                             )
                         }
@@ -529,6 +619,107 @@ class SettingsViewModel @Inject constructor(
                         activeLookupMode = null,
                     )
                 }
+            }
+        }
+    }
+
+    fun searchAmfiSchemes(query: String) {
+        val resolver = resolveAssetIdentifiersUseCase ?: return
+        if (query.trim().length < 2) {
+            _uiState.update { it.copy(amfiSearchResults = emptyList()) }
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
+            val results = runCatching { resolver.searchAmfiSchemes(query, limit = 15) }.getOrDefault(emptyList())
+            _uiState.update { it.copy(amfiSearchResults = results) }
+        }
+    }
+
+    fun clearAmfiSearchResults() {
+        _uiState.update { it.copy(amfiSearchResults = emptyList()) }
+    }
+
+    fun saveManualAssetIdentifier(
+        assetId: String,
+        isin: String?,
+        ticker: String?,
+        yahooSymbol: String?,
+        amfiSchemeCode: String?,
+        coingeckoId: String?,
+        syncPriceAfter: Boolean = true,
+    ) {
+        val resolver = resolveAssetIdentifiersUseCase ?: return
+        if (!tryStartStateTransition(
+                { it.isSavingManualIdentifier || it.isResolvingIdentifiers || it.isApplyingIdentifiers },
+                { it.copy(isSavingManualIdentifier = true, identifierResolutionError = null) },
+            )
+        ) {
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                val saved = resolver.saveManualIdentifiers(
+                    assetId = assetId,
+                    isin = isin,
+                    ticker = ticker,
+                    yahooSymbol = yahooSymbol,
+                    amfiSchemeCode = amfiSchemeCode,
+                    coingeckoId = coingeckoId,
+                )
+                val updatedCandidates = runCatching {
+                    resolver.findCandidateAssets(includeUnquotedWithPartialId = true)
+                }.getOrDefault(emptyList()).map { entity ->
+                    IdentifierCandidateAsset(
+                        assetId = entity.id,
+                        displayName = entity.displayName,
+                        assetClass = entity.assetClass,
+                        currency = entity.currency,
+                        identifiers = AssetIdentifiersCodec.decode(
+                            identifiersJson = entity.identifiersJson,
+                            fallbackDisplayName = entity.displayName,
+                            fallbackAssetId = entity.id,
+                        ),
+                        hasMarketPrice = entity.currentPrice != null,
+                    )
+                }
+
+                val syncMessage = if (syncPriceAfter && saved && marketPriceSyncUseCase != null) {
+                    val summary = marketPriceSyncUseCase.syncPortfolioPrices(
+                        forceRefresh = true,
+                        targetAssetIds = setOf(assetId),
+                    )
+                    summary.statusMessage?.let { " • $it" }.orEmpty()
+                } else {
+                    ""
+                }
+
+                val msg = if (saved) {
+                    "Saved manual identifier$syncMessage"
+                } else {
+                    "No identifier changes detected."
+                }
+                _uiState.update { state ->
+                    val newIds = updatedCandidates.map { it.assetId }.toSet()
+                    state.copy(
+                        candidateIdentifierAssets = updatedCandidates,
+                        candidateIdentifierAssetsCount = updatedCandidates.size,
+                        selectedCandidateAssetIds = state.selectedCandidateAssetIds.intersect(newIds),
+                        unresolvedCandidateAssetIds = (state.unresolvedCandidateAssetIds - assetId).intersect(newIds),
+                        identifierSuggestions = state.identifierSuggestions.filterNot { it.assetId == assetId },
+                        selectedSuggestionAssetIds = state.selectedSuggestionAssetIds - assetId,
+                        amfiSearchResults = emptyList(),
+                        identifierResolutionMessage = msg,
+                    )
+                }
+                _events.emit(SettingsEvent.ShowSnackbar(msg))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(identifierResolutionError = t.message ?: "Failed to save manual identifier.")
+                }
+            } finally {
+                _uiState.update { it.copy(isSavingManualIdentifier = false) }
             }
         }
     }
@@ -550,7 +741,7 @@ class SettingsViewModel @Inject constructor(
         val toApply = snapshot.identifierSuggestions.filter { it.assetId in snapshot.selectedSuggestionAssetIds }
         if (toApply.isEmpty()) return
         if (!tryStartStateTransition(
-                { it.isApplyingIdentifiers || it.isResolvingIdentifiers },
+                { it.isApplyingIdentifiers || it.isResolvingIdentifiers || it.isSavingManualIdentifier },
                 { it.copy(isApplyingIdentifiers = true, identifierResolutionError = null) },
             )
         ) {
@@ -560,9 +751,22 @@ class SettingsViewModel @Inject constructor(
             try {
                 val updatedCount = resolver.applySuggestions(toApply)
                 val remaining = snapshot.identifierSuggestions.filterNot { it.assetId in snapshot.selectedSuggestionAssetIds }
-                val remainingCount = runCatching {
-                    resolver.findCandidateAssets(includeUnquotedWithPartialId = true).size
-                }.getOrDefault(0)
+                val remainingCandidates = runCatching {
+                    resolver.findCandidateAssets(includeUnquotedWithPartialId = true)
+                }.getOrDefault(emptyList()).map { entity ->
+                    IdentifierCandidateAsset(
+                        assetId = entity.id,
+                        displayName = entity.displayName,
+                        assetClass = entity.assetClass,
+                        currency = entity.currency,
+                        identifiers = AssetIdentifiersCodec.decode(
+                            identifiersJson = entity.identifiersJson,
+                            fallbackDisplayName = entity.displayName,
+                            fallbackAssetId = entity.id,
+                        ),
+                        hasMarketPrice = entity.currentPrice != null,
+                    )
+                }
 
                 val syncMessage = if (syncPricesAfter && updatedCount > 0 && marketPriceSyncUseCase != null) {
                     val appliedIds = toApply.map { it.assetId }.toSet()
@@ -575,11 +779,15 @@ class SettingsViewModel @Inject constructor(
                     ""
                 }
 
-                _uiState.update {
-                    it.copy(
+                _uiState.update { state ->
+                    val newIds = remainingCandidates.map { it.assetId }.toSet()
+                    state.copy(
                         identifierSuggestions = remaining,
                         selectedSuggestionAssetIds = remaining.map { s -> s.assetId }.toSet(),
-                        candidateIdentifierAssetsCount = remainingCount,
+                        candidateIdentifierAssets = remainingCandidates,
+                        candidateIdentifierAssetsCount = remainingCandidates.size,
+                        selectedCandidateAssetIds = state.selectedCandidateAssetIds.intersect(newIds),
+                        unresolvedCandidateAssetIds = state.unresolvedCandidateAssetIds.intersect(newIds),
                         identifierResolutionMessage = "Saved identifiers for $updatedCount holding${if (updatedCount == 1) "" else "s"}$syncMessage",
                     )
                 }

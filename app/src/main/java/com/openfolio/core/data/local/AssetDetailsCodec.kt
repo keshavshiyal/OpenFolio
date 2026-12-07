@@ -22,11 +22,12 @@ object AssetDetailsCodec {
         if (obj.length() == 0) return defaultForClass(assetClass)
 
         return when (assetClass) {
-            AssetClass.MUTUAL_FUND, AssetClass.NPS -> AssetParameters.MutualFund(
+            AssetClass.MUTUAL_FUND, AssetClass.NPS, AssetClass.INSURANCE -> AssetParameters.MutualFund(
                 isDebtOrHybrid = obj.optBoolean("isDebtOrHybrid", false),
                 lockInDays = obj.optLong("lockInDays", 0L),
                 exitLoadPct = obj.optBigDecimal("exitLoadPct") ?: BigDecimal.ZERO,
                 longTermHoldingDaysOverride = obj.optLong("longTermHoldingDaysOverride", -1L).takeIf { it > 0L },
+                expectedAnnualReturnPct = obj.optBigDecimal("expectedAnnualReturnPct") ?: BigDecimal.ZERO,
             )
             AssetClass.FD, AssetClass.RD, AssetClass.BOND -> AssetParameters.FixedIncome(
                 principal = obj.optBigDecimal("principal"),
@@ -34,6 +35,7 @@ object AssetDetailsCodec {
                 compounding = obj.optEnum<CompoundingFrequency>("compounding") ?: CompoundingFrequency.QUARTERLY,
                 startDate = obj.optLocalDate("startDate"),
                 maturityDate = obj.optLocalDate("maturityDate"),
+                tenureMonths = obj.optInt("tenureMonths", 0),
                 isCumulative = obj.optBoolean("isCumulative", assetClass != AssetClass.BOND),
                 tdsDeducted = obj.optBigDecimal("tdsDeducted") ?: BigDecimal.ZERO,
                 prematurePenaltyPct = obj.optBigDecimal("prematurePenaltyPct") ?: BigDecimal.ZERO,
@@ -56,9 +58,11 @@ object AssetDetailsCodec {
             )
             AssetClass.HOUSE, AssetClass.LAND -> AssetParameters.RealEstate(
                 purchasePrice = obj.optBigDecimal("purchasePrice"),
+                purchaseDate = obj.optLocalDate("purchaseDate"),
                 stampDutyAndReg = obj.optBigDecimal("stampDutyAndReg") ?: BigDecimal.ZERO,
                 improvementCapex = obj.optBigDecimal("improvementCapex") ?: BigDecimal.ZERO,
                 ownershipPct = obj.optBigDecimal("ownershipPct") ?: BigDecimal("100"),
+                annualAppreciationPct = obj.optBigDecimal("annualAppreciationPct") ?: BigDecimal.ZERO,
                 areaValue = obj.optBigDecimal("areaValue"),
                 areaUnit = obj.optString("areaUnit", "SQ_FT").ifBlank { "SQ_FT" },
                 linkedLoanId = obj.optString("linkedLoanId", "").takeIf(String::isNotBlank),
@@ -107,6 +111,9 @@ object AssetDetailsCodec {
                 if (parameters.lockInDays > 0L) obj.put("lockInDays", parameters.lockInDays)
                 if (parameters.exitLoadPct > BigDecimal.ZERO) obj.put("exitLoadPct", parameters.exitLoadPct.toPlainString())
                 parameters.longTermHoldingDaysOverride?.let { obj.put("longTermHoldingDaysOverride", it) }
+                if (parameters.expectedAnnualReturnPct > BigDecimal.ZERO) {
+                    obj.put("expectedAnnualReturnPct", parameters.expectedAnnualReturnPct.toPlainString())
+                }
             }
             is AssetParameters.FixedIncome -> {
                 parameters.principal?.let { obj.put("principal", it.toPlainString()) }
@@ -114,6 +121,7 @@ object AssetDetailsCodec {
                 obj.put("compounding", parameters.compounding.name)
                 parameters.startDate?.let { obj.put("startDate", it.toString()) }
                 parameters.maturityDate?.let { obj.put("maturityDate", it.toString()) }
+                if (parameters.tenureMonths > 0) obj.put("tenureMonths", parameters.tenureMonths)
                 obj.put("isCumulative", parameters.isCumulative)
                 if (parameters.tdsDeducted > BigDecimal.ZERO) obj.put("tdsDeducted", parameters.tdsDeducted.toPlainString())
                 if (parameters.prematurePenaltyPct > BigDecimal.ZERO) obj.put("prematurePenaltyPct", parameters.prematurePenaltyPct.toPlainString())
@@ -137,9 +145,13 @@ object AssetDetailsCodec {
             }
             is AssetParameters.RealEstate -> {
                 parameters.purchasePrice?.let { obj.put("purchasePrice", it.toPlainString()) }
+                parameters.purchaseDate?.let { obj.put("purchaseDate", it.toString()) }
                 if (parameters.stampDutyAndReg > BigDecimal.ZERO) obj.put("stampDutyAndReg", parameters.stampDutyAndReg.toPlainString())
                 if (parameters.improvementCapex > BigDecimal.ZERO) obj.put("improvementCapex", parameters.improvementCapex.toPlainString())
                 obj.put("ownershipPct", parameters.ownershipPct.toPlainString())
+                if (parameters.annualAppreciationPct > BigDecimal.ZERO) {
+                    obj.put("annualAppreciationPct", parameters.annualAppreciationPct.toPlainString())
+                }
                 parameters.areaValue?.let { obj.put("areaValue", it.toPlainString()) }
                 obj.put("areaUnit", parameters.areaUnit)
                 parameters.linkedLoanId?.let { obj.put("linkedLoanId", it) }
@@ -180,6 +192,8 @@ object AssetDetailsCodec {
     }
 
     private fun defaultForClass(assetClass: AssetClass): AssetParameters = when (assetClass) {
+        AssetClass.FD, AssetClass.RD -> AssetParameters.FixedIncome(isCumulative = true)
+        AssetClass.BOND -> AssetParameters.FixedIncome(isCumulative = false)
         AssetClass.PPF -> AssetParameters.ProvidentFund(annualRatePct = BigDecimal("7.1"))
         AssetClass.EPF -> AssetParameters.ProvidentFund(annualRatePct = BigDecimal("8.25"))
         AssetClass.VEHICLE -> AssetParameters.Vehicle()
@@ -188,6 +202,8 @@ object AssetDetailsCodec {
         AssetClass.HOUSE, AssetClass.LAND -> AssetParameters.RealEstate()
         AssetClass.LOAN -> AssetParameters.Liability(isRevolving = false)
         AssetClass.CREDIT_CARD -> AssetParameters.Liability(isRevolving = true)
+        AssetClass.NPS, AssetClass.INSURANCE -> AssetParameters.MutualFund()
+        AssetClass.OTHER -> AssetParameters.Custom()
         else -> AssetParameters.None
     }
 

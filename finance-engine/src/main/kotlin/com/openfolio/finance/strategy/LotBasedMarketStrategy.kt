@@ -4,6 +4,7 @@ import com.openfolio.finance.math.BigDecimalMath
 import com.openfolio.finance.model.AssetParameters
 import com.openfolio.finance.model.AssetValuationSummary
 import com.openfolio.finance.model.CalculatedLot
+import com.openfolio.finance.model.CompoundingFrequency
 import com.openfolio.finance.model.EngineAsset
 import com.openfolio.finance.model.EngineAssetClass
 import com.openfolio.finance.model.EngineAssetStatus
@@ -434,6 +435,9 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
             latestValuation = latestValuation,
             latestTxnValuation = latestTxnValuation,
             marketQuote = marketQuote,
+            activeLots = activeLots,
+            asOfDate = asOfDate,
+            internalScale = internalScale,
         )
 
         val effectiveUnitPrice = resolvedPriceAndSource.unitPrice
@@ -514,7 +518,16 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
             asOfDate = asOfDate,
         )
 
-        val sgbAccruedInterest = computeSgbAccruedInterest(sgbParams, finalQuantity, asOfDate)
+        val earliestBuyDate = relevantTxns
+            .filter { it.type == EngineTransactionType.BUY || it.type == EngineTransactionType.TRANSFER_IN }
+            .minOfOrNull { it.tradeDate }
+        val sgbAccruedInterest = computeSgbAccruedInterest(
+            sgbParams = sgbParams,
+            quantityGrams = finalQuantity,
+            fallbackIssuePrice = averageCost.takeIf { it > BigDecimal.ZERO },
+            fallbackIssueDate = earliestBuyDate,
+            asOfDate = asOfDate,
+        )
 
         val staleness = StrategySupport.evaluateMarketQuoteStaleness(
             assetClass = asset.assetClass,
@@ -723,6 +736,9 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
         latestValuation: EngineValuationPoint?,
         latestTxnValuation: EngineTransaction?,
         marketQuote: MarketQuote?,
+        activeLots: List<MutableLot> = emptyList(),
+        asOfDate: LocalDate = LocalDate.now(),
+        internalScale: Int = 12,
     ): ResolvedPrice {
         marketQuote?.unitPrice?.takeIf { it > BigDecimal.ZERO }?.let { price ->
             return ResolvedPrice(price, ValuationMethod.MARKET_QUOTE, marketQuote.source, marketQuote.asOfTimestampMillis)
@@ -755,20 +771,44 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
                 return ResolvedPrice(txnUnitPrice, ValuationMethod.VALUATION_SNAPSHOT, "TRANSACTION", latestTxnValuation.createdAt)
             }
         }
+        val expectedRate = (asset.parameters as? AssetParameters.MutualFund)?.expectedAnnualReturnPct
+            ?: (asset.parameters as? AssetParameters.Custom)?.annualRatePct
+        if (asset.assetClass in setOf(EngineAssetClass.NPS, EngineAssetClass.INSURANCE, EngineAssetClass.OTHER) &&
+            expectedRate != null &&
+            expectedRate > BigDecimal.ZERO &&
+            finalQuantity > BigDecimal.ZERO &&
+            activeLots.isNotEmpty()
+        ) {
+            val projectedTotal = activeLots.fold(BigDecimal.ZERO) { acc, lot ->
+                val principal = lot.remainingQuantity.multiply(lot.costPerUnit)
+                val factor = if (asOfDate.isAfter(lot.acquiredDate)) {
+                    BigDecimalMath.compoundFactor(expectedRate, CompoundingFrequency.ANNUAL, lot.acquiredDate, asOfDate)
+                } else {
+                    BigDecimal.ONE
+                }
+                acc.add(principal.multiply(factor, BigDecimalMath.CALC_CONTEXT))
+            }
+            if (projectedTotal > BigDecimal.ZERO) {
+                val unitPrice = projectedTotal.divide(finalQuantity, internalScale, RoundingMode.HALF_UP)
+                return ResolvedPrice(unitPrice, ValuationMethod.FIXED_INCOME_ACCRUAL, "EXPECTED_RETURN_MODEL", null)
+            }
+        }
         return ResolvedPrice(null, ValuationMethod.COST_BASIS_FALLBACK, null, null)
     }
 
     private fun computeSgbAccruedInterest(
         sgbParams: AssetParameters.SovereignGoldBond?,
         quantityGrams: BigDecimal,
+        fallbackIssuePrice: BigDecimal?,
+        fallbackIssueDate: LocalDate?,
         asOfDate: LocalDate,
     ): BigDecimal {
-        val issuePrice = sgbParams?.issuePricePerGram ?: return BigDecimal.ZERO
-        val issueDate = sgbParams.issueDate ?: return BigDecimal.ZERO
+        val issuePrice = sgbParams?.issuePricePerGram ?: fallbackIssuePrice ?: return BigDecimal.ZERO
+        val issueDate = sgbParams?.issueDate ?: fallbackIssueDate ?: return BigDecimal.ZERO
         if (quantityGrams <= BigDecimal.ZERO || issuePrice <= BigDecimal.ZERO || !asOfDate.isAfter(issueDate)) {
             return BigDecimal.ZERO
         }
-        val effectiveDate = sgbParams.maturityDate?.let { minOf(asOfDate, it) } ?: asOfDate
+        val effectiveDate = sgbParams?.maturityDate?.let { minOf(asOfDate, it) } ?: asOfDate
         // Find most recent semi-annual coupon anniversary since issueDate
         var lastCouponDate = issueDate
         while (!lastCouponDate.plusMonths(6).isAfter(effectiveDate)) {
@@ -776,7 +816,7 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
         }
         val daysSinceCoupon = ChronoUnit.DAYS.between(lastCouponDate, effectiveDate).coerceAtLeast(0L)
         val nominalPrincipal = quantityGrams.multiply(issuePrice)
-        val annualRate = sgbParams.couponRatePct.divide(BigDecimalMath.HUNDRED, BigDecimalMath.CALC_CONTEXT)
+        val annualRate = (sgbParams?.couponRatePct ?: BigDecimal("2.5")).divide(BigDecimalMath.HUNDRED, BigDecimalMath.CALC_CONTEXT)
         return nominalPrincipal
             .multiply(annualRate, BigDecimalMath.CALC_CONTEXT)
             .multiply(BigDecimal.valueOf(daysSinceCoupon), BigDecimalMath.CALC_CONTEXT)

@@ -577,4 +577,100 @@ class SettingsViewModelTest {
         advanceUntilIdle()
         assertEquals("Gemini key missing", viewModel.uiState.value.identifierResolutionError)
     }
+
+    @Test
+    fun candidateListSelectionManualIdentifierSaveAndAmfiSearchWorkTogether() = runTest {
+        val resolver = mock<com.openfolio.core.domain.market.ResolveAssetIdentifiersUseCase>()
+        val syncUseCase = mock<com.openfolio.core.domain.market.MarketPriceSyncUseCase>()
+        whenever(syncUseCase.syncState).thenReturn(MutableStateFlow(com.openfolio.core.domain.market.MarketSyncState()))
+
+        val stockEntity = com.openfolio.core.data.local.entity.AssetEntity(
+            id = "a_stock",
+            assetClass = com.openfolio.core.data.local.entity.AssetClass.STOCK,
+            displayName = "Tata Motors",
+        )
+        val mfEntity = com.openfolio.core.data.local.entity.AssetEntity(
+            id = "a_mf",
+            assetClass = com.openfolio.core.data.local.entity.AssetClass.MUTUAL_FUND,
+            displayName = "Parag Parikh Flexi Cap",
+        )
+        whenever(resolver.findCandidateAssets(includeUnquotedWithPartialId = true))
+            .thenReturn(listOf(stockEntity, mfEntity))
+            .thenReturn(listOf(mfEntity))
+        whenever(resolver.resolveIdentifiers(mode = com.openfolio.core.domain.market.IdentifierLookupMode.PUBLIC_CATALOG, targetAssetIds = setOf("a_stock")))
+            .thenReturn(
+                Result.success(
+                    com.openfolio.core.domain.market.IdentifierResolutionResult(
+                        suggestions = emptyList(),
+                        scannedAssetCount = 1,
+                        statusMessage = "No additional identifiers found for 1 holding.",
+                    ),
+                ),
+            )
+        whenever(
+            resolver.saveManualIdentifiers(
+                assetId = "a_stock",
+                isin = null,
+                ticker = "TATAMOTORS",
+                yahooSymbol = "TATAMOTORS.NS",
+                amfiSchemeCode = null,
+                coingeckoId = null,
+            ),
+        ).thenReturn(true)
+        whenever(syncUseCase.syncPortfolioPrices(forceRefresh = true, targetAssetIds = setOf("a_stock")))
+            .thenReturn(com.openfolio.core.domain.market.MarketSyncSummary(updatedCount = 1, statusMessage = "Updated 1 holding"))
+        whenever(resolver.searchAmfiSchemes("Parag", 15)).thenReturn(
+            listOf(
+                com.openfolio.core.data.remote.market.AmfiSchemeQuote(
+                    schemeCode = "122639",
+                    isinPrimary = "INF879O01027",
+                    isinReinvestment = null,
+                    schemeName = "Parag Parikh Flexi Cap Fund Direct Growth",
+                    nav = java.math.BigDecimal("88.50"),
+                    navDate = java.time.LocalDate.of(2026, 12, 6),
+                ),
+            ),
+        )
+
+        val viewModel = SettingsViewModel(
+            settingsRepository = repository,
+            databaseExporter = databaseExporter,
+            context = context,
+            ioDispatcher = testDispatcher,
+            marketPriceSyncUseCase = syncUseCase,
+            resolveAssetIdentifiersUseCase = resolver,
+        )
+        advanceUntilIdle()
+
+        assertEquals(2, viewModel.uiState.value.candidateIdentifierAssets.size)
+        assertEquals(setOf("a_stock", "a_mf"), viewModel.uiState.value.selectedCandidateAssetIds)
+
+        // Deselect MF and scan only stock
+        viewModel.toggleCandidateAssetSelection("a_mf")
+        assertEquals(setOf("a_stock"), viewModel.uiState.value.selectedCandidateAssetIds)
+
+        viewModel.resolveMissingIdentifiers(com.openfolio.core.domain.market.IdentifierLookupMode.PUBLIC_CATALOG)
+        advanceUntilIdle()
+        assertEquals(setOf("a_stock"), viewModel.uiState.value.unresolvedCandidateAssetIds)
+
+        // Search AMFI catalog and save manual identifier
+        viewModel.searchAmfiSchemes("Parag")
+        advanceUntilIdle()
+        assertEquals("122639", viewModel.uiState.value.amfiSearchResults.single().schemeCode)
+
+        viewModel.saveManualAssetIdentifier(
+            assetId = "a_stock",
+            isin = null,
+            ticker = "TATAMOTORS",
+            yahooSymbol = "TATAMOTORS.NS",
+            amfiSchemeCode = null,
+            coingeckoId = null,
+            syncPriceAfter = true,
+        )
+        advanceUntilIdle()
+
+        assertEquals(1, viewModel.uiState.value.candidateIdentifierAssetsCount)
+        assertFalse("a_stock" in viewModel.uiState.value.unresolvedCandidateAssetIds)
+        assertTrue(viewModel.uiState.value.identifierResolutionMessage?.contains("Updated 1 holding") == true)
+    }
 }

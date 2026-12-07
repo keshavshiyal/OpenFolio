@@ -43,7 +43,11 @@ class GeminiAiProvider internal constructor(
     internal class GeminiApiHttpException(
         val statusCode: Int,
         message: String,
+        val isHardQuota: Boolean = false,
     ) : IOException(message)
+
+    @Volatile
+    private var groundingQuotaBlocked: Boolean = false
 
     internal data class ParsedAiResponse(
         val drafts: List<DraftTransactionEntity>,
@@ -236,6 +240,7 @@ class GeminiAiProvider internal constructor(
                         throw GeminiApiHttpException(
                             statusCode = httpResult.statusCode,
                             message = parseHttpErrorMessage(httpResult.statusCode, httpResult.body),
+                            isHardQuota = httpResult.statusCode == 429 && isHardQuotaExhausted(httpResult.body),
                         )
                     }
                     parseGenerateContentResponseJson(httpResult.body, documentId)
@@ -279,28 +284,40 @@ class GeminiAiProvider internal constructor(
                     AiExtractionCodec.parseIdentifierLookupResponse(text)
                 } else {
                     val endpointUrl = buildEndpointUrl(resolvedModelName)
-                    val groundedBody = buildGenerateContentRequestJson(
-                        modelName = resolvedModelName,
-                        systemPrompt = systemPrompt,
-                        userPrompt = userPrompt,
-                        useGoogleSearchGrounding = true,
-                    )
-                    var httpResult = httpPostFn?.invoke(endpointUrl, apiKey, groundedBody)
-                        ?: AiExtractionCodec.executeHttpPost(
-                            endpointUrl = endpointUrl,
-                            headers = mapOf("x-goog-api-key" to apiKey),
-                            requestBody = groundedBody,
-                        ).let { HttpPostResult(it.statusCode, it.body) }
+                    var groundedSuccess: HttpPostResult? = null
 
-                    // Fallback to standard JSON-mode if model/endpoint rejects search grounding tool
-                    if (httpResult.statusCode == 400) {
+                    if (!groundingQuotaBlocked) {
+                        val groundedBody = buildGenerateContentRequestJson(
+                            modelName = resolvedModelName,
+                            systemPrompt = systemPrompt,
+                            userPrompt = userPrompt,
+                            useGoogleSearchGrounding = true,
+                        )
+                        val groundedResult = httpPostFn?.invoke(endpointUrl, apiKey, groundedBody)
+                            ?: AiExtractionCodec.executeHttpPost(
+                                endpointUrl = endpointUrl,
+                                headers = mapOf("x-goog-api-key" to apiKey),
+                                requestBody = groundedBody,
+                            ).let { HttpPostResult(it.statusCode, it.body) }
+
+                        if (groundedResult.statusCode in GROUNDING_FALLBACK_STATUS_CODES) {
+                            if (groundedResult.statusCode == 403 || groundedResult.statusCode == 429) {
+                                groundingQuotaBlocked = true
+                            }
+                        } else {
+                            groundedSuccess = groundedResult
+                        }
+                    }
+
+                    // Fallback to standard JSON mode if search grounding is unsupported or quota-restricted (400/403/429)
+                    var httpResult: HttpPostResult = groundedSuccess ?: run {
                         val plainBody = buildGenerateContentRequestJson(
                             modelName = resolvedModelName,
                             systemPrompt = systemPrompt,
                             userPrompt = userPrompt,
                             useGoogleSearchGrounding = false,
                         )
-                        httpResult = httpPostFn?.invoke(endpointUrl, apiKey, plainBody)
+                        httpPostFn?.invoke(endpointUrl, apiKey, plainBody)
                             ?: AiExtractionCodec.executeHttpPost(
                                 endpointUrl = endpointUrl,
                                 headers = mapOf("x-goog-api-key" to apiKey),
@@ -308,10 +325,35 @@ class GeminiAiProvider internal constructor(
                             ).let { HttpPostResult(it.statusCode, it.body) }
                     }
 
+                    // If selected model has hard zero-quota (e.g., Pro/Hydrogen free-tier limit: 0), try Flash/Lite fallback
+                    if (httpResult.statusCode == 429 && isHardQuotaExhausted(httpResult.body)) {
+                        for (fallbackModel in IDENTIFIER_FALLBACK_MODELS) {
+                            if (fallbackModel.equals(resolvedModelName, ignoreCase = true)) continue
+                            val fallbackUrl = buildEndpointUrl(fallbackModel)
+                            val fallbackBody = buildGenerateContentRequestJson(
+                                modelName = fallbackModel,
+                                systemPrompt = systemPrompt,
+                                userPrompt = userPrompt,
+                                useGoogleSearchGrounding = false,
+                            )
+                            val fallbackResult = httpPostFn?.invoke(fallbackUrl, apiKey, fallbackBody)
+                                ?: AiExtractionCodec.executeHttpPost(
+                                    endpointUrl = fallbackUrl,
+                                    headers = mapOf("x-goog-api-key" to apiKey),
+                                    requestBody = fallbackBody,
+                                ).let { HttpPostResult(it.statusCode, it.body) }
+                            httpResult = fallbackResult
+                            if (fallbackResult.statusCode in 200..299 || !isHardQuotaExhausted(fallbackResult.body)) {
+                                break
+                            }
+                        }
+                    }
+
                     if (httpResult.statusCode !in 200..299) {
                         throw GeminiApiHttpException(
                             statusCode = httpResult.statusCode,
                             message = parseHttpErrorMessage(httpResult.statusCode, httpResult.body),
+                            isHardQuota = httpResult.statusCode == 429 && isHardQuotaExhausted(httpResult.body),
                         )
                     }
                     val (text, _) = extractCandidateText(httpResult.body)
@@ -362,9 +404,23 @@ class GeminiAiProvider internal constructor(
     internal fun isRetryableError(error: Throwable): Boolean {
         val chain = generateSequence(error) { it.cause }.toList()
         if (chain.any { it is GeminiApiHttpException }) {
-            return chain.filterIsInstance<GeminiApiHttpException>().any { it.statusCode in RETRYABLE_HTTP_STATUS_CODES }
+            return chain.filterIsInstance<GeminiApiHttpException>().any {
+                it.statusCode in RETRYABLE_HTTP_STATUS_CODES && !it.isHardQuota
+            }
         }
         return AiExtractionCodec.isRetryableError(error)
+    }
+
+    internal fun isHardQuotaExhausted(responseBody: String): Boolean {
+        val lower = responseBody.lowercase()
+        if (lower.contains("limit: 0") || lower.contains("limit:0")) return true
+        val looksPerMinute = lower.contains("perminute") ||
+            lower.contains("per_minute") ||
+            lower.contains("requests_per_min") ||
+            lower.contains("tokens_per_min")
+        if (looksPerMinute) return false
+        return lower.contains("exceeded your current quota") &&
+            (lower.contains("plan and billing") || lower.contains("billing details"))
     }
 
     internal fun parseJsonResponse(
@@ -395,6 +451,8 @@ class GeminiAiProvider internal constructor(
         private const val FINISH_REASON_STOP = "STOP"
         private const val FINISH_REASON_MAX_TOKENS = "MAX_TOKENS"
         private val RETRYABLE_HTTP_STATUS_CODES = setOf(429, 500, 502, 503, 504)
+        private val GROUNDING_FALLBACK_STATUS_CODES = setOf(400, 403, 429)
+        private val IDENTIFIER_FALLBACK_MODELS = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")
         private val BLOCKED_FINISH_REASONS = setOf(
             "SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY",
         )

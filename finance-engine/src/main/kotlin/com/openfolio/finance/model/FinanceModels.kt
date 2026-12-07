@@ -121,6 +121,7 @@ sealed interface AssetParameters {
         val lockInDays: Long = 0L,
         val exitLoadPct: BigDecimal = BigDecimal.ZERO,
         val longTermHoldingDaysOverride: Long? = null,
+        val expectedAnnualReturnPct: BigDecimal = BigDecimal.ZERO,
     ) : AssetParameters
 
     data class FixedIncome(
@@ -129,6 +130,7 @@ sealed interface AssetParameters {
         val compounding: CompoundingFrequency = CompoundingFrequency.QUARTERLY,
         val startDate: LocalDate? = null,
         val maturityDate: LocalDate? = null,
+        val tenureMonths: Int = 0,
         val isCumulative: Boolean = true,
         val tdsDeducted: BigDecimal = BigDecimal.ZERO,
         val prematurePenaltyPct: BigDecimal = BigDecimal.ZERO,
@@ -153,9 +155,11 @@ sealed interface AssetParameters {
 
     data class RealEstate(
         val purchasePrice: BigDecimal? = null,
+        val purchaseDate: LocalDate? = null,
         val stampDutyAndReg: BigDecimal = BigDecimal.ZERO,
         val improvementCapex: BigDecimal = BigDecimal.ZERO,
         val ownershipPct: BigDecimal = BigDecimal("100"),
+        val annualAppreciationPct: BigDecimal = BigDecimal.ZERO,
         val areaValue: BigDecimal? = null,
         val areaUnit: String = "SQ_FT",
         val linkedLoanId: String? = null,

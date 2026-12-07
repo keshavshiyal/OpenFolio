@@ -30,7 +30,8 @@ class DepreciatingAssetStrategy : AssetCalculationStrategy {
         asOfDate: LocalDate,
         fxRateToBase: BigDecimal,
     ): AssetValuationSummary {
-        val params = asset.parameters as? AssetParameters.Vehicle
+        val vehicleParams = asset.parameters as? AssetParameters.Vehicle
+        val customParams = asset.parameters as? AssetParameters.Custom
         val relevantTxns = transactions
             .filter { !it.tradeDate.isAfter(asOfDate) }
             .sortedWith(compareBy<EngineTransaction> { it.tradeDate }.thenBy { it.createdAt }.thenBy { it.id })
@@ -40,7 +41,7 @@ class DepreciatingAssetStrategy : AssetCalculationStrategy {
         val charges = relevantTxns.filter { it.type in setOf(EngineTransactionType.FEE, EngineTransactionType.TAX, EngineTransactionType.CHARGE) }
 
         val totalCost = if (relevantTxns.isEmpty()) {
-            params?.purchasePrice ?: asset.totalInvested
+            vehicleParams?.purchasePrice ?: asset.totalInvested
         } else {
             buys.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.netAmount) }
         }.setScale(2, RoundingMode.HALF_UP)
@@ -49,10 +50,17 @@ class DepreciatingAssetStrategy : AssetCalculationStrategy {
         val totalCharges = charges.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.netAmount) }.setScale(2, RoundingMode.HALF_UP)
         val isSold = relevantTxns.isNotEmpty() && sells.isNotEmpty()
 
-        val purchaseDate = params?.purchaseDate ?: buys.minOfOrNull { it.tradeDate } ?: asOfDate
-        val salvageFloorPct = params?.salvageFloorPct ?: BigDecimal("10")
+        val purchaseDate = vehicleParams?.purchaseDate ?: buys.minOfOrNull { it.tradeDate } ?: asOfDate
+        val salvageFloorPct = vehicleParams?.salvageFloorPct
+            ?: customParams?.salvageFloorPct
+            ?: BigDecimal("10")
         val salvageValue = totalCost.multiply(salvageFloorPct)
             .divide(BigDecimalMath.HUNDRED, 2, RoundingMode.HALF_UP)
+        val resolvedMethod = vehicleParams?.depreciationMethod
+            ?: if (customParams != null) DepreciationMethod.DECLINING_BALANCE else DepreciationMethod.IDV_SLAB
+        val resolvedAnnualRate = vehicleParams?.annualDepreciationRatePct
+            ?: customParams?.depreciationRatePct
+            ?: BigDecimal("15")
 
         val latestVal = StrategySupport.resolveLatestValuation(valuations, asOfDate)
         val latestTxnVal = relevantTxns.lastOrNull { it.type == EngineTransactionType.VALUATION }
@@ -91,16 +99,16 @@ class DepreciatingAssetStrategy : AssetCalculationStrategy {
                 priceSource = "TRANSACTION"
                 priceUpdatedAt = latestTxnVal.createdAt
             }
-            totalCost > BigDecimal.ZERO && params?.depreciationMethod != DepreciationMethod.MANUAL_ONLY -> {
+            totalCost > BigDecimal.ZERO && resolvedMethod != DepreciationMethod.MANUAL_ONLY -> {
                 method = ValuationMethod.DEPRECIATION_MODEL
-                priceSource = (params?.depreciationMethod ?: DepreciationMethod.IDV_SLAB).name
+                priceSource = resolvedMethod.name
                 currentValue = computeDepreciatedValue(
                     purchaseCost = totalCost,
                     salvageValue = salvageValue,
                     purchaseDate = purchaseDate,
                     asOfDate = asOfDate,
-                    depMethod = params?.depreciationMethod ?: DepreciationMethod.IDV_SLAB,
-                    annualRatePct = params?.annualDepreciationRatePct ?: BigDecimal("15"),
+                    depMethod = resolvedMethod,
+                    annualRatePct = resolvedAnnualRate,
                 )
             }
             else -> {
@@ -115,7 +123,7 @@ class DepreciatingAssetStrategy : AssetCalculationStrategy {
             currentValue.subtract(finalInvested).setScale(2, RoundingMode.HALF_UP)
         } else null
         val netReturn = (unrealizedPnL ?: BigDecimal.ZERO).add(realizedPnL).subtract(totalCharges).setScale(2, RoundingMode.HALF_UP)
-        val reminderInterval = if (params?.depreciationMethod == DepreciationMethod.MANUAL_ONLY) {
+        val reminderInterval = if (resolvedMethod == DepreciationMethod.MANUAL_ONLY) {
             StrategySupport.REAL_ESTATE_REMINDER_DAYS
         } else {
             StrategySupport.VEHICLE_AUTO_REMINDER_DAYS
@@ -129,7 +137,7 @@ class DepreciatingAssetStrategy : AssetCalculationStrategy {
                 earliestTxnDate = purchaseDate,
                 asOfDate = asOfDate,
                 intervalDays = reminderInterval,
-                snoozeUntil = params?.snoozeReminderUntil,
+                snoozeUntil = vehicleParams?.snoozeReminderUntil,
             )
         }
 

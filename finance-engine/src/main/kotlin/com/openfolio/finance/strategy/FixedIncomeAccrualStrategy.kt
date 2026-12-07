@@ -94,6 +94,7 @@ class FixedIncomeAccrualStrategy(
         fxRateToBase: BigDecimal,
     ): AssetValuationSummary {
         val params = asset.parameters as? AssetParameters.FixedIncome
+        val customParams = asset.parameters as? AssetParameters.Custom
         val buys = relevantTxns.filter {
             it.type == EngineTransactionType.BUY || it.type == EngineTransactionType.TRANSFER_IN
         }
@@ -113,16 +114,28 @@ class FixedIncomeAccrualStrategy(
         val totalCharges = chargeTxns.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.netAmount) }
 
         val snapshotPrincipal = if (relevantTxns.isEmpty()) asset.totalInvested else BigDecimal.ZERO
-        val activePrincipal = (params?.principal ?: if (relevantTxns.isEmpty()) snapshotPrincipal else totalBought.subtract(totalSold))
-            .max(BigDecimal.ZERO)
-            .setScale(2, RoundingMode.HALF_UP)
+        val ledgerPrincipal = totalBought.subtract(totalSold)
+        val activePrincipal = when {
+            relevantTxns.isNotEmpty() && totalBought > BigDecimal.ZERO -> ledgerPrincipal
+            params?.principal != null -> params.principal
+            else -> snapshotPrincipal
+        }.max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP)
 
         val isClosed = relevantTxns.isNotEmpty() && totalBought > BigDecimal.ZERO && totalSold >= totalBought
         val startDate = params?.startDate ?: buys.minOfOrNull { it.tradeDate } ?: asOfDate
         val maturityDate = params?.maturityDate
-        val effectiveDate = maturityDate?.let { minOf(asOfDate, it) } ?: asOfDate
+            ?: if (params != null && params.tenureMonths > 0) {
+                startDate.plusMonths(params.tenureMonths.toLong())
+            } else {
+                null
+            }
+        val effectiveDate = if (params?.autoRenew == true) {
+            asOfDate
+        } else {
+            maturityDate?.let { minOf(asOfDate, it) } ?: asOfDate
+        }
 
-        val ratePct = params?.annualRatePct ?: BigDecimal.ZERO
+        val ratePct = params?.annualRatePct ?: customParams?.annualRatePct ?: BigDecimal.ZERO
         val compounding = params?.compounding ?: CompoundingFrequency.QUARTERLY
         val isCumulative = params?.isCumulative ?: true
         val tdsDeducted = params?.tdsDeducted ?: BigDecimal.ZERO
@@ -289,8 +302,18 @@ class FixedIncomeAccrualStrategy(
         val totalWithdrawn = withdrawals.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.netAmount) }
         val netPrincipal = totalDeposited.subtract(totalWithdrawn).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP)
 
+        val firstDepositDate = deposits.minOfOrNull { it.tradeDate } ?: params?.startDate
         val maturityDate = params?.maturityDate
-        val effectiveDate = maturityDate?.let { minOf(asOfDate, it) } ?: asOfDate
+            ?: if (params != null && params.tenureMonths > 0 && firstDepositDate != null) {
+                firstDepositDate.plusMonths(params.tenureMonths.toLong())
+            } else {
+                null
+            }
+        val effectiveDate = if (params?.autoRenew == true) {
+            asOfDate
+        } else {
+            maturityDate?.let { minOf(asOfDate, it) } ?: asOfDate
+        }
         val ratePct = params?.annualRatePct ?: BigDecimal.ZERO
         val compounding = params?.compounding ?: CompoundingFrequency.QUARTERLY
         val tdsDeducted = params?.tdsDeducted ?: BigDecimal.ZERO

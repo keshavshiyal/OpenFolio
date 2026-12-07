@@ -3,6 +3,7 @@ package com.openfolio.finance.strategy
 import com.openfolio.finance.math.BigDecimalMath
 import com.openfolio.finance.model.AssetParameters
 import com.openfolio.finance.model.AssetValuationSummary
+import com.openfolio.finance.model.CompoundingFrequency
 import com.openfolio.finance.model.EngineAsset
 import com.openfolio.finance.model.EngineAssetClass
 import com.openfolio.finance.model.EngineAssetStatus
@@ -119,6 +120,22 @@ class AppraisalAndMetalStrategy(
                 priceSource = "TRANSACTION"
                 priceUpdatedAt = latestTxnVal.createdAt
                 latestTxnVal.netAmount
+            }
+            params != null && params.annualAppreciationPct > BigDecimal.ZERO && rawCostBasis > BigDecimal.ZERO -> {
+                val startDate = params.purchaseDate ?: buys.minOfOrNull { it.tradeDate } ?: asOfDate
+                hasAppraisal = true
+                priceSource = "APPRECIATION_MODEL"
+                if (asOfDate.isAfter(startDate)) {
+                    val factor = BigDecimalMath.compoundFactor(
+                        annualRatePct = params.annualAppreciationPct,
+                        compounding = CompoundingFrequency.ANNUAL,
+                        startDate = startDate,
+                        endDate = asOfDate,
+                    )
+                    rawCostBasis.multiply(factor, BigDecimalMath.CALC_CONTEXT)
+                } else {
+                    rawCostBasis
+                }
             }
             else -> rawCostBasis
         }

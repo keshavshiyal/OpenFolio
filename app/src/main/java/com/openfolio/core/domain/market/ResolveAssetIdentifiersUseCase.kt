@@ -10,6 +10,7 @@ import com.openfolio.core.data.remote.ai.AiAssetLookupQuery
 import com.openfolio.core.data.remote.ai.IdentifierLookupAiProvider
 import com.openfolio.core.data.remote.market.AmfiNavIndex
 import com.openfolio.core.data.remote.market.AmfiNavIndexStore
+import com.openfolio.core.data.remote.market.AmfiSchemeQuote
 import com.openfolio.core.data.remote.market.CryptoPriceProvider
 import com.openfolio.core.data.remote.market.MarketHttpClient
 import com.openfolio.core.data.repository.SettingsRepository
@@ -199,6 +200,46 @@ class ResolveAssetIdentifiersUseCase(
         return updatedCount
     }
 
+    suspend fun saveManualIdentifiers(
+        assetId: String,
+        isin: String? = null,
+        ticker: String? = null,
+        yahooSymbol: String? = null,
+        amfiSchemeCode: String? = null,
+        coingeckoId: String? = null,
+        exchange: String? = null,
+    ): Boolean {
+        val existing = assetRepository.getAssetByIdOnce(assetId) ?: return false
+        val merged = AssetIdentifiersCodec.merge(
+            existingJson = existing.identifiersJson,
+            isin = isin,
+            ticker = ticker,
+            yahooSymbol = yahooSymbol,
+            amfiSchemeCode = amfiSchemeCode,
+            coingeckoId = coingeckoId,
+            exchange = exchange,
+        )
+        if (merged == existing.identifiersJson) return false
+        assetRepository.updateAsset(
+            existing.copy(
+                identifiersJson = merged,
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+        return true
+    }
+
+    suspend fun searchAmfiSchemes(query: String, limit: Int = 15): List<AmfiSchemeQuote> {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return emptyList()
+        val index = if (connectivityChecker.isConnected()) {
+            amfiNavIndexStore.getOrRefreshIndex(forceRefresh = false).getOrNull()
+        } else {
+            null
+        }
+        return index?.search(trimmed, limit) ?: amfiNavIndexStore.searchCachedSchemes(trimmed, limit)
+    }
+
     private suspend fun resolveViaAiAndVerify(candidates: List<AssetEntity>): List<AssetIdentifierSuggestion> {
         val providerType = settingsRepository.getAiProviderType()
         val apiKey = settingsRepository.getActiveApiKey().trim()
@@ -214,7 +255,8 @@ class ResolveAssetIdentifiersUseCase(
         }
 
         val allMatches = mutableMapOf<String, AiAssetIdentifierMatch>()
-        for (batch in candidates.chunked(AI_BATCH_SIZE)) {
+        for ((batchIdx, batch) in candidates.chunked(AI_BATCH_SIZE).withIndex()) {
+            if (batchIdx > 0) delayFn(LOOKUP_SPACING_MS)
             val queries = batch.map { asset ->
                 val ids = AssetIdentifiersCodec.decode(asset.identifiersJson, asset.displayName, asset.id)
                 AiAssetLookupQuery(
@@ -230,7 +272,17 @@ class ResolveAssetIdentifiersUseCase(
                 assets = queries,
                 apiKey = apiKey,
                 modelName = modelName,
-            ).getOrThrow()
+            ).getOrElse { err ->
+                val msg = err.message.orEmpty()
+                if (msg.contains("429") || msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) || msg.contains("quota", ignoreCase = true)) {
+                    throw IllegalStateException(
+                        "${providerType.displayName} API quota/rate limit reached ($msg). " +
+                            "Try switching to a Flash/Lite model in AI Settings, use free Online Catalogs below, or add identifiers manually.",
+                        err,
+                    )
+                }
+                throw err
+            }
             batchResult.forEach { match -> allMatches[match.assetId] = match }
         }
 

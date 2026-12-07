@@ -898,4 +898,100 @@ class GeminiAiProviderTest {
         assertEquals("NSE", match.exchange)
         assertEquals(95, match.confidence)
     }
+
+    @Test
+    fun lookupAssetIdentifiersFallsBackFromGrounding429ToPlainJsonWithoutRetryDelay() = runBlocking {
+        val recordedDelays = mutableListOf<Long>()
+        val requestedBodies = mutableListOf<String>()
+        val provider = GeminiAiProvider(
+            delayFn = { millis -> recordedDelays.add(millis) },
+            generateContentFn = null,
+            httpPostFn = { _, _, body ->
+                requestedBodies.add(body)
+                if (requestedBodies.size == 1) {
+                    GeminiAiProvider.HttpPostResult(
+                        429,
+                        """{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.","status":"RESOURCE_EXHAUSTED"}}""",
+                    )
+                } else {
+                    GeminiAiProvider.HttpPostResult(
+                        200,
+                        """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"[{\"assetId\":\"a1\",\"ticker\":\"TCS\",\"yahooSymbol\":\"TCS.NS\",\"exchange\":\"NSE\",\"confidence\":96}]"}]}}]}""",
+                    )
+                }
+            },
+        )
+
+        val result = provider.lookupAssetIdentifiers(
+            assets = listOf(
+                AiAssetLookupQuery(
+                    assetId = "a1",
+                    displayName = "Tata Consultancy Services",
+                    assetClass = "STOCK",
+                    currency = "INR",
+                ),
+            ),
+            apiKey = "AIza-test",
+        ).getOrThrow()
+
+        assertTrue(recordedDelays.isEmpty())
+        assertEquals(2, requestedBodies.size)
+        assertTrue(requestedBodies[0].contains("google_search"))
+        assertFalse(requestedBodies[1].contains("google_search"))
+        assertEquals("TCS.NS", result.single().yahooSymbol)
+    }
+
+    @Test
+    fun lookupAssetIdentifiersFallsBackToFlashOnHardZeroQuotaAndFailsFastWhenAllExhausted() = runBlocking {
+        val recordedDelays = mutableListOf<Long>()
+        val requestedUrls = mutableListOf<String>()
+        val provider = GeminiAiProvider(
+            delayFn = { millis -> recordedDelays.add(millis) },
+            generateContentFn = null,
+            httpPostFn = { url, _, _ ->
+                requestedUrls.add(url)
+                if (url.contains("gemini-4-hydrogen")) {
+                    GeminiAiProvider.HttpPostResult(
+                        429,
+                        """{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details. Quota exceeded for metric, limit: 0","status":"RESOURCE_EXHAUSTED"}}""",
+                    )
+                } else {
+                    GeminiAiProvider.HttpPostResult(
+                        200,
+                        """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"[{\"assetId\":\"a2\",\"coingeckoId\":\"bitcoin\",\"ticker\":\"BTC\",\"confidence\":99}]"}]}}]}""",
+                    )
+                }
+            },
+        )
+
+        val result = provider.lookupAssetIdentifiers(
+            assets = listOf(AiAssetLookupQuery("a2", "Bitcoin", "CRYPTO", "INR")),
+            apiKey = "AIza-test",
+            modelName = "gemini-4-hydrogen",
+        ).getOrThrow()
+
+        assertTrue(recordedDelays.isEmpty())
+        assertTrue(requestedUrls.any { it.contains("gemini-3.8-flash") })
+        assertEquals("bitcoin", result.single().coingeckoId)
+
+        // When every model has hard limit: 0 quota, fails fast without sleeping 14 seconds in retry loop
+        val failDelays = mutableListOf<Long>()
+        val allExhaustedProvider = GeminiAiProvider(
+            delayFn = { millis -> failDelays.add(millis) },
+            generateContentFn = null,
+            httpPostFn = { _, _, _ ->
+                GeminiAiProvider.HttpPostResult(
+                    429,
+                    """{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details. limit: 0","status":"RESOURCE_EXHAUSTED"}}""",
+                )
+            },
+        )
+        val failRes = allExhaustedProvider.lookupAssetIdentifiers(
+            assets = listOf(AiAssetLookupQuery("a2", "Bitcoin", "CRYPTO", "INR")),
+            apiKey = "AIza-test",
+            modelName = "gemini-4-hydrogen",
+        )
+        assertTrue(failRes.isFailure)
+        assertTrue(failDelays.isEmpty())
+    }
 }

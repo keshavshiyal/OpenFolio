@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Info
@@ -122,7 +123,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.openfolio.R
 import com.openfolio.core.data.local.export.CsvReportType
+import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.remote.ai.AiProviderType
+import com.openfolio.core.data.remote.market.AmfiSchemeQuote
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.data.repository.ThemeMode
 import com.openfolio.core.domain.market.AssetIdentifierSuggestion
@@ -137,6 +140,7 @@ import com.openfolio.core.ui.components.currencySymbolFor
 import com.openfolio.core.ui.components.withTabularFigures
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.assets.toDisplayTitle
+import com.openfolio.feature.settings.IdentifierCandidateAsset
 import com.openfolio.feature.settings.SettingsEvent
 import com.openfolio.feature.settings.SettingsUiState
 import com.openfolio.feature.settings.SettingsViewModel
@@ -152,6 +156,9 @@ private enum class BackupExportMode {
 
 private enum class SettingsSheet {
     CURRENCY,
+    MARKET_SYNC,
+    AI_GEMINI,
+    AI_GROK,
     IDENTIFIER_LOOKUP,
     ENCRYPTED_BACKUP,
     JSON_EXPORT,
@@ -179,7 +186,7 @@ fun SettingsScreen(
     val pendingCsvReportType by viewModel.pendingCsvReportType.collectAsStateWithLifecycle()
 
     var activeSheet by rememberSaveable { mutableStateOf<SettingsSheet?>(null) }
-    var expandedProvider by rememberSaveable { mutableStateOf<AiProviderType?>(null) }
+    var editingManualCandidateId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -377,179 +384,45 @@ fun SettingsScreen(
                 )
             }
 
-            // Section 1.5: Market Data & Live Prices
+            // Section 1.5: Market Data & Identifiers (streamlined navigation rows)
             SettingsSectionLabel(
                 icon = Icons.Filled.Sync,
-                title = "Live Market Valuation",
-                subtitle = "Keyless quotes via Yahoo, AMFI, CoinGecko & Frankfurter",
+                title = "Market Data & Identifiers",
+                subtitle = "Price sync schedule, benchmarks & holding lookup",
             )
             GroupedListCard {
-                SettingsToggleRow(
+                val marketSubtitle = remember(
+                    uiState.autoPriceSyncEnabled,
+                    uiState.priceSyncIntervalHours,
+                    uiState.lastMarketSyncAtMillis,
+                ) {
+                    val schedule = if (uiState.autoPriceSyncEnabled) {
+                        "Auto every ${uiState.priceSyncIntervalHours}h"
+                    } else {
+                        "Manual sync"
+                    }
+                    val lastSync = uiState.lastMarketSyncAtMillis?.let { ts ->
+                        java.text.DateFormat.getDateTimeInstance(
+                            java.text.DateFormat.SHORT,
+                            java.text.DateFormat.SHORT,
+                        ).format(java.util.Date(ts))
+                    }
+                    if (lastSync != null) "$schedule • Last: $lastSync" else "$schedule • Tap to sync or configure"
+                }
+
+                SettingsNavigationRow(
                     icon = Icons.Filled.Sync,
                     iconTint = colors.brand,
                     iconBg = colors.brandSubtle,
-                    title = "Auto-Sync Market Prices",
-                    subtitle = "Background WorkManager sync during market hours",
-                    checked = uiState.autoPriceSyncEnabled,
-                    onCheckedChange = viewModel::onAutoPriceSyncChanged,
+                    title = "Market Price Sync & Benchmarks",
+                    subtitle = marketSubtitle,
+                    trailingPill = when {
+                        uiState.isSyncingMarketPrices -> "Syncing"
+                        uiState.autoPriceSyncEnabled -> "Every ${uiState.priceSyncIntervalHours}h"
+                        else -> "Manual"
+                    },
+                    onClick = { activeSheet = SettingsSheet.MARKET_SYNC },
                 )
-
-                AnimatedVisibility(visible = uiState.autoPriceSyncEnabled) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "Sync Frequency",
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.content,
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                SettingsRepository.SUPPORTED_PRICE_SYNC_INTERVALS.forEach { hours ->
-                                    val selected = uiState.priceSyncIntervalHours == hours
-                                    FilterChip(
-                                        selected = selected,
-                                        onClick = { viewModel.onPriceSyncIntervalSelected(hours) },
-                                        shape = CircleShape,
-                                        label = {
-                                            Text(
-                                                text = "Every ${hours}h",
-                                                style = MaterialTheme.typography.labelSmall.withTabularFigures(),
-                                            )
-                                        },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = colors.brandSubtle,
-                                            selectedLabelColor = colors.brand,
-                                            containerColor = colors.surfaceSubtle,
-                                            labelColor = colors.content,
-                                        ),
-                                    )
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                        SettingsToggleRow(
-                            icon = Icons.Filled.Wifi,
-                            iconTint = colors.infoGlyph,
-                            iconBg = colors.infoSubtle,
-                            title = "Wi-Fi Only Sync",
-                            subtitle = "Skip background market fetches on metered cellular data",
-                            checked = uiState.priceSyncWifiOnly,
-                            onCheckedChange = viewModel::onPriceSyncWifiOnlyChanged,
-                        )
-                    }
-                }
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "Gold Price Benchmark",
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.content,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        GoldPriceBasis.entries.forEach { basis ->
-                            val selected = uiState.goldPriceBasis == basis
-                            FilterChip(
-                                selected = selected,
-                                onClick = { viewModel.onGoldPriceBasisSelected(basis) },
-                                shape = CircleShape,
-                                label = {
-                                    Text(
-                                        text = basis.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = colors.brandSubtle,
-                                    selectedLabelColor = colors.brand,
-                                    containerColor = colors.surfaceSubtle,
-                                    labelColor = colors.content,
-                                ),
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Button(
-                        onClick = viewModel::syncAllMarketPricesNow,
-                        enabled = !uiState.isSyncingMarketPrices,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.brand,
-                            contentColor = colors.onAccent,
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        if (uiState.isSyncingMarketPrices) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                color = colors.onAccent,
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Syncing Market Prices...")
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Sync Market Prices Now")
-                        }
-                    }
-
-                    val syncStatusLine = when {
-                        uiState.lastMarketSyncAtMillis != null -> {
-                            val formattedTime = java.text.DateFormat.getDateTimeInstance(
-                                java.text.DateFormat.MEDIUM,
-                                java.text.DateFormat.SHORT,
-                            ).format(java.util.Date(uiState.lastMarketSyncAtMillis!!))
-                            val suffix = uiState.lastMarketSyncSummary?.let { " • $it" }.orEmpty()
-                            "Last synced: $formattedTime$suffix"
-                        }
-                        else -> "Not synced yet. Tap above to fetch latest quotes."
-                    }
-                    Text(
-                        text = syncStatusLine,
-                        style = MaterialTheme.typography.labelSmall.withTabularFigures(),
-                        color = colors.muted,
-                    )
-
-                    SecurityNoteBanner(
-                        icon = Icons.Filled.Shield,
-                        text = "Privacy preserved: only public ticker symbols, ISINs, or CoinGecko IDs are queried. Holding quantities, invested amounts, and personal data never leave your device.",
-                    )
-                }
 
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
 
@@ -558,11 +431,11 @@ fun SettingsScreen(
                     iconTint = colors.infoGlyph,
                     iconBg = colors.infoSubtle,
                     title = "Find Missing Asset Identifiers",
-                    subtitle = "Auto-resolve ISIN, ticker & AMFI codes via AI or online catalogs",
+                    subtitle = "Resolve ISIN, ticker, AMFI & CoinGecko IDs",
                     trailingPill = if (uiState.candidateIdentifierAssetsCount > 0) {
                         "${uiState.candidateIdentifierAssetsCount} Unlinked"
                     } else {
-                        "Lookup"
+                        "All Linked"
                     },
                     onClick = {
                         viewModel.refreshIdentifierCandidateCount()
@@ -571,99 +444,61 @@ fun SettingsScreen(
                 )
             }
 
-            // Section 2: AI Extraction (BYOK)
+            // Section 2: AI Extraction (BYOK) — streamlined provider selector + config sheets
             SettingsSectionLabel(
                 icon = Icons.Filled.AutoAwesome,
                 title = "AI Extraction (BYOK)",
-                subtitle = "Select active provider and manage encrypted API keys",
+                subtitle = "Active provider & encrypted Keystore API keys",
             )
             GroupedListCard {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "Active Extraction Provider",
+                        text = "Active AI Provider",
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.content,
                     )
                     AiProviderSelector(
                         selectedProvider = uiState.aiProvider,
-                        onSelectProvider = { provider ->
-                            viewModel.onAiProviderSelected(provider)
-                            expandedProvider = provider
-                        },
+                        onSelectProvider = viewModel::onAiProviderSelected,
                     )
                 }
 
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
 
-                ByokProviderConfigSection(
-                    providerLabel = "Gemini API (BYOK)",
-                    modelSubtitle = uiState.modelName,
-                    isActive = uiState.aiProvider == AiProviderType.GEMINI,
-                    isConfigured = uiState.apiKey.isNotBlank(),
-                    expanded = expandedProvider == AiProviderType.GEMINI ||
-                        (expandedProvider == null && uiState.aiProvider == AiProviderType.GEMINI && uiState.apiKey.isBlank()),
-                    onToggleExpand = {
-                        expandedProvider = if (expandedProvider == AiProviderType.GEMINI) null else AiProviderType.GEMINI
+                SettingsNavigationRow(
+                    icon = Icons.Filled.Key,
+                    iconTint = if (uiState.aiProvider == AiProviderType.GEMINI) colors.brand else colors.muted,
+                    iconBg = if (uiState.aiProvider == AiProviderType.GEMINI) colors.brandSubtle else colors.surfaceSubtle,
+                    title = "Gemini API",
+                    subtitle = buildString {
+                        append(uiState.modelName)
+                        if (uiState.aiProvider == AiProviderType.GEMINI) append(" • Active")
+                        if (!uiState.apiKeyStorageError.isNullOrBlank()) append(" • Reset needed")
                     },
-                    apiKey = uiState.apiKey,
-                    onApiKeyChange = viewModel::onApiKeyChange,
-                    apiKeyPlaceholder = "AIzaSy...",
-                    apiKeyLabel = "Gemini API Key",
-                    isKeyVisible = uiState.isKeyVisible,
-                    onToggleKeyVisibility = viewModel::toggleKeyVisibility,
-                    modelName = uiState.modelName,
-                    onModelNameChange = viewModel::onModelNameChange,
-                    modelLabel = "Gemini Model",
-                    defaultModel = SettingsRepository.DEFAULT_GEMINI_MODEL_NAME,
-                    presetModels = SettingsRepository.SUPPORTED_GEMINI_MODELS,
-                    isSaving = uiState.isSaving,
-                    saveButtonLabel = "Save Gemini Key",
-                    onSave = viewModel::saveApiKey,
-                    storageError = uiState.apiKeyStorageError,
-                    onResetStorage = viewModel::clearCorruptedApiKeyStorage,
+                    trailingPill = if (uiState.apiKey.isNotBlank()) "Key Set" else "Not Set",
+                    onClick = { activeSheet = SettingsSheet.AI_GEMINI },
                 )
 
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
 
-                ByokProviderConfigSection(
-                    providerLabel = "Grok API (BYOK)",
-                    modelSubtitle = uiState.grokModelName,
-                    isActive = uiState.aiProvider == AiProviderType.GROK,
-                    isConfigured = uiState.grokApiKey.isNotBlank(),
-                    expanded = expandedProvider == AiProviderType.GROK ||
-                        (expandedProvider == null && uiState.aiProvider == AiProviderType.GROK && uiState.grokApiKey.isBlank()),
-                    onToggleExpand = {
-                        expandedProvider = if (expandedProvider == AiProviderType.GROK) null else AiProviderType.GROK
+                SettingsNavigationRow(
+                    icon = Icons.Filled.Key,
+                    iconTint = if (uiState.aiProvider == AiProviderType.GROK) colors.brand else colors.muted,
+                    iconBg = if (uiState.aiProvider == AiProviderType.GROK) colors.brandSubtle else colors.surfaceSubtle,
+                    title = "Grok API",
+                    subtitle = buildString {
+                        append(uiState.grokModelName)
+                        if (uiState.aiProvider == AiProviderType.GROK) append(" • Active")
+                        if (!uiState.grokApiKeyStorageError.isNullOrBlank()) append(" • Reset needed")
                     },
-                    apiKey = uiState.grokApiKey,
-                    onApiKeyChange = viewModel::onGrokApiKeyChange,
-                    apiKeyPlaceholder = "xai-...",
-                    apiKeyLabel = "Grok API Key",
-                    isKeyVisible = uiState.isGrokKeyVisible,
-                    onToggleKeyVisibility = viewModel::toggleGrokKeyVisibility,
-                    modelName = uiState.grokModelName,
-                    onModelNameChange = viewModel::onGrokModelNameChange,
-                    modelLabel = "Grok Model",
-                    defaultModel = SettingsRepository.DEFAULT_GROK_MODEL_NAME,
-                    presetModels = SettingsRepository.SUPPORTED_GROK_MODELS,
-                    isSaving = uiState.isSavingGrok,
-                    saveButtonLabel = "Save Grok Key",
-                    onSave = viewModel::saveGrokApiKey,
-                    storageError = uiState.grokApiKeyStorageError,
-                    onResetStorage = viewModel::clearCorruptedGrokApiKeyStorage,
+                    trailingPill = if (uiState.grokApiKey.isNotBlank()) "Key Set" else "Not Set",
+                    onClick = { activeSheet = SettingsSheet.AI_GROK },
                 )
-
-                Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp, top = 4.dp)) {
-                    SecurityNoteBanner(
-                        icon = Icons.Filled.Lock,
-                        text = "Keys are encrypted in Android Keystore and sent directly to your selected provider only when parsing documents.",
-                    )
-                }
             }
 
             // Section 3: Data, Backups & Reports
@@ -817,9 +652,74 @@ fun SettingsScreen(
                             },
                         )
                     }
+                    SettingsSheet.MARKET_SYNC -> {
+                        MarketSyncSheetContent(
+                            uiState = uiState,
+                            onSyncNow = viewModel::syncAllMarketPricesNow,
+                            onAutoSyncChanged = viewModel::onAutoPriceSyncChanged,
+                            onIntervalSelected = viewModel::onPriceSyncIntervalSelected,
+                            onWifiOnlyChanged = viewModel::onPriceSyncWifiOnlyChanged,
+                            onGoldBasisSelected = viewModel::onGoldPriceBasisSelected,
+                        )
+                    }
+                    SettingsSheet.AI_GEMINI -> {
+                        AiProviderSheetContent(
+                            providerLabel = "Gemini API (BYOK)",
+                            isActive = uiState.aiProvider == AiProviderType.GEMINI,
+                            onMakeActive = { viewModel.onAiProviderSelected(AiProviderType.GEMINI) },
+                            apiKey = uiState.apiKey,
+                            onApiKeyChange = viewModel::onApiKeyChange,
+                            apiKeyPlaceholder = "AIzaSy...",
+                            apiKeyLabel = "Gemini API Key",
+                            isKeyVisible = uiState.isKeyVisible,
+                            onToggleKeyVisibility = viewModel::toggleKeyVisibility,
+                            modelName = uiState.modelName,
+                            onModelNameChange = viewModel::onModelNameChange,
+                            modelLabel = "Gemini Model",
+                            defaultModel = SettingsRepository.DEFAULT_GEMINI_MODEL_NAME,
+                            presetModels = SettingsRepository.SUPPORTED_GEMINI_MODELS,
+                            isSaving = uiState.isSaving,
+                            saveButtonLabel = "Save Gemini Key",
+                            onSave = {
+                                viewModel.saveApiKey()
+                                activeSheet = null
+                            },
+                            storageError = uiState.apiKeyStorageError,
+                            onResetStorage = viewModel::clearCorruptedApiKeyStorage,
+                        )
+                    }
+                    SettingsSheet.AI_GROK -> {
+                        AiProviderSheetContent(
+                            providerLabel = "Grok API (BYOK)",
+                            isActive = uiState.aiProvider == AiProviderType.GROK,
+                            onMakeActive = { viewModel.onAiProviderSelected(AiProviderType.GROK) },
+                            apiKey = uiState.grokApiKey,
+                            onApiKeyChange = viewModel::onGrokApiKeyChange,
+                            apiKeyPlaceholder = "xai-...",
+                            apiKeyLabel = "Grok API Key",
+                            isKeyVisible = uiState.isGrokKeyVisible,
+                            onToggleKeyVisibility = viewModel::toggleGrokKeyVisibility,
+                            modelName = uiState.grokModelName,
+                            onModelNameChange = viewModel::onGrokModelNameChange,
+                            modelLabel = "Grok Model",
+                            defaultModel = SettingsRepository.DEFAULT_GROK_MODEL_NAME,
+                            presetModels = SettingsRepository.SUPPORTED_GROK_MODELS,
+                            isSaving = uiState.isSavingGrok,
+                            saveButtonLabel = "Save Grok Key",
+                            onSave = {
+                                viewModel.saveGrokApiKey()
+                                activeSheet = null
+                            },
+                            storageError = uiState.grokApiKeyStorageError,
+                            onResetStorage = viewModel::clearCorruptedGrokApiKeyStorage,
+                        )
+                    }
                     SettingsSheet.IDENTIFIER_LOOKUP -> {
                         IdentifierLookupSheetContent(
                             uiState = uiState,
+                            onToggleCandidate = viewModel::toggleCandidateAssetSelection,
+                            onSelectAllCandidates = viewModel::selectAllCandidateAssets,
+                            onOpenManualEntry = { assetId -> editingManualCandidateId = assetId },
                             onResolveWithAi = { viewModel.resolveMissingIdentifiers(IdentifierLookupMode.AI_ASSISTED) },
                             onResolveOnline = { viewModel.resolveMissingIdentifiers(IdentifierLookupMode.PUBLIC_CATALOG) },
                             onToggleSelection = viewModel::toggleIdentifierSuggestionSelection,
@@ -929,6 +829,34 @@ fun SettingsScreen(
                 viewModel.importEncryptedBackupFromUri(targetUri, password)
             },
         )
+    }
+
+    editingManualCandidateId?.let { targetId ->
+        val candidate = uiState.candidateIdentifierAssets.firstOrNull { it.assetId == targetId }
+        if (candidate != null) {
+            ManualIdentifierEntryDialog(
+                candidate = candidate,
+                amfiSearchResults = uiState.amfiSearchResults,
+                isSaving = uiState.isSavingManualIdentifier,
+                onSearchAmfi = viewModel::searchAmfiSchemes,
+                onDismiss = {
+                    viewModel.clearAmfiSearchResults()
+                    editingManualCandidateId = null
+                },
+                onSave = { isin, ticker, yahooSymbol, amfiCode, coingeckoId ->
+                    editingManualCandidateId = null
+                    viewModel.saveManualAssetIdentifier(
+                        assetId = candidate.assetId,
+                        isin = isin,
+                        ticker = ticker,
+                        yahooSymbol = yahooSymbol,
+                        amfiSchemeCode = amfiCode,
+                        coingeckoId = coingeckoId,
+                        syncPriceAfter = true,
+                    )
+                },
+            )
+        }
     }
 }
 
@@ -1158,13 +1086,200 @@ private fun AiProviderSelector(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ByokProviderConfigSection(
+private fun MarketSyncSheetContent(
+    uiState: SettingsUiState,
+    onSyncNow: () -> Unit,
+    onAutoSyncChanged: (Boolean) -> Unit,
+    onIntervalSelected: (Int) -> Unit,
+    onWifiOnlyChanged: (Boolean) -> Unit,
+    onGoldBasisSelected: (GoldPriceBasis) -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 560.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text(
+            text = "Market Price Sync & Benchmarks",
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            color = colors.content,
+        )
+        Text(
+            text = "Keyless quotes via Yahoo Finance, AMFI, CoinGecko & Frankfurter.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.muted,
+        )
+
+        Button(
+            onClick = onSyncNow,
+            enabled = !uiState.isSyncingMarketPrices,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.brand,
+                contentColor = colors.onAccent,
+            ),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            if (uiState.isSyncingMarketPrices) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    color = colors.onAccent,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Syncing Market Prices…")
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Sync Market Prices Now")
+            }
+        }
+
+        val syncStatusLine = when {
+            uiState.lastMarketSyncAtMillis != null -> {
+                val formattedTime = java.text.DateFormat.getDateTimeInstance(
+                    java.text.DateFormat.MEDIUM,
+                    java.text.DateFormat.SHORT,
+                ).format(java.util.Date(uiState.lastMarketSyncAtMillis!!))
+                val suffix = uiState.lastMarketSyncSummary?.let { " • $it" }.orEmpty()
+                "Last synced: $formattedTime$suffix"
+            }
+            else -> "Not synced yet. Tap above to fetch latest quotes."
+        }
+        Text(
+            text = syncStatusLine,
+            style = MaterialTheme.typography.labelSmall.withTabularFigures(),
+            color = colors.muted,
+        )
+
+        GroupedListCard(cornerRadius = 16.dp) {
+            SettingsToggleRow(
+                icon = Icons.Filled.Sync,
+                iconTint = colors.brand,
+                iconBg = colors.brandSubtle,
+                title = "Auto-Sync Market Prices",
+                subtitle = "Background WorkManager sync during market hours",
+                checked = uiState.autoPriceSyncEnabled,
+                onCheckedChange = onAutoSyncChanged,
+            )
+
+            AnimatedVisibility(visible = uiState.autoPriceSyncEnabled) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Sync Frequency",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.content,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SettingsRepository.SUPPORTED_PRICE_SYNC_INTERVALS.forEach { hours ->
+                                FilterChip(
+                                    selected = uiState.priceSyncIntervalHours == hours,
+                                    onClick = { onIntervalSelected(hours) },
+                                    shape = CircleShape,
+                                    label = {
+                                        Text(
+                                            text = "Every ${hours}h",
+                                            style = MaterialTheme.typography.labelSmall.withTabularFigures(),
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.brandSubtle,
+                                        selectedLabelColor = colors.brand,
+                                        containerColor = colors.surfaceSubtle,
+                                        labelColor = colors.content,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                    SettingsToggleRow(
+                        icon = Icons.Filled.Wifi,
+                        iconTint = colors.infoGlyph,
+                        iconBg = colors.infoSubtle,
+                        title = "Wi-Fi Only Sync",
+                        subtitle = "Skip background fetches on metered cellular data",
+                        checked = uiState.priceSyncWifiOnly,
+                        onCheckedChange = onWifiOnlyChanged,
+                    )
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Gold Price Benchmark",
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.content,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    GoldPriceBasis.entries.forEach { basis ->
+                        FilterChip(
+                            selected = uiState.goldPriceBasis == basis,
+                            onClick = { onGoldBasisSelected(basis) },
+                            shape = CircleShape,
+                            label = {
+                                Text(
+                                    text = basis.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.brandSubtle,
+                                selectedLabelColor = colors.brand,
+                                containerColor = colors.surfaceSubtle,
+                                labelColor = colors.content,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        SecurityNoteBanner(
+            icon = Icons.Filled.Shield,
+            text = "Only public ticker symbols, ISINs, or CoinGecko IDs are queried. Quantities, invested amounts, and personal data never leave your device.",
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiProviderSheetContent(
     providerLabel: String,
-    modelSubtitle: String,
     isActive: Boolean,
-    isConfigured: Boolean,
-    expanded: Boolean,
-    onToggleExpand: () -> Unit,
+    onMakeActive: () -> Unit,
     apiKey: String,
     onApiKeyChange: (String) -> Unit,
     apiKeyPlaceholder: String,
@@ -1187,214 +1302,172 @@ private fun ByokProviderConfigSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize(),
+            .heightIn(max = 560.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onToggleExpand)
-                .padding(16.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SettingsRowIconBadge(
-                icon = Icons.Filled.Key,
-                tint = if (isActive) colors.brand else colors.muted,
-                background = if (isActive) colors.brandSubtle else colors.surfaceSubtle,
+            Text(
+                text = providerLabel,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = colors.content,
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = providerLabel,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.content,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (isActive) {
-                        StatusPill(
-                            label = "Active",
-                            foreground = colors.brand,
-                            background = colors.brandSubtle,
-                        )
-                    }
-                }
-                Text(
-                    text = modelSubtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (isConfigured) {
+            if (isActive) {
                 StatusPill(
-                    label = "Set",
-                    foreground = colors.gainGlyph,
-                    background = colors.gainSubtle,
-                    leadingIcon = Icons.Filled.CheckCircle,
+                    label = "Active",
+                    foreground = colors.brand,
+                    background = colors.brandSubtle,
                 )
             } else {
-                StatusPill(
-                    label = "Not Set",
-                    foreground = colors.muted,
-                    background = colors.surfaceSubtle,
+                TextButton(onClick = onMakeActive) {
+                    Text("Set Active", color = colors.brand)
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = apiKey,
+            onValueChange = onApiKeyChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text(apiKeyLabel) },
+            placeholder = { Text(apiKeyPlaceholder) },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            visualTransformation = if (isKeyVisible) {
+                VisualTransformation.None
+            } else {
+                PasswordVisualTransformation()
+            },
+            trailingIcon = {
+                IconButton(onClick = onToggleKeyVisibility) {
+                    Icon(
+                        imageVector = if (isKeyVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = if (isKeyVisible) "Hide API Key" else "Show API Key",
+                        tint = colors.muted,
+                    )
+                }
+            },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = colors.brand,
+                unfocusedBorderColor = colors.border,
+                focusedLabelColor = colors.brand,
+                cursorColor = colors.brand,
+                focusedTextColor = colors.content,
+                unfocusedTextColor = colors.content,
+            ),
+        )
+
+        OutlinedTextField(
+            value = modelName,
+            onValueChange = onModelNameChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text(modelLabel) },
+            placeholder = { Text(defaultModel) },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = colors.brand,
+                unfocusedBorderColor = colors.border,
+                focusedLabelColor = colors.brand,
+                cursorColor = colors.brand,
+                focusedTextColor = colors.content,
+                unfocusedTextColor = colors.content,
+            ),
+        )
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            presetModels.forEach { preset ->
+                FilterChip(
+                    selected = modelName.equals(preset, ignoreCase = true),
+                    onClick = { onModelNameChange(preset) },
+                    shape = CircleShape,
+                    label = {
+                        Text(
+                            text = preset,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = colors.brandSubtle,
+                        selectedLabelColor = colors.brand,
+                        containerColor = colors.surfaceSubtle,
+                        labelColor = colors.content,
+                    ),
                 )
             }
-            Icon(
-                imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                contentDescription = null,
-                tint = colors.muted,
-                modifier = Modifier.size(20.dp),
+        }
+
+        Button(
+            onClick = onSave,
+            enabled = !isSaving,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.brand,
+                contentColor = colors.onAccent,
+            ),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            if (isSaving) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    color = colors.onAccent,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = saveButtonLabel,
+                style = MaterialTheme.typography.labelLarge,
             )
         }
 
-        AnimatedVisibility(visible = expanded) {
+        if (!storageError.isNullOrBlank()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = onApiKeyChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(apiKeyLabel) },
-                    placeholder = { Text(apiKeyPlaceholder) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    visualTransformation = if (isKeyVisible) {
-                        VisualTransformation.None
-                    } else {
-                        PasswordVisualTransformation()
-                    },
-                    trailingIcon = {
-                        IconButton(onClick = onToggleKeyVisibility) {
-                            Icon(
-                                imageVector = if (isKeyVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = if (isKeyVisible) "Hide API Key" else "Show API Key",
-                                tint = colors.muted,
-                            )
-                        }
-                    },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.brand,
-                        unfocusedBorderColor = colors.border,
-                        focusedLabelColor = colors.brand,
-                        cursorColor = colors.brand,
-                        focusedTextColor = colors.content,
-                        unfocusedTextColor = colors.content,
-                    ),
-                )
-
-                OutlinedTextField(
-                    value = modelName,
-                    onValueChange = onModelNameChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(modelLabel) },
-                    placeholder = { Text(defaultModel) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.brand,
-                        unfocusedBorderColor = colors.border,
-                        focusedLabelColor = colors.brand,
-                        cursorColor = colors.brand,
-                        focusedTextColor = colors.content,
-                        unfocusedTextColor = colors.content,
-                    ),
-                )
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    presetModels.forEach { preset ->
-                        FilterChip(
-                            selected = modelName.equals(preset, ignoreCase = true),
-                            onClick = { onModelNameChange(preset) },
-                            shape = CircleShape,
-                            label = {
-                                Text(
-                                    text = preset,
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = colors.brandSubtle,
-                                selectedLabelColor = colors.brand,
-                                containerColor = colors.surfaceSubtle,
-                                labelColor = colors.content,
-                            ),
-                        )
-                    }
-                }
-
-                Button(
-                    onClick = onSave,
-                    enabled = !isSaving,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.brand,
-                        contentColor = colors.onAccent,
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    if (isSaving) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = colors.onAccent,
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(
-                        text = saveButtonLabel,
-                        style = MaterialTheme.typography.labelLarge,
+                    .background(
+                        color = colors.lossSubtle,
+                        shape = RoundedCornerShape(10.dp),
                     )
-                }
-
-                if (!storageError.isNullOrBlank()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                color = colors.lossSubtle,
-                                shape = RoundedCornerShape(10.dp),
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = colors.lossGlyph.copy(alpha = 0.35f),
-                                shape = RoundedCornerShape(10.dp),
-                            )
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = storageError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.content,
-                        )
-                        TextButton(
-                            onClick = onResetStorage,
-                            contentPadding = PaddingValues(0.dp),
-                        ) {
-                            Text(
-                                text = "Reset Key Storage",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.lossGlyph,
-                            )
-                        }
-                    }
+                    .border(
+                        width = 1.dp,
+                        color = colors.lossGlyph.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = storageError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.content,
+                )
+                TextButton(
+                    onClick = onResetStorage,
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    Text(
+                        text = "Reset Key Storage",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.lossGlyph,
+                    )
                 }
             }
         }
+
+        SecurityNoteBanner(
+            icon = Icons.Filled.Lock,
+            text = "Encrypted with Android Keystore and sent directly to your selected provider only when parsing statements or looking up public symbols.",
+        )
     }
 }
 
@@ -2213,6 +2286,9 @@ private fun BackupRestorePasswordDialog(
 @Composable
 private fun IdentifierLookupSheetContent(
     uiState: SettingsUiState,
+    onToggleCandidate: (String) -> Unit,
+    onSelectAllCandidates: (Boolean) -> Unit,
+    onOpenManualEntry: (String) -> Unit,
     onResolveWithAi: () -> Unit,
     onResolveOnline: () -> Unit,
     onToggleSelection: (String) -> Unit,
@@ -2223,187 +2299,646 @@ private fun IdentifierLookupSheetContent(
         AiProviderType.GEMINI -> uiState.apiKey.isNotBlank()
         AiProviderType.GROK -> uiState.grokApiKey.isNotBlank()
     }
-    val busy = uiState.isResolvingIdentifiers || uiState.isApplyingIdentifiers
+    val busy = uiState.isResolvingIdentifiers || uiState.isApplyingIdentifiers || uiState.isSavingManualIdentifier
+    val selectedCandidateCount = uiState.candidateIdentifierAssets.count { it.assetId in uiState.selectedCandidateAssetIds }
+    var showManualGuide by rememberSaveable { mutableStateOf(false) }
+    val shouldHighlightManualGuide = showManualGuide ||
+        uiState.identifierResolutionError != null ||
+        uiState.unresolvedCandidateAssetIds.isNotEmpty()
 
-    Text(
-        text = "Find Asset Identifiers",
-        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-        color = colors.content,
-    )
-    Text(
-        text = "Discover missing ISINs, exchange tickers, Yahoo symbols, AMFI codes, and CoinGecko IDs for your unlinked holdings.",
-        style = MaterialTheme.typography.bodySmall,
-        color = colors.muted,
-    )
-
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 580.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        StatusPill(
-            label = if (uiState.candidateIdentifierAssetsCount > 0) {
-                "${uiState.candidateIdentifierAssetsCount} Unlinked Holdings"
-            } else {
-                "All Holdings Linked"
-            },
-            foreground = if (uiState.candidateIdentifierAssetsCount > 0) colors.warningGlyph else colors.gainGlyph,
-            background = if (uiState.candidateIdentifierAssetsCount > 0) colors.warningSubtle else colors.gainSubtle,
-        )
-        StatusPill(
-            label = "Active AI: ${uiState.aiProvider.displayName}",
-            foreground = colors.brand,
-            background = colors.brandSubtle,
-        )
-    }
-
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Button(
-            onClick = onResolveWithAi,
-            enabled = !busy && hasActiveAiKey,
-            modifier = Modifier
-                .weight(1f)
-                .widthIn(min = 148.dp)
-                .height(48.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = colors.brand,
-                contentColor = colors.onAccent,
-            ),
-            shape = RoundedCornerShape(12.dp),
-        ) {
-            if (uiState.isResolvingIdentifiers && uiState.activeLookupMode == IdentifierLookupMode.AI_ASSISTED) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    color = colors.onAccent,
-                    strokeWidth = 2.dp,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text("Searching AI…", maxLines = 1)
-            } else {
-                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Lookup with AI", maxLines = 1)
-            }
-        }
-        OutlinedButton(
-            onClick = onResolveOnline,
-            enabled = !busy,
-            modifier = Modifier
-                .weight(1f)
-                .widthIn(min = 148.dp)
-                .height(48.dp),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
-            border = BorderStroke(1.dp, colors.brand),
-            shape = RoundedCornerShape(12.dp),
-        ) {
-            if (uiState.isResolvingIdentifiers && uiState.activeLookupMode == IdentifierLookupMode.PUBLIC_CATALOG) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    color = colors.brand,
-                    strokeWidth = 2.dp,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text("Searching…", maxLines = 1)
-            } else {
-                Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Online Catalogs", maxLines = 1)
-            }
-        }
-    }
-
-    if (!hasActiveAiKey) {
         Text(
-            text = "Configure your ${uiState.aiProvider.displayName} API key in AI Extraction below to use AI Lookup, or use Online Catalogs for free.",
-            style = MaterialTheme.typography.labelSmall,
+            text = "Find Asset Identifiers",
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            color = colors.content,
+        )
+        Text(
+            text = "Discover missing ISINs, exchange tickers, Yahoo symbols, AMFI codes, and CoinGecko IDs for accurate live quotes.",
+            style = MaterialTheme.typography.bodySmall,
             color = colors.muted,
         )
-    }
 
-    uiState.identifierResolutionError?.let { errorMsg ->
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            color = colors.lossSubtle,
-        ) {
-            Text(
-                text = errorMsg,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.lossGlyph,
-                modifier = Modifier.padding(12.dp),
-            )
-        }
-    }
-
-    uiState.identifierResolutionMessage?.let { statusMsg ->
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            color = colors.brandSubtle,
-        ) {
-            Text(
-                text = statusMsg,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.content,
-                modifier = Modifier.padding(12.dp),
-            )
-        }
-    }
-
-    if (uiState.identifierSuggestions.isNotEmpty()) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 280.dp),
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(
-                items = uiState.identifierSuggestions,
-                key = { it.assetId },
-            ) { suggestion ->
-                IdentifierSuggestionCard(
-                    suggestion = suggestion,
-                    selected = suggestion.assetId in uiState.selectedSuggestionAssetIds,
-                    onToggle = { onToggleSelection(suggestion.assetId) },
+            StatusPill(
+                label = if (uiState.candidateIdentifierAssetsCount > 0) {
+                    "${uiState.candidateIdentifierAssetsCount} Unlinked Holdings"
+                } else {
+                    "All Holdings Linked"
+                },
+                foreground = if (uiState.candidateIdentifierAssetsCount > 0) colors.warningGlyph else colors.gainGlyph,
+                background = if (uiState.candidateIdentifierAssetsCount > 0) colors.warningSubtle else colors.gainSubtle,
+            )
+            StatusPill(
+                label = "Active AI: ${uiState.aiProvider.displayName}",
+                foreground = colors.brand,
+                background = colors.brandSubtle,
+            )
+        }
+
+        // Candidate Assets List (explicitly shows which assets will be queried)
+        if (uiState.candidateIdentifierAssets.isNotEmpty()) {
+            val allSelected = selectedCandidateCount == uiState.candidateIdentifierAssets.size
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Assets to Look Up ($selectedCandidateCount/${uiState.candidateIdentifierAssets.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.content,
+                )
+                TextButton(
+                    onClick = { onSelectAllCandidates(!allSelected) },
+                    enabled = !busy,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = if (allSelected) "Clear All" else "Select All",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.brand,
+                    )
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 210.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(
+                    items = uiState.candidateIdentifierAssets,
+                    key = { it.assetId },
+                ) { candidate ->
+                    CandidateAssetRow(
+                        candidate = candidate,
+                        selected = candidate.assetId in uiState.selectedCandidateAssetIds,
+                        isUnresolved = candidate.assetId in uiState.unresolvedCandidateAssetIds,
+                        enabled = !busy,
+                        onToggle = { onToggleCandidate(candidate.assetId) },
+                        onManualEdit = { onOpenManualEntry(candidate.assetId) },
+                    )
+                }
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Button(
+                onClick = onResolveWithAi,
+                enabled = !busy && hasActiveAiKey && (uiState.candidateIdentifierAssets.isEmpty() || selectedCandidateCount > 0),
+                modifier = Modifier
+                    .weight(1f)
+                    .widthIn(min = 148.dp)
+                    .height(48.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brand,
+                    contentColor = colors.onAccent,
+                ),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                if (uiState.isResolvingIdentifiers && uiState.activeLookupMode == IdentifierLookupMode.AI_ASSISTED) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = colors.onAccent,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Searching AI…", maxLines = 1)
+                } else {
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Lookup with AI", maxLines = 1)
+                }
+            }
+            OutlinedButton(
+                onClick = onResolveOnline,
+                enabled = !busy && (uiState.candidateIdentifierAssets.isEmpty() || selectedCandidateCount > 0),
+                modifier = Modifier
+                    .weight(1f)
+                    .widthIn(min = 148.dp)
+                    .height(48.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
+                border = BorderStroke(1.dp, colors.brand),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                if (uiState.isResolvingIdentifiers && uiState.activeLookupMode == IdentifierLookupMode.PUBLIC_CATALOG) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = colors.brand,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Searching…", maxLines = 1)
+                } else {
+                    Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Online Catalogs", maxLines = 1)
+                }
+            }
+        }
+
+        if (!hasActiveAiKey) {
+            Text(
+                text = "Configure your ${uiState.aiProvider.displayName} API key in AI Extraction settings to use AI Lookup, or use Online Catalogs for free.",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.muted,
+            )
+        }
+
+        uiState.identifierResolutionError?.let { errorMsg ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = colors.lossSubtle,
+            ) {
+                Text(
+                    text = errorMsg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.lossGlyph,
+                    modifier = Modifier.padding(12.dp),
                 )
             }
         }
 
-        val selectedCount = uiState.identifierSuggestions.count { it.assetId in uiState.selectedSuggestionAssetIds }
-        Button(
-            onClick = onApplySelected,
-            enabled = !busy && selectedCount > 0,
+        uiState.identifierResolutionMessage?.let { statusMsg ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = colors.brandSubtle,
+            ) {
+                Text(
+                    text = statusMsg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.content,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+
+        if (uiState.identifierSuggestions.isNotEmpty()) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 240.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(
+                    items = uiState.identifierSuggestions,
+                    key = { it.assetId },
+                ) { suggestion ->
+                    IdentifierSuggestionCard(
+                        suggestion = suggestion,
+                        selected = suggestion.assetId in uiState.selectedSuggestionAssetIds,
+                        onToggle = { onToggleSelection(suggestion.assetId) },
+                    )
+                }
+            }
+
+            val selectedCount = uiState.identifierSuggestions.count { it.assetId in uiState.selectedSuggestionAssetIds }
+            Button(
+                onClick = onApplySelected,
+                enabled = !busy && selectedCount > 0,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brand,
+                    contentColor = colors.onAccent,
+                ),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                if (uiState.isApplyingIdentifiers) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = colors.onAccent,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Applying & Syncing…")
+                } else {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Apply ($selectedCount) & Sync Prices")
+                }
+            }
+        }
+
+        // Manual Identifier Guide (prominent if AI/Search fails or misses assets; toggleable anytime)
+        if (uiState.candidateIdentifierAssets.isNotEmpty()) {
+            if (!shouldHighlightManualGuide) {
+                TextButton(
+                    onClick = { showManualGuide = true },
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    Text(
+                        text = "Need help finding an identifier manually?",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.brand,
+                    )
+                }
+            } else {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceSubtle,
+                    border = BorderStroke(1.dp, colors.warningGlyph.copy(alpha = 0.45f)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Manual Identifier Guide (For Live Prices)",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = colors.content,
+                        )
+                        Text(
+                            text = "• Stocks / ETFs / REITs / Bonds: Enter 12-char ISIN (from CDSL/NSDL/broker statement) or Yahoo Symbol (`RELIANCE.NS` for NSE, `500325.BO` for BSE, `AAPL` for US).\n" +
+                                "• Mutual Funds: Tap 'Add ID' on the fund above to search the built-in AMFI catalog or enter the 6-digit AMFI code (e.g., `122639`).\n" +
+                                "• Crypto: Enter the lowercase CoinGecko ID (e.g., `bitcoin`, `ethereum`, `solana`).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.muted,
+                        )
+                        val firstUnresolved = uiState.candidateIdentifierAssets.firstOrNull {
+                            it.assetId in uiState.unresolvedCandidateAssetIds
+                        } ?: uiState.candidateIdentifierAssets.firstOrNull()
+                        if (firstUnresolved != null) {
+                            OutlinedButton(
+                                onClick = { onOpenManualEntry(firstUnresolved.assetId) },
+                                enabled = !busy,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colors.brand),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brand),
+                            ) {
+                                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Add Manually for ${firstUnresolved.displayName}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        SecurityNoteBanner(
+            icon = Icons.Filled.Lock,
+            text = "Only public asset names, asset classes, and currencies are queried—quantities, values, and account details stay on your device.",
+        )
+    }
+}
+
+@Composable
+private fun CandidateAssetRow(
+    candidate: IdentifierCandidateAsset,
+    selected: Boolean,
+    isUnresolved: Boolean,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+    onManualEdit: () -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+    val existingParts = buildList {
+        candidate.identifiers.isin?.let { add("ISIN: $it") }
+        candidate.identifiers.ticker?.let { add("Ticker: $it") }
+        candidate.identifiers.yahooSymbol?.let { add("Yahoo: $it") }
+        candidate.identifiers.amfiSchemeCode?.let { add("AMFI: $it") }
+        candidate.identifiers.coingeckoId?.let { add("CG: $it") }
+    }
+    val statusText = when {
+        isUnresolved -> "Not matched — tap Add ID"
+        existingParts.isNotEmpty() -> "Partial: ${existingParts.joinToString(" • ")}"
+        else -> "No identifiers linked"
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onToggle),
+        shape = RoundedCornerShape(10.dp),
+        color = colors.surfaceSubtle,
+        border = BorderStroke(
+            width = 1.dp,
+            color = when {
+                isUnresolved -> colors.warningGlyph.copy(alpha = 0.65f)
+                selected -> colors.brand.copy(alpha = 0.6f)
+                else -> colors.border
+            },
+        ),
+    ) {
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = colors.brand,
-                contentColor = colors.onAccent,
-            ),
-            shape = RoundedCornerShape(12.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (uiState.isApplyingIdentifiers) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    color = colors.onAccent,
-                    strokeWidth = 2.dp,
+            Checkbox(
+                checked = selected,
+                onCheckedChange = { if (enabled) onToggle() },
+                enabled = enabled,
+                colors = CheckboxDefaults.colors(
+                    checkedColor = colors.brand,
+                    uncheckedColor = colors.muted,
+                ),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = candidate.displayName,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.content,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.width(8.dp))
-                Text("Applying & Syncing…")
-            } else {
-                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Apply ($selectedCount) & Sync Prices")
+                Text(
+                    text = "${candidate.assetClass.toDisplayTitle()} (${candidate.currency}) • $statusText",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isUnresolved) colors.warningGlyph else colors.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(
+                onClick = onManualEdit,
+                enabled = enabled,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = if (existingParts.isEmpty()) "Add ID" else "Edit",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.brand,
+                )
             }
         }
     }
+}
 
-    SecurityNoteBanner(
-        icon = Icons.Filled.Lock,
-        text = "Only public asset names, asset classes, and currencies are queried—quantities, values, and account details stay on your device.",
+@Composable
+private fun ManualIdentifierEntryDialog(
+    candidate: IdentifierCandidateAsset,
+    amfiSearchResults: List<AmfiSchemeQuote>,
+    isSaving: Boolean,
+    onSearchAmfi: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (
+        isin: String?,
+        ticker: String?,
+        yahooSymbol: String?,
+        amfiSchemeCode: String?,
+        coingeckoId: String?,
+    ) -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+    var tickerText by rememberSaveable(candidate.assetId) { mutableStateOf(candidate.identifiers.ticker.orEmpty()) }
+    var isinText by rememberSaveable(candidate.assetId) { mutableStateOf(candidate.identifiers.isin.orEmpty()) }
+    var yahooSymbolText by rememberSaveable(candidate.assetId) { mutableStateOf(candidate.identifiers.yahooSymbol.orEmpty()) }
+    var amfiCodeText by rememberSaveable(candidate.assetId) { mutableStateOf(candidate.identifiers.amfiSchemeCode.orEmpty()) }
+    var amfiQuery by rememberSaveable(candidate.assetId) { mutableStateOf("") }
+    var coingeckoIdText by rememberSaveable(candidate.assetId) { mutableStateOf(candidate.identifiers.coingeckoId.orEmpty()) }
+    var validationError by rememberSaveable(candidate.assetId) { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Add Identifier Manually",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.content,
+                )
+                Text(
+                    text = "${candidate.displayName} (${candidate.assetClass.toDisplayTitle()})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                validationError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.lossGlyph,
+                    )
+                }
+
+                manualIdentifierGuideForClass(candidate.assetClass)?.let { guide ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.brandSubtle,
+                    ) {
+                        Text(
+                            text = guide,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.content,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+
+                when (candidate.assetClass) {
+                    AssetClass.MUTUAL_FUND -> {
+                        OutlinedTextField(
+                            value = amfiCodeText,
+                            onValueChange = {
+                                amfiCodeText = it.filter(Char::isDigit)
+                                validationError = null
+                            },
+                            label = { Text("AMFI Scheme Code (e.g., 122639)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = amfiQuery,
+                            onValueChange = {
+                                amfiQuery = it
+                                onSearchAmfi(it)
+                            },
+                            label = { Text("Search AMFI Catalog by Scheme Name") },
+                            placeholder = { Text("e.g., Parag Parikh Flexi Cap Direct") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (amfiSearchResults.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.surfaceSubtle)
+                                    .padding(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                amfiSearchResults.take(5).forEach { scheme ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                amfiCodeText = scheme.schemeCode
+                                                if (isinText.isBlank() && !scheme.isinPrimary.isNullOrBlank()) {
+                                                    isinText = scheme.isinPrimary
+                                                }
+                                                amfiQuery = ""
+                                                validationError = null
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = scheme.schemeName,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.content,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "Code ${scheme.schemeCode} • NAV ₹${scheme.nav.toPlainString()}",
+                                            style = MaterialTheme.typography.labelSmall.withTabularFigures(),
+                                            color = colors.muted,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = isinText,
+                            onValueChange = {
+                                isinText = it
+                                validationError = null
+                            },
+                            label = { Text("ISIN (optional, e.g., INF879O01027)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    AssetClass.CRYPTO -> {
+                        OutlinedTextField(
+                            value = coingeckoIdText,
+                            onValueChange = {
+                                coingeckoIdText = it
+                                validationError = null
+                            },
+                            label = { Text("CoinGecko Coin ID (e.g., bitcoin, ethereum)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = tickerText,
+                            onValueChange = {
+                                tickerText = it
+                                validationError = null
+                            },
+                            label = { Text("Ticker (e.g., BTC, ETH)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    else -> {
+                        OutlinedTextField(
+                            value = yahooSymbolText,
+                            onValueChange = {
+                                yahooSymbolText = it
+                                validationError = null
+                            },
+                            label = { Text("Yahoo Finance Symbol (e.g., RELIANCE.NS, AAPL)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = tickerText,
+                            onValueChange = {
+                                tickerText = it
+                                validationError = null
+                            },
+                            label = { Text("Exchange Ticker (e.g., RELIANCE, AAPL)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = isinText,
+                            onValueChange = {
+                                isinText = it
+                                validationError = null
+                            },
+                            label = { Text("12-Char ISIN (e.g., INE002A01018)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val cleanIsin = isinText.trim().uppercase().takeIf(String::isNotBlank)
+                    if (cleanIsin != null && cleanIsin.length != 12) {
+                        validationError = "ISIN must be exactly 12 characters (e.g., INE002A01018)."
+                        return@Button
+                    }
+                    val cleanTicker = tickerText.trim().uppercase().takeIf(String::isNotBlank)
+                    val cleanYahoo = yahooSymbolText.trim().uppercase().takeIf(String::isNotBlank)
+                    val cleanAmfi = amfiCodeText.trim().filter(Char::isDigit).takeIf(String::isNotBlank)
+                    val cleanCg = coingeckoIdText.trim().lowercase().takeIf(String::isNotBlank)
+
+                    if (cleanIsin == null && cleanTicker == null && cleanYahoo == null && cleanAmfi == null && cleanCg == null) {
+                        validationError = "Enter at least one identifier to save."
+                        return@Button
+                    }
+                    onSave(cleanIsin, cleanTicker, cleanYahoo, cleanAmfi, cleanCg)
+                },
+                enabled = !isSaving,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brand,
+                    contentColor = colors.onAccent,
+                ),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text("Save & Fetch Price")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = colors.muted)
+            }
+        },
     )
 }
 

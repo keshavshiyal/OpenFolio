@@ -984,6 +984,7 @@ private fun AssetCard(
     val firstColLabel = when {
         asset.isLiability -> "OUTSTANDING"
         asset.assetClass == AssetClass.CASH -> "BALANCE"
+        asset.assetClass in setOf(AssetClass.HOUSE, AssetClass.LAND, AssetClass.VEHICLE) -> "EST. VALUE"
         isNonUnitized -> "PRINCIPAL"
         else -> "QTY"
     }
@@ -1151,13 +1152,18 @@ private fun AssetCard(
                                 )
                             }
                         } else {
+                            val isParameterizedClass = asset.assetClass in setOf(
+                                AssetClass.FD, AssetClass.RD, AssetClass.BOND,
+                                AssetClass.HOUSE, AssetClass.LAND, AssetClass.VEHICLE,
+                                AssetClass.NPS, AssetClass.INSURANCE, AssetClass.OTHER,
+                            )
                             Text(
-                                text = "Unquoted",
+                                text = if (isParameterizedClass) "Cost Basis" else "Unquoted",
                                 style = typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.muted,
                             )
                             Text(
-                                text = "Tap to update",
+                                text = if (isParameterizedClass) "Tap to configure" else "Tap to update",
                                 style = typography.labelSmall,
                                 color = colors.muted,
                             )
