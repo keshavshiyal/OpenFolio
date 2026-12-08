@@ -11,10 +11,14 @@ import com.openfolio.finance.model.EngineTransaction
 import com.openfolio.finance.model.EngineTransactionType
 import com.openfolio.finance.model.EngineValuationPoint
 import com.openfolio.finance.model.MarketQuote
+import com.openfolio.finance.model.RealizedLotSlice
+import com.openfolio.finance.model.TaxTerm
+import com.openfolio.finance.model.TransactionGainDetail
 import com.openfolio.finance.model.ValuationMethod
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 
 /**
  * Strategy for Real Estate (HOUSE, LAND) and Precious Metals (GOLD, COMMODITY).
@@ -33,12 +37,30 @@ class AppraisalAndMetalStrategy(
         marketQuote: MarketQuote?,
         asOfDate: LocalDate,
         fxRateToBase: BigDecimal,
+    ): AssetValuationSummary = calculate(
+        asset = asset,
+        transactions = transactions,
+        valuations = valuations,
+        marketQuote = marketQuote,
+        asOfDate = asOfDate,
+        fxRateToBase = fxRateToBase,
+        includeAnalytics = true,
+    )
+
+    override fun calculate(
+        asset: EngineAsset,
+        transactions: List<EngineTransaction>,
+        valuations: List<EngineValuationPoint>,
+        marketQuote: MarketQuote?,
+        asOfDate: LocalDate,
+        fxRateToBase: BigDecimal,
+        includeAnalytics: Boolean,
     ): AssetValuationSummary {
         return when (asset.assetClass) {
             EngineAssetClass.GOLD, EngineAssetClass.COMMODITY ->
-                calculatePreciousMetal(asset, transactions, valuations, marketQuote, asOfDate, fxRateToBase)
+                calculatePreciousMetal(asset, transactions, valuations, marketQuote, asOfDate, fxRateToBase, includeAnalytics)
             else ->
-                calculateRealEstate(asset, transactions, valuations, marketQuote, asOfDate, fxRateToBase)
+                calculateRealEstate(asset, transactions, valuations, marketQuote, asOfDate, fxRateToBase, includeAnalytics)
         }
     }
 
@@ -49,6 +71,7 @@ class AppraisalAndMetalStrategy(
         marketQuote: MarketQuote?,
         asOfDate: LocalDate,
         fxRateToBase: BigDecimal,
+        includeAnalytics: Boolean,
     ): AssetValuationSummary {
         val params = asset.parameters as? AssetParameters.RealEstate
         val ownershipFraction = (params?.ownershipPct ?: BigDecimal("100"))
@@ -160,8 +183,51 @@ class AppraisalAndMetalStrategy(
             .subtract(totalCharges)
             .setScale(2, RoundingMode.HALF_UP)
 
-        val (xirr, cagr) = StrategySupport.computeXirrAndCagr(relevantTxns, finalInvested, currentValue, asOfDate)
+        val (xirr, cagr) = StrategySupport.computeXirrAndCagr(
+            relevantTxns,
+            finalInvested,
+            currentValue,
+            asOfDate,
+            skipAnalytics = !includeAnalytics,
+        )
         val earliestDate = buys.minOfOrNull { it.tradeDate } ?: relevantTxns.minOfOrNull { it.tradeDate }
+        val cgRule = StrategySupport.resolveCapitalGainsRule(asset)
+        val buyDate = params?.purchaseDate ?: earliestDate ?: asOfDate
+        val lastSell = sells.lastOrNull()
+        val holdingDays = lastSell?.let { ChronoUnit.DAYS.between(buyDate, it.tradeDate).coerceAtLeast(0L) } ?: 0L
+        val isLongTermExit = isSold && holdingDays >= cgRule.longTermThresholdDays
+        val stcgRealized = if (isSold && !isLongTermExit) realizedPnL else BigDecimal.ZERO
+        val ltcgRealized = if (isSold && isLongTermExit) realizedPnL else BigDecimal.ZERO
+        val transactionGains = if (isSold && lastSell != null) {
+            val proceeds = grossSold.multiply(ownershipFraction).setScale(2, RoundingMode.HALF_UP)
+            mapOf(
+                lastSell.id to TransactionGainDetail(
+                    transactionId = lastSell.id,
+                    realizedGain = realizedPnL,
+                    matchedCostBasis = effectiveInvested,
+                    stcgGain = stcgRealized,
+                    ltcgGain = ltcgRealized,
+                    holdingThresholdDays = cgRule.longTermThresholdDays,
+                    isEquityAsset = cgRule.isEquity,
+                    taxRuleDescription = cgRule.ruleDescription,
+                    lotSlices = listOf(
+                        RealizedLotSlice(
+                            buyDate = buyDate,
+                            sellDate = lastSell.tradeDate,
+                            quantity = BigDecimal.ONE,
+                            costPerUnit = effectiveInvested,
+                            costBasis = effectiveInvested,
+                            proceeds = proceeds,
+                            realizedGain = realizedPnL,
+                            holdingDays = holdingDays,
+                            taxTerm = if (isLongTermExit) TaxTerm.LONG_TERM else TaxTerm.SHORT_TERM,
+                        ),
+                    ),
+                ),
+            )
+        } else {
+            emptyMap()
+        }
         val lastAppraisalDate = latestVal?.valuationDate ?: latestTxnVal?.tradeDate
         val (needsReminder, daysSinceVal) = if (isSold) {
             false to null
@@ -207,8 +273,8 @@ class AppraisalAndMetalStrategy(
             netTotalReturnPercent = if (effectiveInvested > BigDecimal.ZERO) BigDecimalMath.ratioPercent(netTotalReturn, effectiveInvested) else null,
             xirrPercent = xirr,
             cagrPercent = cagr,
-            stcgRealized = BigDecimal.ZERO,
-            ltcgRealized = realizedPnL,
+            stcgRealized = stcgRealized,
+            ltcgRealized = ltcgRealized,
             accruedInterest = BigDecimal.ZERO,
             projectedMaturityValue = null,
             priceSource = priceSource,
@@ -220,6 +286,7 @@ class AppraisalAndMetalStrategy(
                 finalInvested > BigDecimal.ZERO || currentValue > BigDecimal.ZERO -> EngineAssetStatus.ACTIVE
                 else -> EngineAssetStatus.CLOSED
             },
+            transactionGains = transactionGains,
         )
     }
 
@@ -230,6 +297,7 @@ class AppraisalAndMetalStrategy(
         marketQuote: MarketQuote?,
         asOfDate: LocalDate,
         fxRateToBase: BigDecimal,
+        includeAnalytics: Boolean,
     ): AssetValuationSummary {
         val metalParams = asset.parameters as? AssetParameters.PreciousMetal
         // If MarketQuote is provided (assumed 24K pure spot per gram), normalize gross quantity * weightUnit * purityFraction
@@ -247,7 +315,15 @@ class AppraisalAndMetalStrategy(
         } else {
             marketQuote
         }
-        return lotStrategy.calculate(asset, transactions, valuations, adjustedQuote, asOfDate, fxRateToBase)
+        return lotStrategy.calculate(
+            asset = asset,
+            transactions = transactions,
+            valuations = valuations,
+            marketQuote = adjustedQuote,
+            asOfDate = asOfDate,
+            fxRateToBase = fxRateToBase,
+            includeAnalytics = includeAnalytics,
+        )
     }
 
     private fun BigDecimal.coerceIn(min: BigDecimal, max: BigDecimal): BigDecimal =

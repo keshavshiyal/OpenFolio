@@ -10,24 +10,25 @@ enum class EngineAssetClass(
     val isMarketPriced: Boolean = false,
     val isFixedIncome: Boolean = false,
     val isDepreciating: Boolean = false,
+    val isTradedInstrument: Boolean = false,
     val defaultLongTermHoldingDays: Long = 365L,
 ) {
-    STOCK("Stocks", "Equity", isMarketPriced = true, defaultLongTermHoldingDays = 365L),
-    MUTUAL_FUND("Mutual Funds", "Mutual funds", isMarketPriced = true, defaultLongTermHoldingDays = 365L),
-    BOND("Bonds", "Bonds", isMarketPriced = false, isFixedIncome = true, defaultLongTermHoldingDays = 365L),
-    SGB("Sovereign Gold Bonds", "SGB", isMarketPriced = true, defaultLongTermHoldingDays = 365L),
+    STOCK("Stocks", "Equity", isMarketPriced = true, isTradedInstrument = true, defaultLongTermHoldingDays = 365L),
+    MUTUAL_FUND("Mutual Funds", "Mutual funds", isMarketPriced = true, isTradedInstrument = true, defaultLongTermHoldingDays = 365L),
+    BOND("Bonds", "Bonds", isMarketPriced = false, isFixedIncome = true, isTradedInstrument = false, defaultLongTermHoldingDays = 365L),
+    SGB("Sovereign Gold Bonds", "SGB", isMarketPriced = true, isTradedInstrument = true, defaultLongTermHoldingDays = 365L),
     FD("Fixed Deposits", "Fixed deposits", isFixedIncome = true, defaultLongTermHoldingDays = 365L),
     RD("Recurring Deposits", "Fixed deposits", isFixedIncome = true, defaultLongTermHoldingDays = 365L),
     PPF("PPF", "Retirement", isFixedIncome = true, defaultLongTermHoldingDays = 365L),
     EPF("EPF / VPF", "Retirement", isFixedIncome = true, defaultLongTermHoldingDays = 365L),
     NPS("NPS", "Retirement", isMarketPriced = true, defaultLongTermHoldingDays = 365L),
-    REIT_INVIT("REITs & InvITs", "Real estate", isMarketPriced = true, defaultLongTermHoldingDays = 365L),
+    REIT_INVIT("REITs & InvITs", "Real estate", isMarketPriced = true, isTradedInstrument = true, defaultLongTermHoldingDays = 365L),
     INSURANCE("Insurance / ULIP", "Insurance", isMarketPriced = true, defaultLongTermHoldingDays = 365L),
-    ESOP_RSU("ESOPs & RSUs", "Equity", isMarketPriced = true, defaultLongTermHoldingDays = 730L),
+    ESOP_RSU("ESOPs & RSUs", "Equity", isMarketPriced = true, isTradedInstrument = true, defaultLongTermHoldingDays = 730L),
     HOUSE("Real Estate (House)", "Real estate", defaultLongTermHoldingDays = 730L),
     LAND("Real Estate (Land)", "Real estate", defaultLongTermHoldingDays = 730L),
     VEHICLE("Vehicles", "Vehicles", isDepreciating = true, defaultLongTermHoldingDays = 1095L),
-    CRYPTO("Crypto", "Crypto", isMarketPriced = true, defaultLongTermHoldingDays = 1095L),
+    CRYPTO("Crypto", "Crypto", isMarketPriced = true, isTradedInstrument = true, defaultLongTermHoldingDays = 1095L),
     GOLD("Gold", "Gold", isMarketPriced = true, defaultLongTermHoldingDays = 730L),
     COMMODITY("Commodities", "Gold", isMarketPriced = true, defaultLongTermHoldingDays = 730L),
     CASH("Cash", "Cash", defaultLongTermHoldingDays = 365L),
@@ -113,6 +114,31 @@ enum class TaxTerm {
     UNKNOWN,
 }
 
+enum class FixedIncomeInstrumentType(
+    val displayTitle: String,
+    val defaultCompounding: CompoundingFrequency,
+    val defaultIsCumulative: Boolean,
+    val defaultTdsApplicable: Boolean,
+) {
+    FIXED_DEPOSIT("Fixed Deposit", CompoundingFrequency.QUARTERLY, true, true),
+    RECURRING_DEPOSIT("Recurring Deposit", CompoundingFrequency.QUARTERLY, true, true),
+    SOVEREIGN_BOND("Sovereign / Govt Bond", CompoundingFrequency.HALF_YEARLY, false, false),
+    CORPORATE_DEBENTURE("Corporate Debenture / NCD", CompoundingFrequency.ANNUAL, false, true),
+}
+
+enum class DayCountConvention(val displayTitle: String) {
+    ACTUAL_365("Actual/365"),
+    THIRTY_360("30/360"),
+    ACTUAL_ACTUAL("Actual/Actual"),
+}
+
+data class CapitalGainsRule(
+    val isEquity: Boolean,
+    val categoryLabel: String,
+    val longTermThresholdDays: Long,
+    val ruleDescription: String,
+)
+
 sealed interface AssetParameters {
     data object None : AssetParameters
 
@@ -137,6 +163,10 @@ sealed interface AssetParameters {
         val autoRenew: Boolean = false,
         val faceValue: BigDecimal? = null,
         val accruedInterestPaidOnBuy: BigDecimal = BigDecimal.ZERO,
+        val instrumentType: FixedIncomeInstrumentType? = null,
+        val dayCountConvention: DayCountConvention? = null,
+        val tdsRatePct: BigDecimal = BigDecimal.ZERO,
+        val isListed: Boolean? = null,
     ) : AssetParameters
 
     data class SovereignGoldBond(
@@ -277,6 +307,18 @@ data class CalculatedLot(
     val lockedUntilDate: LocalDate? = null,
 )
 
+data class RealizedLotSlice(
+    val buyDate: LocalDate,
+    val sellDate: LocalDate,
+    val quantity: BigDecimal,
+    val costPerUnit: BigDecimal,
+    val costBasis: BigDecimal,
+    val proceeds: BigDecimal,
+    val realizedGain: BigDecimal,
+    val holdingDays: Long,
+    val taxTerm: TaxTerm,
+)
+
 data class TransactionGainDetail(
     val transactionId: String,
     val realizedGain: BigDecimal,
@@ -286,6 +328,10 @@ data class TransactionGainDetail(
     val stcgGain: BigDecimal = BigDecimal.ZERO,
     val ltcgGain: BigDecimal = BigDecimal.ZERO,
     val isSelfTransfer: Boolean = false,
+    val lotSlices: List<RealizedLotSlice> = emptyList(),
+    val holdingThresholdDays: Long = 365L,
+    val isEquityAsset: Boolean = true,
+    val taxRuleDescription: String = "",
 )
 
 data class FxDecomposition(

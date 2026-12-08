@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.openfolio.core.data.local.AssetDetailsCodec
 import com.openfolio.core.data.local.AssetIdentifiersCodec
 import com.openfolio.core.data.local.entity.AccountEntity
 import com.openfolio.core.data.local.entity.AssetClass
@@ -29,6 +30,7 @@ import com.openfolio.core.ui.components.ManualTransactionInput
 import com.openfolio.core.utils.runSuspendCatching
 import com.openfolio.feature.home.IngestionState
 import com.openfolio.finance.engine.PortfolioValuationEngine
+import com.openfolio.finance.model.AssetParameters
 import com.openfolio.finance.model.ValuationMethod
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.math.BigDecimal
@@ -529,7 +531,9 @@ class AssetsViewModel @Inject constructor(
                 daysSinceLastValuation = summary?.daysSinceLastValuation,
                 hasMarketKey = decodedIds.hasAnyMarketKey ||
                     asset.assetClass == AssetClass.GOLD ||
-                    asset.assetClass == AssetClass.SGB,
+                    asset.assetClass == AssetClass.SGB ||
+                    (asset.assetClass == AssetClass.BOND &&
+                        (AssetDetailsCodec.decode(asset.assetClass, asset.detailsJson) as? AssetParameters.FixedIncome)?.isListed != true),
                 displayIdentifier = displayIdentifier,
                 badgeSymbol = badgeSymbol,
                 primaryAccountId = primaryAccountByAssetId[asset.id],

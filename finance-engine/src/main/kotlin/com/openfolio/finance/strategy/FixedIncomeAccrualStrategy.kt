@@ -4,13 +4,18 @@ import com.openfolio.finance.math.BigDecimalMath
 import com.openfolio.finance.model.AssetParameters
 import com.openfolio.finance.model.AssetValuationSummary
 import com.openfolio.finance.model.CompoundingFrequency
+import com.openfolio.finance.model.DayCountConvention
 import com.openfolio.finance.model.EngineAsset
 import com.openfolio.finance.model.EngineAssetClass
 import com.openfolio.finance.model.EngineAssetStatus
 import com.openfolio.finance.model.EngineTransaction
 import com.openfolio.finance.model.EngineTransactionType
 import com.openfolio.finance.model.EngineValuationPoint
+import com.openfolio.finance.model.FixedIncomeInstrumentType
 import com.openfolio.finance.model.MarketQuote
+import com.openfolio.finance.model.RealizedLotSlice
+import com.openfolio.finance.model.TaxTerm
+import com.openfolio.finance.model.TransactionGainDetail
 import com.openfolio.finance.model.ValuationMethod
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -19,9 +24,10 @@ import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 
 /**
- * Strategy for FD, RD, BOND, PPF, and EPF instruments.
+ * Strategy for FD, RD, BOND (Sovereign/Govt Bonds & Corporate Debentures/NCDs), PPF, and EPF instruments.
  * Supports compounding accrual, RD installment summation, PPF/EPF 5th-of-month rule + Mar 31 capitalization,
- * and market-quoted Bond valuations.
+ * day-count conventions (30/360 for Sovereign Bonds, Actual/365 for Debentures/FDs), face-value coupon &
+ * redemption math, clean/dirty accrued interest offsets, TDS deduction, and market-quoted Bond valuations.
  */
 class FixedIncomeAccrualStrategy(
     private val lotStrategy: LotBasedMarketStrategy = LotBasedMarketStrategy(),
@@ -34,13 +40,39 @@ class FixedIncomeAccrualStrategy(
         marketQuote: MarketQuote?,
         asOfDate: LocalDate,
         fxRateToBase: BigDecimal,
+    ): AssetValuationSummary = calculate(
+        asset = asset,
+        transactions = transactions,
+        valuations = valuations,
+        marketQuote = marketQuote,
+        asOfDate = asOfDate,
+        fxRateToBase = fxRateToBase,
+        includeAnalytics = true,
+    )
+
+    override fun calculate(
+        asset: EngineAsset,
+        transactions: List<EngineTransaction>,
+        valuations: List<EngineValuationPoint>,
+        marketQuote: MarketQuote?,
+        asOfDate: LocalDate,
+        fxRateToBase: BigDecimal,
+        includeAnalytics: Boolean,
     ): AssetValuationSummary {
         // Listed/market-quoted bonds follow FIFO lot tracking + market quote + accrued coupon enrichment
         if (asset.assetClass == EngineAssetClass.BOND &&
             (marketQuote?.unitPrice?.let { it > BigDecimal.ZERO } == true ||
                 asset.currentPrice?.let { it > BigDecimal.ZERO } == true)
         ) {
-            return calculateMarketQuotedBond(asset, transactions, valuations, marketQuote, asOfDate, fxRateToBase)
+            return calculateMarketQuotedBond(
+                asset = asset,
+                transactions = transactions,
+                valuations = valuations,
+                marketQuote = marketQuote,
+                asOfDate = asOfDate,
+                fxRateToBase = fxRateToBase,
+                includeAnalytics = includeAnalytics,
+            )
         }
 
         val relevantTxns = transactions
@@ -49,11 +81,11 @@ class FixedIncomeAccrualStrategy(
 
         return when (asset.assetClass) {
             EngineAssetClass.PPF, EngineAssetClass.EPF ->
-                calculateProvidentFund(asset, relevantTxns, valuations, asOfDate, fxRateToBase)
+                calculateProvidentFund(asset, relevantTxns, valuations, asOfDate, fxRateToBase, includeAnalytics)
             EngineAssetClass.RD ->
-                calculateRecurringDeposit(asset, relevantTxns, valuations, asOfDate, fxRateToBase)
+                calculateRecurringDeposit(asset, relevantTxns, valuations, asOfDate, fxRateToBase, includeAnalytics)
             else ->
-                calculateFixedDepositOrHoldBond(asset, relevantTxns, valuations, asOfDate, fxRateToBase)
+                calculateFixedDepositOrHoldBond(asset, relevantTxns, valuations, asOfDate, fxRateToBase, includeAnalytics)
         }
     }
 
@@ -64,25 +96,56 @@ class FixedIncomeAccrualStrategy(
         marketQuote: MarketQuote?,
         asOfDate: LocalDate,
         fxRateToBase: BigDecimal,
+        includeAnalytics: Boolean,
     ): AssetValuationSummary {
-        val base = lotStrategy.calculate(asset, transactions, valuations, marketQuote, asOfDate, fxRateToBase)
+        val base = lotStrategy.calculate(
+            asset = asset,
+            transactions = transactions,
+            valuations = valuations,
+            marketQuote = marketQuote,
+            asOfDate = asOfDate,
+            fxRateToBase = fxRateToBase,
+            includeAnalytics = includeAnalytics,
+        )
         val fiParams = asset.parameters as? AssetParameters.FixedIncome
+        val instrumentType = StrategySupport.resolveFixedIncomeInstrumentType(asset)
+        val dayCount = resolveDayCountConvention(fiParams, instrumentType)
+        val couponFreq = resolveCouponFrequency(fiParams, instrumentType)
+
         val accrued = if (fiParams != null && base.totalQuantity > BigDecimal.ZERO && fiParams.annualRatePct > BigDecimal.ZERO) {
-            val face = fiParams.faceValue ?: base.averageCost
+            val face = fiParams.faceValue?.takeIf { it > BigDecimal.ZERO } ?: base.averageCost
             val start = fiParams.startDate ?: transactions.minOfOrNull { it.tradeDate } ?: asOfDate
-            val couponDays = ChronoUnit.DAYS.between(lastCouponAnniversary(start, fiParams.compounding, asOfDate), asOfDate).coerceAtLeast(0L)
-            base.totalQuantity.multiply(face)
+            val effectiveAsOf = fiParams.maturityDate?.let { minOf(asOfDate, it) } ?: asOfDate
+            val lastCoupon = lastCouponAnniversary(start, couponFreq, effectiveAsOf)
+            val yearFraction = BigDecimalMath.dayCountFraction(lastCoupon, effectiveAsOf, dayCount)
+            val grossAccrued = base.totalQuantity.multiply(face)
                 .multiply(fiParams.annualRatePct.divide(BigDecimalMath.HUNDRED, BigDecimalMath.CALC_CONTEXT))
-                .multiply(BigDecimal.valueOf(couponDays))
-                .divide(BigDecimalMath.DAYS_IN_YEAR, 2, RoundingMode.HALF_UP)
+                .multiply(yearFraction, BigDecimalMath.CALC_CONTEXT)
+            val tdsCut = resolveTdsDeduction(
+                grossInterest = grossAccrued,
+                instrumentType = instrumentType,
+                explicitTds = fiParams.tdsDeducted,
+                tdsRatePct = fiParams.tdsRatePct,
+            )
+            grossAccrued
+                .subtract(tdsCut)
+                .subtract(fiParams.accruedInterestPaidOnBuy)
+                .max(BigDecimal.ZERO)
+                .setScale(2, RoundingMode.HALF_UP)
         } else {
             BigDecimal.ZERO
         }
         val matured = fiParams?.maturityDate != null && !asOfDate.isBefore(fiParams.maturityDate) && base.totalQuantity > BigDecimal.ZERO
+        val redemptionFace = fiParams?.faceValue?.takeIf { it > BigDecimal.ZERO } ?: base.averageCost
+        val maturityEstimate = if (base.totalQuantity > BigDecimal.ZERO && redemptionFace > BigDecimal.ZERO) {
+            base.totalQuantity.multiply(redemptionFace).setScale(2, RoundingMode.HALF_UP)
+        } else {
+            null
+        }
         return base.copy(
             accruedInterest = accrued,
             status = if (matured) EngineAssetStatus.MATURED else base.status,
-            projectedMaturityValue = fiParams?.faceValue?.multiply(base.totalQuantity)?.setScale(2, RoundingMode.HALF_UP),
+            projectedMaturityValue = maturityEstimate,
         )
     }
 
@@ -92,9 +155,19 @@ class FixedIncomeAccrualStrategy(
         valuations: List<EngineValuationPoint>,
         asOfDate: LocalDate,
         fxRateToBase: BigDecimal,
+        includeAnalytics: Boolean,
     ): AssetValuationSummary {
         val params = asset.parameters as? AssetParameters.FixedIncome
         val customParams = asset.parameters as? AssetParameters.Custom
+        val instrumentType = StrategySupport.resolveFixedIncomeInstrumentType(asset)
+        val dayCount = resolveDayCountConvention(params, instrumentType)
+        val compounding = resolveCouponFrequency(params, instrumentType)
+        val isCumulative = params?.isCumulative ?: if (asset.assetClass == EngineAssetClass.BOND) {
+            instrumentType.defaultIsCumulative
+        } else {
+            true
+        }
+
         val buys = relevantTxns.filter {
             it.type == EngineTransactionType.BUY || it.type == EngineTransactionType.TRANSFER_IN
         }
@@ -110,6 +183,9 @@ class FixedIncomeAccrualStrategy(
 
         val totalBought = buys.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.netAmount) }
         val totalSold = sells.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.netAmount) }
+        val boughtQty = buys.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.quantity ?: BigDecimal.ZERO) }
+        val soldQty = sells.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.quantity ?: BigDecimal.ZERO) }
+        val heldUnits = boughtQty.subtract(soldQty).max(BigDecimal.ZERO)
         val explicitInterest = interestTxns.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.netAmount) }
         val totalCharges = chargeTxns.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.netAmount) }
 
@@ -121,7 +197,9 @@ class FixedIncomeAccrualStrategy(
             else -> snapshotPrincipal
         }.max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP)
 
-        val isClosed = relevantTxns.isNotEmpty() && totalBought > BigDecimal.ZERO && totalSold >= totalBought
+        val isClosed = relevantTxns.isNotEmpty() && totalBought > BigDecimal.ZERO && (
+            totalSold >= totalBought || (boughtQty > BigDecimal.ZERO && heldUnits.compareTo(BigDecimal.ZERO) == 0)
+        )
         val startDate = params?.startDate ?: buys.minOfOrNull { it.tradeDate } ?: asOfDate
         val maturityDate = params?.maturityDate
             ?: if (params != null && params.tenureMonths > 0) {
@@ -136,9 +214,19 @@ class FixedIncomeAccrualStrategy(
         }
 
         val ratePct = params?.annualRatePct ?: customParams?.annualRatePct ?: BigDecimal.ZERO
-        val compounding = params?.compounding ?: CompoundingFrequency.QUARTERLY
-        val isCumulative = params?.isCumulative ?: true
-        val tdsDeducted = params?.tdsDeducted ?: BigDecimal.ZERO
+        val explicitTds = params?.tdsDeducted ?: BigDecimal.ZERO
+        val tdsRatePct = params?.tdsRatePct ?: BigDecimal.ZERO
+        val accruedPaidOnBuy = params?.accruedInterestPaidOnBuy ?: BigDecimal.ZERO
+
+        // For Sovereign Bonds & Corporate Debentures, coupons & maturity redemption accrue on Face Value (par),
+        // not the purchase price when bought at a discount or premium.
+        val faceValuePerUnit = params?.faceValue?.takeIf { it > BigDecimal.ZERO }
+        val couponBase = if (asset.assetClass == EngineAssetClass.BOND && faceValuePerUnit != null) {
+            val units = if (heldUnits > BigDecimal.ZERO) heldUnits else if (asset.totalQuantity > BigDecimal.ZERO) asset.totalQuantity else BigDecimal.ONE
+            faceValuePerUnit.multiply(units).setScale(2, RoundingMode.HALF_UP)
+        } else {
+            activePrincipal
+        }
 
         val latestVal = StrategySupport.resolveLatestValuation(valuations, asOfDate)
 
@@ -156,24 +244,47 @@ class FixedIncomeAccrualStrategy(
                 valuationMethod = ValuationMethod.VALUATION_SNAPSHOT
                 hasModelValue = true
             } else if (ratePct > BigDecimal.ZERO && effectiveDate.isAfter(startDate)) {
-                val factor = BigDecimalMath.compoundFactor(ratePct, compounding, startDate, effectiveDate)
+                val factor = BigDecimalMath.compoundFactor(ratePct, compounding, startDate, effectiveDate, dayCount)
                 if (isCumulative) {
-                    val compounded = activePrincipal.multiply(factor, BigDecimalMath.CALC_CONTEXT)
-                    val netModelInterest = compounded.subtract(activePrincipal).subtract(tdsDeducted).max(BigDecimal.ZERO)
+                    val compounded = couponBase.multiply(factor, BigDecimalMath.CALC_CONTEXT)
+                    val grossModelInterest = compounded.subtract(couponBase).max(BigDecimal.ZERO)
+                    val tdsAmount = resolveTdsDeduction(grossModelInterest, instrumentType, explicitTds, tdsRatePct)
+                    val netModelInterest = grossModelInterest.subtract(tdsAmount).subtract(accruedPaidOnBuy).max(BigDecimal.ZERO)
                     val totalCumulativeInterest = maxOf(netModelInterest, explicitInterest).setScale(2, RoundingMode.HALF_UP)
                     accruedInterest = totalCumulativeInterest.subtract(explicitInterest).max(BigDecimal.ZERO)
-                    currentValue = activePrincipal.add(totalCumulativeInterest).setScale(2, RoundingMode.HALF_UP)
+                    val principalAtMaturedRedemption = if (asset.assetClass == EngineAssetClass.BOND &&
+                        maturityDate != null && !asOfDate.isBefore(maturityDate) && faceValuePerUnit != null
+                    ) {
+                        couponBase
+                    } else {
+                        activePrincipal
+                    }
+                    currentValue = principalAtMaturedRedemption.add(totalCumulativeInterest).setScale(2, RoundingMode.HALF_UP)
                     hasModelValue = true
                 } else {
-                    // Payout FD/Bond: explicit interest is realized income; compute unpaid stub since last payout cycle
+                    // Payout Bond/FD: explicit interest is realized income; compute unpaid stub since last coupon date
                     val lastCoupon = lastCouponAnniversary(startDate, compounding, effectiveDate)
-                    val daysUnpaid = ChronoUnit.DAYS.between(lastCoupon, effectiveDate).coerceAtLeast(0L)
-                    val unpaid = activePrincipal
+                    val yearFraction = BigDecimalMath.dayCountFraction(lastCoupon, effectiveDate, dayCount)
+                    val grossUnpaid = couponBase
                         .multiply(ratePct.divide(BigDecimalMath.HUNDRED, BigDecimalMath.CALC_CONTEXT), BigDecimalMath.CALC_CONTEXT)
-                        .multiply(BigDecimal.valueOf(daysUnpaid), BigDecimalMath.CALC_CONTEXT)
-                        .divide(BigDecimalMath.DAYS_IN_YEAR, 2, RoundingMode.HALF_UP)
+                        .multiply(yearFraction, BigDecimalMath.CALC_CONTEXT)
+                    val stubTds = if (explicitTds <= BigDecimal.ZERO && tdsRatePct > BigDecimal.ZERO &&
+                        instrumentType != FixedIncomeInstrumentType.SOVEREIGN_BOND
+                    ) {
+                        grossUnpaid.multiply(tdsRatePct.divide(BigDecimalMath.HUNDRED, BigDecimalMath.CALC_CONTEXT), BigDecimalMath.CALC_CONTEXT)
+                    } else {
+                        BigDecimal.ZERO
+                    }
+                    val unpaid = grossUnpaid.subtract(stubTds).subtract(accruedPaidOnBuy).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP)
                     accruedInterest = unpaid
-                    currentValue = activePrincipal.add(unpaid).setScale(2, RoundingMode.HALF_UP)
+                    val baseCarryingPrincipal = if (asset.assetClass == EngineAssetClass.BOND &&
+                        maturityDate != null && !asOfDate.isBefore(maturityDate) && faceValuePerUnit != null
+                    ) {
+                        couponBase
+                    } else {
+                        activePrincipal
+                    }
+                    currentValue = baseCarryingPrincipal.add(unpaid).setScale(2, RoundingMode.HALF_UP)
                     hasModelValue = true
                 }
             } else if (explicitInterest > BigDecimal.ZERO && isCumulative) {
@@ -186,14 +297,19 @@ class FixedIncomeAccrualStrategy(
             hasModelValue = true
         }
 
-        val projectedMaturity = if (maturityDate != null && activePrincipal > BigDecimal.ZERO && ratePct > BigDecimal.ZERO) {
-            val matFactor = BigDecimalMath.compoundFactor(ratePct, compounding, startDate, maturityDate)
-            if (isCumulative) {
-                activePrincipal.multiply(matFactor, BigDecimalMath.CALC_CONTEXT).subtract(tdsDeducted).setScale(2, RoundingMode.HALF_UP)
+        val projectedMaturity = if (maturityDate != null && couponBase > BigDecimal.ZERO) {
+            if (ratePct > BigDecimal.ZERO && isCumulative) {
+                val matFactor = BigDecimalMath.compoundFactor(ratePct, compounding, startDate, maturityDate, dayCount)
+                val matGross = couponBase.multiply(matFactor, BigDecimalMath.CALC_CONTEXT)
+                val matGrossInt = matGross.subtract(couponBase).max(BigDecimal.ZERO)
+                val matTds = resolveTdsDeduction(matGrossInt, instrumentType, explicitTds, tdsRatePct)
+                matGross.subtract(matTds).subtract(accruedPaidOnBuy).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP)
             } else {
-                activePrincipal
+                couponBase.setScale(2, RoundingMode.HALF_UP)
             }
-        } else null
+        } else {
+            null
+        }
 
         val isMatured = !isClosed && maturityDate != null && !asOfDate.isBefore(maturityDate) && params?.autoRenew != true
         val status = when {
@@ -207,6 +323,44 @@ class FixedIncomeAccrualStrategy(
             totalSold.subtract(totalBought).setScale(2, RoundingMode.HALF_UP)
         } else {
             BigDecimal.ZERO
+        }
+
+        val cgRule = StrategySupport.resolveCapitalGainsRule(asset)
+        val holdingDays = sells.lastOrNull()?.let { sellTx ->
+            ChronoUnit.DAYS.between(startDate, sellTx.tradeDate).coerceAtLeast(0L)
+        } ?: 0L
+        val isLongTermExit = isClosed && holdingDays >= cgRule.longTermThresholdDays
+        val stcgRealized = if (isClosed && !isLongTermExit) realizedPnL else BigDecimal.ZERO
+        val ltcgRealized = if (isClosed && isLongTermExit) realizedPnL else BigDecimal.ZERO
+        val transactionGains = if (isClosed && sells.isNotEmpty()) {
+            val lastSell = sells.last()
+            mapOf(
+                lastSell.id to TransactionGainDetail(
+                    transactionId = lastSell.id,
+                    realizedGain = realizedPnL,
+                    matchedCostBasis = totalBought.setScale(2, RoundingMode.HALF_UP),
+                    stcgGain = stcgRealized,
+                    ltcgGain = ltcgRealized,
+                    holdingThresholdDays = cgRule.longTermThresholdDays,
+                    isEquityAsset = cgRule.isEquity,
+                    taxRuleDescription = cgRule.ruleDescription,
+                    lotSlices = listOf(
+                        RealizedLotSlice(
+                            buyDate = startDate,
+                            sellDate = lastSell.tradeDate,
+                            quantity = if (boughtQty > BigDecimal.ZERO) boughtQty else BigDecimal.ONE,
+                            costPerUnit = totalBought,
+                            costBasis = totalBought.setScale(2, RoundingMode.HALF_UP),
+                            proceeds = totalSold.setScale(2, RoundingMode.HALF_UP),
+                            realizedGain = realizedPnL,
+                            holdingDays = holdingDays,
+                            taxTerm = if (isLongTermExit) TaxTerm.LONG_TERM else TaxTerm.SHORT_TERM,
+                        ),
+                    ),
+                ),
+            )
+        } else {
+            emptyMap()
         }
 
         val unrealizedPnL = if (hasModelValue && !isClosed) {
@@ -234,7 +388,31 @@ class FixedIncomeAccrualStrategy(
             totalInvestedNative = activePrincipal,
             terminalValueNative = currentValue,
             asOfDate = asOfDate,
+            skipAnalytics = !includeAnalytics,
         )
+
+        val displayQuantity = when {
+            isClosed -> BigDecimal.ZERO
+            asset.assetClass == EngineAssetClass.BOND && heldUnits > BigDecimal.ZERO -> heldUnits
+            else -> BigDecimal.ONE
+        }
+        val displayAvgCost = if (displayQuantity > BigDecimal.ZERO) {
+            activePrincipal.divide(displayQuantity, 4, RoundingMode.HALF_UP)
+        } else {
+            BigDecimal.ZERO
+        }
+        val displayUnitPrice = if (displayQuantity > BigDecimal.ZERO) {
+            currentValue.divide(displayQuantity, 4, RoundingMode.HALF_UP)
+        } else {
+            currentValue
+        }
+        val sourceTag = when {
+            !hasModelValue -> null
+            valuationMethod == ValuationMethod.VALUATION_SNAPSHOT -> "VALUATION_SNAPSHOT"
+            instrumentType == FixedIncomeInstrumentType.SOVEREIGN_BOND -> "SOVEREIGN_BOND_ACCRUAL"
+            instrumentType == FixedIncomeInstrumentType.CORPORATE_DEBENTURE -> "DEBENTURE_ACCRUAL"
+            else -> "ACCRUAL_MODEL"
+        }
 
         return AssetValuationSummary(
             assetId = asset.id,
@@ -243,11 +421,11 @@ class FixedIncomeAccrualStrategy(
             isLiability = false,
             currency = asset.currency,
             fxRateToBase = effectiveFx,
-            totalQuantity = if (isClosed) BigDecimal.ZERO else BigDecimal.ONE,
+            totalQuantity = displayQuantity,
             totalInvested = activePrincipal,
             totalInvestedBase = investedBase,
-            averageCost = activePrincipal,
-            currentUnitPrice = currentValue,
+            averageCost = displayAvgCost,
+            currentUnitPrice = displayUnitPrice,
             currentValue = currentValue,
             currentValueBase = currentBase,
             hasMarketOrAppraisedValue = hasModelValue,
@@ -268,13 +446,42 @@ class FixedIncomeAccrualStrategy(
             netTotalReturnPercent = if (totalBought > BigDecimal.ZERO) BigDecimalMath.ratioPercent(netTotalReturn, totalBought) else null,
             xirrPercent = xirr,
             cagrPercent = cagr,
-            stcgRealized = realizedPnL,
-            ltcgRealized = BigDecimal.ZERO,
+            stcgRealized = stcgRealized,
+            ltcgRealized = ltcgRealized,
             accruedInterest = accruedInterest,
             projectedMaturityValue = projectedMaturity,
-            priceSource = if (hasModelValue) "ACCRUAL_MODEL" else null,
+            priceSource = sourceTag,
             status = status,
+            transactionGains = transactionGains,
         )
+    }
+
+    private fun resolveDayCountConvention(
+        params: AssetParameters.FixedIncome?,
+        instrumentType: FixedIncomeInstrumentType,
+    ): DayCountConvention = params?.dayCountConvention ?: when (instrumentType) {
+        FixedIncomeInstrumentType.SOVEREIGN_BOND -> DayCountConvention.THIRTY_360
+        else -> DayCountConvention.ACTUAL_365
+    }
+
+    private fun resolveCouponFrequency(
+        params: AssetParameters.FixedIncome?,
+        instrumentType: FixedIncomeInstrumentType,
+    ): CompoundingFrequency = params?.compounding ?: instrumentType.defaultCompounding
+
+    private fun resolveTdsDeduction(
+        grossInterest: BigDecimal,
+        instrumentType: FixedIncomeInstrumentType,
+        explicitTds: BigDecimal,
+        tdsRatePct: BigDecimal,
+    ): BigDecimal {
+        if (explicitTds > BigDecimal.ZERO) return explicitTds
+        if (instrumentType == FixedIncomeInstrumentType.SOVEREIGN_BOND) return BigDecimal.ZERO
+        if (tdsRatePct > BigDecimal.ZERO && grossInterest > BigDecimal.ZERO) {
+            return grossInterest
+                .multiply(tdsRatePct.divide(BigDecimalMath.HUNDRED, BigDecimalMath.CALC_CONTEXT), BigDecimalMath.CALC_CONTEXT)
+        }
+        return BigDecimal.ZERO
     }
 
     private fun calculateRecurringDeposit(
@@ -283,6 +490,7 @@ class FixedIncomeAccrualStrategy(
         valuations: List<EngineValuationPoint>,
         asOfDate: LocalDate,
         fxRateToBase: BigDecimal,
+        includeAnalytics: Boolean,
     ): AssetValuationSummary {
         val params = asset.parameters as? AssetParameters.FixedIncome
         val deposits = relevantTxns.filter {
@@ -354,7 +562,13 @@ class FixedIncomeAccrualStrategy(
             else -> EngineAssetStatus.CLOSED
         }
 
-        val (xirr, _) = StrategySupport.computeXirrAndCagr(relevantTxns, netPrincipal, currentValue, asOfDate)
+        val (xirr, _) = StrategySupport.computeXirrAndCagr(
+            relevantTxns,
+            netPrincipal,
+            currentValue,
+            asOfDate,
+            skipAnalytics = !includeAnalytics,
+        )
 
         return AssetValuationSummary(
             assetId = asset.id,
@@ -412,6 +626,7 @@ class FixedIncomeAccrualStrategy(
         valuations: List<EngineValuationPoint>,
         asOfDate: LocalDate,
         fxRateToBase: BigDecimal,
+        includeAnalytics: Boolean,
     ): AssetValuationSummary {
         val params = asset.parameters as? AssetParameters.ProvidentFund
         val annualRatePct = params?.annualRatePct ?: if (asset.assetClass == EngineAssetClass.EPF) BigDecimal("8.25") else BigDecimal("7.1")
@@ -556,7 +771,13 @@ class FixedIncomeAccrualStrategy(
         }
 
         val totalInterestEarned = currentValue.subtract(principalContributed).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP)
-        val (xirr, _) = StrategySupport.computeXirrAndCagr(relevantTxns, principalContributed, currentValue, asOfDate)
+        val (xirr, _) = StrategySupport.computeXirrAndCagr(
+            relevantTxns,
+            principalContributed,
+            currentValue,
+            asOfDate,
+            skipAnalytics = !includeAnalytics,
+        )
 
         return AssetValuationSummary(
             assetId = asset.id,

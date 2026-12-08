@@ -20,6 +20,9 @@ import com.openfolio.core.data.local.export.CsvReportExporter
 import com.openfolio.core.data.local.export.CsvReportExporterImpl
 import com.openfolio.core.data.local.export.DatabaseExporter
 import com.openfolio.core.data.local.export.DatabaseExporterImpl
+import com.openfolio.core.data.local.export.FinancialReportBuilder
+import com.openfolio.core.data.local.export.PdfReportExporter
+import com.openfolio.core.data.local.export.PdfReportExporterImpl
 import com.openfolio.core.data.repository.AssetRepositoryImpl
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.domain.repository.AssetRepository
@@ -106,8 +109,25 @@ object DatabaseModule {
 
     @Provides
     @Singleton
-    fun provideCsvReportExporter(database: OpenFolioDatabase): CsvReportExporter =
-        CsvReportExporterImpl(database)
+    fun provideFinancialReportBuilder(): FinancialReportBuilder =
+        FinancialReportBuilder()
+
+    @Provides
+    @Singleton
+    fun provideCsvReportExporter(
+        database: OpenFolioDatabase,
+        reportBuilder: FinancialReportBuilder,
+    ): CsvReportExporter =
+        CsvReportExporterImpl(database, reportBuilder)
+
+    @Provides
+    @Singleton
+    fun providePdfReportExporter(
+        database: OpenFolioDatabase,
+        settingsRepository: SettingsRepository,
+        reportBuilder: FinancialReportBuilder,
+    ): PdfReportExporter =
+        PdfReportExporterImpl(database, settingsRepository, reportBuilder)
 
     @Provides
     @Singleton

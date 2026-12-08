@@ -23,6 +23,7 @@ import java.math.RoundingMode
 import javax.inject.Inject
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
@@ -34,11 +35,11 @@ class GetDashboardDataUseCase @Inject constructor(
     private val settingsRepository: SettingsRepository? = null,
 ) {
     operator fun invoke(): Flow<DashboardData> {
-        val totalCountFlow = transactionDao.getTotalTransactionCount()
-        val recentTxnsFlow = transactionDao.getRecentTransactions(5)
-        val deltaEntriesFlow = transactionDao.getDailyDeltaEntriesFlow()
+        val totalCountFlow = transactionDao.getTotalTransactionCount().distinctUntilChanged()
+        val recentTxnsFlow = transactionDao.getRecentTransactions(5).distinctUntilChanged()
 
         if (assetDao == null) {
+            val deltaEntriesFlow = transactionDao.getDailyDeltaEntriesFlow().distinctUntilChanged()
             val assetAmountsFlow = transactionDao.getTotalAssetAmountsFlow().map { amounts ->
                 amounts.fold(BigDecimal.ZERO) { acc, value -> acc.add(value) }
             }
@@ -101,21 +102,20 @@ class GetDashboardDataUseCase @Inject constructor(
         val baseCurrencyFlow = settingsRepository?.baseCurrencyFlow ?: flowOf("INR")
 
         val engineInputsFlow = combine(
-            assetEntitiesFlow,
-            allTransactionsFlow,
-            valuationsFlow,
-            fxRatesFlow,
-            baseCurrencyFlow,
+            assetEntitiesFlow.distinctUntilChanged(),
+            allTransactionsFlow.distinctUntilChanged(),
+            valuationsFlow.distinctUntilChanged(),
+            fxRatesFlow.distinctUntilChanged(),
+            baseCurrencyFlow.distinctUntilChanged(),
         ) { assets, allTxns, valuations, fxRates, baseCurrency ->
             EngineInputBundle(assets, allTxns, valuations, fxRates, baseCurrency)
-        }
+        }.distinctUntilChanged()
 
         return combine(
             engineInputsFlow,
             totalCountFlow,
             recentTxnsFlow,
-            deltaEntriesFlow,
-        ) { bundle, totalCount, recentTransactions, deltaEntries ->
+        ) { bundle, totalCount, recentTransactions ->
             val engineAssets = bundle.assets.map { it.toEngineAsset() }
             val engineTxnsByAsset = bundle.allTxns
                 .filter { it.status != com.openfolio.core.data.local.entity.TransactionStatus.DRAFT }
@@ -160,7 +160,7 @@ class GetDashboardDataUseCase @Inject constructor(
                 recentActivityItems = recentActivityItems,
                 allocations = allocations,
                 totalTransactions = totalCount,
-                dailyDeltas = buildDailyDeltas(deltaEntries),
+                dailyDeltas = emptyList(),
                 baseCurrency = summary.baseCurrency,
                 totalInvested = summary.totalInvested,
                 totalUnrealizedPnL = summary.totalUnrealizedPnL,
@@ -173,6 +173,10 @@ class GetDashboardDataUseCase @Inject constructor(
                 dayChangePercent = summary.dayChangePercent,
                 portfolioXirrPercent = summary.portfolioXirrPercent,
                 portfolioSummary = summary,
+                engineAssets = engineAssets,
+                engineTransactionsByAsset = engineTxnsByAsset,
+                engineValuationsByAsset = engineValuationsByAsset,
+                fxRatesToBase = fxMap,
             )
         }
     }

@@ -14,6 +14,9 @@ import com.openfolio.core.data.local.export.CsvReportType
 import com.openfolio.core.data.local.export.DatabaseExportMetadata
 import com.openfolio.core.data.local.export.DatabaseExporter
 import com.openfolio.core.data.local.export.ExportResult
+import com.openfolio.core.data.local.export.PdfReportExportResult
+import com.openfolio.core.data.local.export.PdfReportExporter
+import com.openfolio.core.data.local.export.PdfReportType
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.data.repository.ThemeMode
 import java.io.ByteArrayInputStream
@@ -672,5 +675,43 @@ class SettingsViewModelTest {
         assertEquals(1, viewModel.uiState.value.candidateIdentifierAssetsCount)
         assertFalse("a_stock" in viewModel.uiState.value.unresolvedCandidateAssetIds)
         assertTrue(viewModel.uiState.value.identifierResolutionMessage?.contains("Updated 1 holding") == true)
+    }
+
+    @Test
+    fun exportPdfReportToUriWritesPdfAndEmitsCompletionSnackbar() = runTest {
+        val pdfExporter = mock<PdfReportExporter>()
+        val destUri = mock<Uri>()
+        val outStream = java.io.ByteArrayOutputStream()
+
+        whenever(contentResolver.openOutputStream(destUri)).thenReturn(outStream)
+        whenever(pdfExporter.getDefaultFileName(PdfReportType.CAPITAL_GAINS)).thenReturn("cg.pdf")
+        whenever(pdfExporter.exportReport(org.mockito.kotlin.eq(PdfReportType.CAPITAL_GAINS), org.mockito.kotlin.any()))
+            .thenReturn(
+                PdfReportExportResult(
+                    reportType = PdfReportType.CAPITAL_GAINS,
+                    pageCount = 2,
+                    rowCount = 5,
+                    fileName = "cg.pdf",
+                ),
+            )
+
+        val viewModel = SettingsViewModel(
+            settingsRepository = repository,
+            databaseExporter = databaseExporter,
+            context = context,
+            ioDispatcher = testDispatcher,
+            pdfReportExporter = pdfExporter,
+        )
+        advanceUntilIdle()
+
+        val events = mutableListOf<SettingsEvent>()
+        val job = launch { viewModel.events.collect { events.add(it) } }
+        viewModel.exportPdfReportToUri(PdfReportType.CAPITAL_GAINS, destUri)
+        advanceUntilIdle()
+        job.cancel()
+
+        assertEquals("cg.pdf", viewModel.getDefaultPdfFileName(PdfReportType.CAPITAL_GAINS))
+        assertTrue(events.any { it is SettingsEvent.ShowSnackbar && it.message.contains("2 pages") })
+        assertEquals(null, viewModel.uiState.value.activePdfReportType)
     }
 }

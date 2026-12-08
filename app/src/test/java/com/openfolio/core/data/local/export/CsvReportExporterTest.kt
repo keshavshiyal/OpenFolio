@@ -218,4 +218,22 @@ class CsvReportExporterTest {
         assertTrue(types.any { it.contains("SELL") })
         assertTrue(types.any { it.contains("DIVIDEND") && it.contains("600.00") })
     }
+
+    @Test
+    fun portfolioSnapshotAndCapitalGainsCsvAreExcelCleanWithIsoDatesAndNoCurrencySymbols() {
+        val (snapRes, snapRows) = parseCsv(CsvReportType.PORTFOLIO_SNAPSHOT)
+        assertTrue(snapRes.rowCount >= 2)
+        assertEquals("SUMMARY", snapRows[1][0])
+        val allSnapText = snapRows.flatten().joinToString("|")
+        assertFalse(allSnapText.contains("₹"))
+        assertFalse(allSnapText.contains("$"))
+
+        val (cgRes, cgRows) = parseCsv(CsvReportType.CAPITAL_GAINS)
+        assertEquals(1, cgRes.rowCount)
+        assertEquals("2025-03-15", cgRows[1][0]) // ISO Sell Date
+        assertEquals("2025-01-10", cgRows[1][1]) // ISO Buy Date
+        assertEquals("Equity", cgRows[1][4])
+        assertEquals("STCG", cgRows[1][5])
+        assertEquals("2472.50", cgRows[1][12]) // Net gain without currency symbol
+    }
 }

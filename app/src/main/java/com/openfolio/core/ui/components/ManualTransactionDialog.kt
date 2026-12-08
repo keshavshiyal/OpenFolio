@@ -46,7 +46,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -76,7 +78,9 @@ import com.openfolio.core.utils.DateParser
 import com.openfolio.feature.assets.toDisplayTitle
 import com.openfolio.finance.model.AssetParameters
 import com.openfolio.finance.model.CompoundingFrequency
+import com.openfolio.finance.model.DayCountConvention
 import com.openfolio.finance.model.DepreciationMethod
+import com.openfolio.finance.model.FixedIncomeInstrumentType
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
@@ -137,6 +141,9 @@ fun ManualEntryBottomSheet(
     var tenureOrMonthsText by rememberSaveable { mutableStateOf("") }
     var maturityOrStartDateText by rememberSaveable { mutableStateOf("") }
     var fdCompounding by rememberSaveable { mutableStateOf(CompoundingFrequency.QUARTERLY) }
+    var bondInstrumentType by rememberSaveable { mutableStateOf(FixedIncomeInstrumentType.CORPORATE_DEBENTURE) }
+    var faceValuePerUnitText by rememberSaveable { mutableStateOf("") }
+    var isBondListed by rememberSaveable { mutableStateOf(false) }
     var vehicleDepMethod by rememberSaveable { mutableStateOf(DepreciationMethod.IDV_SLAB) }
 
     val today = remember { LocalDate.now() }
@@ -168,6 +175,8 @@ fun ManualEntryBottomSheet(
 
     val effectiveClass = selectedExistingAsset?.assetClass ?: selectedClass
     val isUnitizedClass = effectiveClass !in NON_UNITIZED_MANUAL_CLASSES
+    val supportsIdentifierLookup = effectiveClass in TRADED_IDENTIFIER_CLASSES ||
+        (effectiveClass == AssetClass.BOND && (isBondListed || bondInstrumentType == FixedIncomeInstrumentType.SOVEREIGN_BOND))
 
     val isQuantityRequired = isUnitizedClass && selectedType in setOf(
         TransactionType.BUY,
@@ -197,7 +206,7 @@ fun ManualEntryBottomSheet(
 
     val cleanId = tickerOrIsinText.trim().uppercase()
     val isIsinCandidate = cleanId.length == 12 && cleanId.take(2).all { it.isLetter() }
-    val isIsinOrTickerValid = cleanId.isBlank() || if (isIsinCandidate) {
+    val isIsinOrTickerValid = !supportsIdentifierLookup || cleanId.isBlank() || if (isIsinCandidate) {
         AssetNameNormalizer.extractIsin(cleanId) != null
     } else {
         TICKER_PATTERN.matches(cleanId)
@@ -915,6 +924,66 @@ fun ManualEntryBottomSheet(
                         }
                     }
                     if (effectiveClass in setOf(AssetClass.FD, AssetClass.RD, AssetClass.BOND)) {
+                        if (effectiveClass == AssetClass.BOND) {
+                            Text(
+                                text = "Bond / Debenture Type",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.muted,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf(
+                                    FixedIncomeInstrumentType.SOVEREIGN_BOND to "Sovereign / Govt Bond",
+                                    FixedIncomeInstrumentType.CORPORATE_DEBENTURE to "Corporate Debenture / NCD",
+                                ).forEach { (instType, label) ->
+                                    androidx.compose.material3.FilterChip(
+                                        selected = bondInstrumentType == instType,
+                                        onClick = {
+                                            bondInstrumentType = instType
+                                            if (instType == FixedIncomeInstrumentType.SOVEREIGN_BOND) {
+                                                fdCompounding = CompoundingFrequency.HALF_YEARLY
+                                                isBondListed = true
+                                            } else {
+                                                fdCompounding = CompoundingFrequency.ANNUAL
+                                            }
+                                        },
+                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedTextField(
+                                    value = faceValuePerUnitText,
+                                    onValueChange = { faceValuePerUnitText = it },
+                                    label = { Text("Face Value / Unit (optional)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = fieldColors,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = "Listed",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.content,
+                                    )
+                                    Switch(
+                                        checked = isBondListed,
+                                        onCheckedChange = { isBondListed = it },
+                                    )
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = maturityOrStartDateText,
                             onValueChange = { maturityOrStartDateText = it },
@@ -969,24 +1038,26 @@ fun ManualEntryBottomSheet(
                     }
                 }
 
-                // Ticker / ISIN & Broker
-                OutlinedTextField(
-                    value = tickerOrIsinText,
-                    onValueChange = {
-                        tickerOrIsinText = it
-                        submitError = null
-                    },
-                    label = { Text("Ticker or ISIN (Optional)") },
-                    placeholder = { Text("e.g., RELIANCE or INE002A01018") },
-                    isError = !isIsinOrTickerValid,
-                    supportingText = if (!isIsinOrTickerValid) {
-                        { Text("Enter a valid 12-char ISIN or symbol (max 20 chars, no spaces)", color = colors.lossGlyph) }
-                    } else null,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = fieldColors,
-                )
+                // Ticker / ISIN (traded instruments only) & Broker
+                if (supportsIdentifierLookup) {
+                    OutlinedTextField(
+                        value = tickerOrIsinText,
+                        onValueChange = {
+                            tickerOrIsinText = it
+                            submitError = null
+                        },
+                        label = { Text("Ticker or ISIN (Optional)") },
+                        placeholder = { Text("e.g., RELIANCE or INE002A01018") },
+                        isError = !isIsinOrTickerValid,
+                        supportingText = if (!isIsinOrTickerValid) {
+                            { Text("Enter a valid 12-char ISIN or symbol (max 20 chars, no spaces)", color = colors.lossGlyph) }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = fieldColors,
+                    )
+                }
 
                 OutlinedTextField(
                     value = brokerText,
@@ -1048,17 +1119,34 @@ fun ManualEntryBottomSheet(
                         } else {
                             null
                         }
-                        val encodedDetails = if (selectedExistingAsset == null && (cleanRate != null || cleanTenure > 0 || parsedMatDate != null || effectiveClass == AssetClass.VEHICLE)) {
+                        val faceValBd = faceValuePerUnitText.replace(",", "").trim().toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }
+                        val encodedDetails = if (selectedExistingAsset == null && (cleanRate != null || cleanTenure > 0 || parsedMatDate != null || effectiveClass == AssetClass.VEHICLE || effectiveClass == AssetClass.BOND)) {
                             val params: AssetParameters = when (effectiveClass) {
-                                AssetClass.FD, AssetClass.RD, AssetClass.BOND -> AssetParameters.FixedIncome(
-                                    principal = cleanAmount,
-                                    annualRatePct = cleanRate ?: BigDecimal.ZERO,
-                                    compounding = fdCompounding,
-                                    startDate = resolvedDate,
-                                    maturityDate = parsedMatDate,
-                                    tenureMonths = cleanTenure,
-                                    isCumulative = effectiveClass != AssetClass.BOND,
-                                )
+                                AssetClass.FD, AssetClass.RD, AssetClass.BOND -> {
+                                    val resolvedInstType = when (effectiveClass) {
+                                        AssetClass.RD -> FixedIncomeInstrumentType.RECURRING_DEPOSIT
+                                        AssetClass.BOND -> bondInstrumentType
+                                        else -> FixedIncomeInstrumentType.FIXED_DEPOSIT
+                                    }
+                                    val resolvedConvention = if (resolvedInstType == FixedIncomeInstrumentType.SOVEREIGN_BOND) {
+                                        DayCountConvention.THIRTY_360
+                                    } else {
+                                        DayCountConvention.ACTUAL_365
+                                    }
+                                    AssetParameters.FixedIncome(
+                                        principal = cleanAmount,
+                                        annualRatePct = cleanRate ?: BigDecimal.ZERO,
+                                        compounding = fdCompounding,
+                                        startDate = resolvedDate,
+                                        maturityDate = parsedMatDate,
+                                        tenureMonths = cleanTenure,
+                                        isCumulative = effectiveClass != AssetClass.BOND,
+                                        instrumentType = resolvedInstType,
+                                        faceValue = faceValBd,
+                                        dayCountConvention = resolvedConvention,
+                                        isListed = effectiveClass == AssetClass.BOND && isBondListed,
+                                    )
+                                }
                                 AssetClass.PPF, AssetClass.EPF -> AssetParameters.ProvidentFund(
                                     annualRatePct = cleanRate ?: if (effectiveClass == AssetClass.EPF) BigDecimal("8.25") else BigDecimal("7.1"),
                                 )
@@ -1105,7 +1193,7 @@ fun ManualEntryBottomSheet(
                             taxes = cleanTaxes,
                             notes = notesText.trim().takeIf(String::isNotBlank),
                             broker = brokerText.trim().takeIf(String::isNotBlank),
-                            tickerOrIsin = cleanId.takeIf(String::isNotBlank),
+                            tickerOrIsin = if (supportsIdentifierLookup) cleanId.takeIf(String::isNotBlank) else null,
                             selectedAssetId = selectedExistingAsset?.id,
                             currency = selectedCurrency,
                             fxRate = if (selectedCurrency.equals("INR", ignoreCase = true)) null else fxRateBd,
@@ -1196,6 +1284,14 @@ private fun extractPreferredIdentifier(identifiersJson: String): String? {
 }
 
 private val TICKER_PATTERN = Regex("^[A-Z0-9._-]{1,20}$")
+private val TRADED_IDENTIFIER_CLASSES = setOf(
+    AssetClass.STOCK,
+    AssetClass.MUTUAL_FUND,
+    AssetClass.REIT_INVIT,
+    AssetClass.ESOP_RSU,
+    AssetClass.CRYPTO,
+    AssetClass.SGB,
+)
 private val NON_UNITIZED_MANUAL_CLASSES = setOf(
     AssetClass.FD,
     AssetClass.RD,

@@ -1,6 +1,7 @@
 package com.openfolio.finance.math
 
 import com.openfolio.finance.model.CompoundingFrequency
+import com.openfolio.finance.model.DayCountConvention
 import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
@@ -158,6 +159,46 @@ object BigDecimalMath {
     }
 
     /**
+     * Computes year fraction between [startDate] and [endDate] according to [convention].
+     */
+    fun dayCountFraction(
+        startDate: LocalDate,
+        endDate: LocalDate,
+        convention: DayCountConvention = DayCountConvention.ACTUAL_365,
+    ): BigDecimal {
+        if (!endDate.isAfter(startDate)) return ZERO
+        return when (convention) {
+            DayCountConvention.ACTUAL_365 -> {
+                val days = ChronoUnit.DAYS.between(startDate, endDate).coerceAtLeast(0L)
+                BigDecimal.valueOf(days).divide(DAYS_IN_YEAR, CALC_CONTEXT)
+            }
+            DayCountConvention.THIRTY_360 -> {
+                // 30E/360 (Bond Basis / Indian G-Sec convention)
+                val d1 = minOf(startDate.dayOfMonth, 30)
+                val d2 = minOf(endDate.dayOfMonth, 30)
+                val days360 = (endDate.year - startDate.year) * 360L +
+                    (endDate.monthValue - startDate.monthValue) * 30L +
+                    (d2 - d1).toLong()
+                if (days360 <= 0L) ZERO else BigDecimal.valueOf(days360).divide(BigDecimal("360"), CALC_CONTEXT)
+            }
+            DayCountConvention.ACTUAL_ACTUAL -> {
+                // Exact Actual/Actual ISDA: split across calendar year boundaries by actual days in each year (365 vs 366)
+                var cursor = startDate
+                var fraction = ZERO
+                while (cursor.isBefore(endDate)) {
+                    val nextJan1 = LocalDate.of(cursor.year + 1, 1, 1)
+                    val segmentEnd = if (endDate.isBefore(nextJan1)) endDate else nextJan1
+                    val daysInSegment = ChronoUnit.DAYS.between(cursor, segmentEnd).coerceAtLeast(0L)
+                    val yearLength = BigDecimal.valueOf(cursor.lengthOfYear().toLong())
+                    fraction = fraction.add(BigDecimal.valueOf(daysInSegment).divide(yearLength, CALC_CONTEXT), CALC_CONTEXT)
+                    cursor = segmentEnd
+                }
+                fraction
+            }
+        }
+    }
+
+    /**
      * Computes compound growth factor between [startDate] and [endDate] for [annualRatePct]%.
      */
     fun compoundFactor(
@@ -165,12 +206,12 @@ object BigDecimalMath {
         compounding: CompoundingFrequency,
         startDate: LocalDate,
         endDate: LocalDate,
+        dayCountConvention: DayCountConvention = DayCountConvention.ACTUAL_365,
     ): BigDecimal {
         if (!endDate.isAfter(startDate) || annualRatePct.compareTo(ZERO) == 0) return ONE
-        val days = ChronoUnit.DAYS.between(startDate, endDate).coerceAtLeast(0L)
-        if (days == 0L) return ONE
+        val years = dayCountFraction(startDate, endDate, dayCountConvention)
+        if (years.compareTo(ZERO) <= 0) return ONE
 
-        val years = BigDecimal.valueOf(days).divide(DAYS_IN_YEAR, CALC_CONTEXT)
         val rateDecimal = annualRatePct.divide(HUNDRED, CALC_CONTEXT)
 
         if (compounding == CompoundingFrequency.SIMPLE || compounding.periodsPerYear <= 0) {

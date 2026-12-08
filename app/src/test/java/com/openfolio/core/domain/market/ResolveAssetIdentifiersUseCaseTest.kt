@@ -286,4 +286,62 @@ class ResolveAssetIdentifiersUseCaseTest {
         assertNotNull(suggestion.verificationNote)
         assertTrue(suggestion.verificationNote!!.contains("RELIANCE.NS"))
     }
+
+    @Test
+    fun findCandidateAssetsExcludesNonTradedAssetsAndUnlistedBonds() = runTest {
+        val fd = AssetEntity(id = "fd_1", assetClass = AssetClass.FD, displayName = "HDFC FD", currency = "INR", status = AssetStatus.ACTIVE, totalQuantity = BigDecimal.ZERO)
+        val house = AssetEntity(id = "house_1", assetClass = AssetClass.HOUSE, displayName = "Bangalore Flat", currency = "INR", status = AssetStatus.ACTIVE, totalQuantity = BigDecimal.ONE)
+        val cash = AssetEntity(id = "cash_1", assetClass = AssetClass.CASH, displayName = "Savings Account", currency = "INR", status = AssetStatus.ACTIVE, totalQuantity = BigDecimal.ONE)
+        val unlistedBond = AssetEntity(
+            id = "bond_unlisted",
+            assetClass = AssetClass.BOND,
+            displayName = "Navi Unlisted NCD",
+            currency = "INR",
+            status = AssetStatus.ACTIVE,
+            totalQuantity = BigDecimal.TEN,
+            detailsJson = """{"instrumentType":"CORPORATE_DEBENTURE","isListed":false}""",
+        )
+        val listedBond = AssetEntity(
+            id = "bond_listed",
+            assetClass = AssetClass.BOND,
+            displayName = "NHAI Tax Free Bond",
+            currency = "INR",
+            status = AssetStatus.ACTIVE,
+            totalQuantity = BigDecimal.TEN,
+            detailsJson = """{"instrumentType":"SOVEREIGN_BOND","isListed":true}""",
+        )
+        val stock = AssetEntity(
+            id = "stock_1",
+            assetClass = AssetClass.STOCK,
+            displayName = "TCS",
+            currency = "INR",
+            status = AssetStatus.ACTIVE,
+            totalQuantity = BigDecimal.TEN,
+        )
+
+        val assetRepository = mock<AssetRepository>()
+        whenever(assetRepository.getAllAssets()).thenReturn(flowOf(listOf(fd, house, cash, unlistedBond, listedBond, stock)))
+        val settingsRepository = mock<SettingsRepository>()
+        val httpClient = FakeHttpClient(responder = { MarketHttpResponse(404, "{}") })
+        val useCase = ResolveAssetIdentifiersUseCase(
+            assetRepository = assetRepository,
+            settingsRepository = settingsRepository,
+            identifierLookupAiProvider = mock(),
+            amfiNavIndexStore = AmfiNavIndexStore(
+                cacheFile = Files.createTempFile("amfi-filter-test", ".tsv").toFile().apply { delete() },
+                httpClient = httpClient,
+            ),
+            httpClient = httpClient,
+            connectivityChecker = { true },
+            delayFn = {},
+        )
+
+        val candidates = useCase.findCandidateAssets(includeUnquotedWithPartialId = true).map { it.id }.toSet()
+        assertFalse("fd_1" in candidates)
+        assertFalse("house_1" in candidates)
+        assertFalse("cash_1" in candidates)
+        assertFalse("bond_unlisted" in candidates)
+        assertTrue("bond_listed" in candidates)
+        assertTrue("stock_1" in candidates)
+    }
 }

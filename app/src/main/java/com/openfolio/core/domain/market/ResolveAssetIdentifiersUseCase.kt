@@ -1,10 +1,12 @@
 package com.openfolio.core.domain.market
 
+import com.openfolio.core.data.local.AssetDetailsCodec
 import com.openfolio.core.data.local.AssetIdentifiers
 import com.openfolio.core.data.local.AssetIdentifiersCodec
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
+import com.openfolio.finance.model.AssetParameters
 import com.openfolio.core.data.remote.ai.AiAssetIdentifierMatch
 import com.openfolio.core.data.remote.ai.AiAssetLookupQuery
 import com.openfolio.core.data.remote.ai.AiProviderType
@@ -102,7 +104,7 @@ class ResolveAssetIdentifiersUseCase(
     suspend fun findCandidateAssets(includeUnquotedWithPartialId: Boolean = true): List<AssetEntity> {
         val allAssets = assetRepository.getAllAssets().first()
         return allAssets.filter { asset ->
-            if (asset.status != AssetStatus.ACTIVE || asset.assetClass !in LOOKUP_ELIGIBLE_CLASSES) {
+            if (asset.status != AssetStatus.ACTIVE || !isTradedAssetEligibleForLookup(asset)) {
                 return@filter false
             }
             val ids = AssetIdentifiersCodec.decode(
@@ -110,16 +112,45 @@ class ResolveAssetIdentifiersUseCase(
                 fallbackDisplayName = asset.displayName,
                 fallbackAssetId = asset.id,
             )
-            if (!ids.hasAnyMarketKey) return@filter true
-            if (!includeUnquotedWithPartialId) return@filter false
-
             when (asset.assetClass) {
-                AssetClass.MUTUAL_FUND -> ids.amfiSchemeCode.isNullOrBlank() || ids.isin.isNullOrBlank()
-                AssetClass.CRYPTO -> ids.coingeckoId.isNullOrBlank()
-                AssetClass.BOND -> ids.hasAnyMarketKey && ids.yahooSymbol.isNullOrBlank() && asset.currentPrice == null
-                else -> ids.yahooSymbol.isNullOrBlank() && (asset.currentPrice == null || ids.ticker.isNullOrBlank() || ids.isin.isNullOrBlank())
+                AssetClass.BOND -> {
+                    val fi = AssetDetailsCodec.decode(asset.assetClass, asset.detailsJson) as? AssetParameters.FixedIncome
+                    val isExplicitlyListed = fi?.isListed == true
+                    if (!ids.hasAnyMarketKey) {
+                        isExplicitlyListed
+                    } else {
+                        includeUnquotedWithPartialId && ids.yahooSymbol.isNullOrBlank() && asset.currentPrice == null
+                    }
+                }
+                AssetClass.SGB -> {
+                    // SGBs price automatically via 24K spot gold; only offer lookup if user attached a partial exchange key
+                    includeUnquotedWithPartialId && ids.hasAnyMarketKey && ids.yahooSymbol.isNullOrBlank() && asset.currentPrice == null
+                }
+                AssetClass.MUTUAL_FUND -> {
+                    if (!ids.hasAnyMarketKey) true
+                    else includeUnquotedWithPartialId && (ids.amfiSchemeCode.isNullOrBlank() || ids.isin.isNullOrBlank())
+                }
+                AssetClass.CRYPTO -> {
+                    if (!ids.hasAnyMarketKey) true
+                    else includeUnquotedWithPartialId && ids.coingeckoId.isNullOrBlank()
+                }
+                else -> {
+                    if (!ids.hasAnyMarketKey) true
+                    else includeUnquotedWithPartialId &&
+                        ids.yahooSymbol.isNullOrBlank() &&
+                        (asset.currentPrice == null || ids.ticker.isNullOrBlank() || ids.isin.isNullOrBlank())
+                }
             }
         }
+    }
+
+    private fun isTradedAssetEligibleForLookup(asset: AssetEntity): Boolean {
+        if (asset.assetClass !in LOOKUP_ELIGIBLE_CLASSES) return false
+        if (asset.assetClass == AssetClass.BOND) {
+            val fi = AssetDetailsCodec.decode(asset.assetClass, asset.detailsJson) as? AssetParameters.FixedIncome
+            if (fi?.isListed == false) return false
+        }
+        return true
     }
 
     suspend fun resolveIdentifiers(
@@ -136,7 +167,9 @@ class ResolveAssetIdentifiersUseCase(
         }
 
         val candidates = if (targetAssetIds != null) {
-            assetRepository.getAllAssets().first().filter { it.id in targetAssetIds }
+            assetRepository.getAllAssets().first().filter {
+                it.id in targetAssetIds && isTradedAssetEligibleForLookup(it)
+            }
         } else {
             findCandidateAssets(includeUnquotedWithPartialId = true)
         }

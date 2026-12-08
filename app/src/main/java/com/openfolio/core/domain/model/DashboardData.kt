@@ -2,6 +2,9 @@ package com.openfolio.core.domain.model
 
 import com.openfolio.core.data.local.dao.DailyNetWorthDelta
 import com.openfolio.core.data.local.entity.TransactionEntity
+import com.openfolio.finance.model.EngineAsset
+import com.openfolio.finance.model.EngineTransaction
+import com.openfolio.finance.model.EngineValuationPoint
 import com.openfolio.finance.model.PortfolioSummary
 import java.math.BigDecimal
 
@@ -33,6 +36,10 @@ data class DashboardData(
     val dayChangePercent: BigDecimal? = null,
     val portfolioXirrPercent: BigDecimal? = null,
     val portfolioSummary: PortfolioSummary? = null,
+    val engineAssets: List<EngineAsset> = emptyList(),
+    val engineTransactionsByAsset: Map<String, List<EngineTransaction>> = emptyMap(),
+    val engineValuationsByAsset: Map<String, List<EngineValuationPoint>> = emptyMap(),
+    val fxRatesToBase: Map<String, BigDecimal> = emptyMap(),
 )
 
 data class DashboardAllocation(

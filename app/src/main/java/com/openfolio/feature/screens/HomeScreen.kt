@@ -107,6 +107,7 @@ import com.openfolio.feature.home.HomeUiState
 import com.openfolio.feature.home.HomeViewModel
 import com.openfolio.feature.home.IngestionState
 import com.openfolio.feature.navigation.AppDestination
+import com.openfolio.feature.security.LocalAppLockSessionGuard
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
@@ -210,9 +211,13 @@ fun HomeScreen(
         localPendingAssetClass
     }
 
+    val appLockSessionGuard = LocalAppLockSessionGuard.current
     val documentPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
-        onResult = { uri -> uri?.let { onImport(it, resolvedPendingAssetClass) } },
+        onResult = { uri ->
+            appLockSessionGuard?.onExternalFlowCompleted()
+            uri?.let { onImport(it, resolvedPendingAssetClass) }
+        },
     )
 
     LaunchedEffect(ingestionState) {
@@ -451,6 +456,7 @@ fun HomeScreen(
                     localPendingAssetClass = selectedClass
                 }
                 showAssetTypeSheet = false
+                appLockSessionGuard?.beginExternalFlow()
                 documentPicker.launch(DOCUMENT_MIME_TYPES)
             },
         )
@@ -558,44 +564,44 @@ private fun NetWorthHeroCard(
                 ),
         ) {
             // Subtle architectural growth bar motif + ambient glow in the right corner
-            Canvas(
+            val glowColor = colors.onHero.copy(alpha = if (colors.isDark) 0.07f else 0.12f)
+            val motifColor = colors.onHero.copy(alpha = 0.11f)
+            Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .padding(end = 18.dp, bottom = 14.dp),
-            ) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            colors.onHero.copy(alpha = if (colors.isDark) 0.07f else 0.12f),
-                            Color.Transparent,
-                        ),
-                        center = Offset(size.width * 0.92f, size.height * 0.15f),
-                        radius = size.width * 0.55f,
-                    ),
-                    center = Offset(size.width * 0.92f, size.height * 0.15f),
-                    radius = size.width * 0.55f,
-                )
-                val barCount = 5
-                val barWidth = 10.dp.toPx()
-                val barGap = 6.dp.toPx()
-                val totalBarsWidth = barCount * barWidth + (barCount - 1) * barGap
-                val startX = (size.width - totalBarsWidth).coerceAtLeast(0f)
-                val maxBarHeight = size.height * 0.48f
-                val heights = listOf(0.32f, 0.45f, 0.58f, 0.76f, 1.0f)
-                val motifColor = colors.onHero.copy(alpha = 0.11f)
-
-                heights.forEachIndexed { idx, factor ->
-                    val h = maxBarHeight * factor
-                    val x = startX + idx * (barWidth + barGap)
-                    val y = size.height - h
-                    drawRoundRect(
-                        color = motifColor,
-                        topLeft = Offset(x, y),
-                        size = Size(barWidth, h),
-                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                    )
-                }
-            }
+                    .padding(end = 18.dp, bottom = 14.dp)
+                    .drawWithCache {
+                        val center = Offset(size.width * 0.92f, size.height * 0.15f)
+                        val radius = size.width * 0.55f
+                        val glowBrush = Brush.radialGradient(
+                            colors = listOf(glowColor, Color.Transparent),
+                            center = center,
+                            radius = radius,
+                        )
+                        val barWidth = 10.dp.toPx()
+                        val barGap = 6.dp.toPx()
+                        val corner = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                        val heights = floatArrayOf(0.32f, 0.45f, 0.58f, 0.76f, 1.0f)
+                        val totalBarsWidth = heights.size * barWidth + (heights.size - 1) * barGap
+                        val startX = (size.width - totalBarsWidth).coerceAtLeast(0f)
+                        val maxBarHeight = size.height * 0.48f
+                        val bars = Array(heights.size) { idx ->
+                            val h = maxBarHeight * heights[idx]
+                            Offset(startX + idx * (barWidth + barGap), size.height - h) to Size(barWidth, h)
+                        }
+                        onDrawBehind {
+                            drawCircle(brush = glowBrush, center = center, radius = radius)
+                            bars.forEach { (topLeft, rectSize) ->
+                                drawRoundRect(
+                                    color = motifColor,
+                                    topLeft = topLeft,
+                                    size = rectSize,
+                                    cornerRadius = corner,
+                                )
+                            }
+                        }
+                    },
+            )
 
             Column(
                 modifier = Modifier
@@ -1009,19 +1015,21 @@ private fun TrajectoryChartCard(
                         )
                         val dashEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
                         val endPoint = if (points.size >= 2) point(points.lastIndex) else null
+                        val guideYPositions = listOf(
+                            topPadding,
+                            topPadding + chartHeight * 0.5f,
+                            size.height - bottomPadding,
+                        )
+                        val guideStrokePx = 1.dp.toPx()
 
                         onDrawBehind {
                             // Subtle horizontal guidelines (top, mid, bottom)
-                            listOf(
-                                topPadding,
-                                topPadding + chartHeight * 0.5f,
-                                size.height - bottomPadding,
-                            ).forEach { y ->
+                            guideYPositions.forEach { y ->
                                 drawLine(
                                     color = guideColor,
                                     start = Offset(0f, y),
                                     end = Offset(chartWidth, y),
-                                    strokeWidth = 1.dp.toPx(),
+                                    strokeWidth = guideStrokePx,
                                     pathEffect = dashEffect,
                                 )
                             }
@@ -1253,30 +1261,42 @@ private fun AllocationDonutRing(
         modifier = Modifier.size(124.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = 16.dp.toPx()
-            val gapDegrees = if (allocations.size > 1) 3f else 0f
-            val totalSweepAvailable = 360f - gapDegrees * allocations.size
-            val inset = strokePx / 2f
-            val arcSize = Size(size.width - strokePx, size.height - strokePx)
-            var currentAngle = -90f
-
-            allocations.forEachIndexed { index, allocation ->
-                val sweep = (allocation.percentage.toFloat() / totalPct.toFloat()) * totalSweepAvailable
-                if (sweep > 0f) {
-                    drawArc(
-                        color = sliceColors[index],
-                        startAngle = currentAngle,
-                        sweepAngle = sweep,
-                        useCenter = false,
-                        topLeft = Offset(inset, inset),
-                        size = arcSize,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Butt),
-                    )
-                    currentAngle += sweep + gapDegrees
-                }
-            }
-        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val strokePx = 16.dp.toPx()
+                    val strokeStyle = Stroke(width = strokePx, cap = StrokeCap.Butt)
+                    val gapDegrees = if (allocations.size > 1) 3f else 0f
+                    val totalSweepAvailable = 360f - gapDegrees * allocations.size
+                    val inset = strokePx / 2f
+                    val arcTopLeft = Offset(inset, inset)
+                    val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                    var currentAngle = -90f
+                    val segments = buildList {
+                        allocations.forEachIndexed { index, allocation ->
+                            val sweep = (allocation.percentage.toFloat() / totalPct.toFloat()) * totalSweepAvailable
+                            if (sweep > 0f) {
+                                add(Triple(sliceColors[index], currentAngle, sweep))
+                                currentAngle += sweep + gapDegrees
+                            }
+                        }
+                    }
+                    onDrawBehind {
+                        segments.forEach { (sliceColor, startAngle, sweep) ->
+                            drawArc(
+                                color = sliceColor,
+                                startAngle = startAngle,
+                                sweepAngle = sweep,
+                                useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
+                                style = strokeStyle,
+                            )
+                        }
+                    }
+                },
+        )
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = "100%",
@@ -1395,6 +1415,9 @@ private fun RecentActivityCard(
     }
 }
 
+private val RECENT_ACTIVITY_DATE_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.getDefault())
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RecentActivityRow(
@@ -1406,7 +1429,7 @@ private fun RecentActivityRow(
     onLongClick: (() -> Unit)? = null,
 ) {
     val colors = LocalOpenFolioColors.current
-    val dateFormatter = remember { DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.getDefault()) }
+    val dateFormatter = RECENT_ACTIVITY_DATE_FORMATTER
     val (icon, tint, iconBg) = when (transaction.type) {
         TransactionType.BUY,
         TransactionType.REINVESTMENT,

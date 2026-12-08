@@ -1,6 +1,10 @@
 package com.openfolio.feature.screens
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -128,6 +132,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.openfolio.R
 import com.openfolio.core.data.local.export.CsvReportType
+import com.openfolio.core.data.local.export.LegalNotices
+import com.openfolio.core.data.local.export.PdfReportType
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.remote.ai.AiProviderType
 import com.openfolio.core.data.remote.ai.OllamaAiProvider
@@ -148,6 +154,7 @@ import com.openfolio.core.ui.components.currencySymbolFor
 import com.openfolio.core.ui.components.withTabularFigures
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.assets.toDisplayTitle
+import com.openfolio.feature.security.LocalAppLockSessionGuard
 import com.openfolio.feature.settings.IdentifierCandidateAsset
 import com.openfolio.feature.settings.SettingsEvent
 import com.openfolio.feature.settings.SettingsUiState
@@ -173,8 +180,11 @@ private enum class SettingsSheet {
     ENCRYPTED_BACKUP,
     JSON_EXPORT,
     LEGAL_DOSSIER,
+    PDF_REPORTS,
     CSV_REPORTS,
     THREAT_MODEL,
+    LEGAL_DISCLAIMER,
+    OPEN_SOURCE_LICENSE,
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -189,12 +199,14 @@ fun SettingsScreen(
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
+    val appLockSessionGuard = LocalAppLockSessionGuard.current
     val scrollState = rememberScrollState()
 
     val pendingBackupSaveUri by viewModel.pendingBackupSaveUri.collectAsStateWithLifecycle()
     val pendingBackupShare by viewModel.pendingBackupShare.collectAsStateWithLifecycle()
     val pendingRestoreUri by viewModel.pendingRestoreUri.collectAsStateWithLifecycle()
     val pendingCsvReportType by viewModel.pendingCsvReportType.collectAsStateWithLifecycle()
+    val pendingPdfReportType by viewModel.pendingPdfReportType.collectAsStateWithLifecycle()
 
     var activeSheet by rememberSaveable { mutableStateOf<SettingsSheet?>(null) }
     var editingManualCandidateId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -204,6 +216,7 @@ fun SettingsScreen(
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
+        appLockSessionGuard?.onExternalFlowCompleted()
         if (uri != null) {
             viewModel.exportDatabaseToUri(uri)
         }
@@ -212,6 +225,7 @@ fun SettingsScreen(
     val dossierLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/markdown"),
     ) { uri ->
+        appLockSessionGuard?.onExternalFlowCompleted()
         if (uri != null) {
             viewModel.exportDossierToUri(uri)
         }
@@ -220,6 +234,7 @@ fun SettingsScreen(
     val backupCreateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
+        appLockSessionGuard?.onExternalFlowCompleted()
         if (uri != null) {
             viewModel.setPendingBackupSaveUri(uri)
         }
@@ -228,6 +243,7 @@ fun SettingsScreen(
     val backupOpenLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
+        appLockSessionGuard?.onExternalFlowCompleted()
         if (uri != null) {
             viewModel.setPendingRestoreUri(uri)
         }
@@ -236,10 +252,22 @@ fun SettingsScreen(
     val csvCreateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv"),
     ) { uri ->
+        appLockSessionGuard?.onExternalFlowCompleted()
         val reportType = viewModel.pendingCsvReportType.value ?: pendingCsvReportType
         viewModel.setPendingCsvReportType(null)
         if (uri != null && reportType != null) {
             viewModel.exportCsvReportToUri(reportType, uri)
+        }
+    }
+
+    val pdfCreateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+    ) { uri ->
+        appLockSessionGuard?.onExternalFlowCompleted()
+        val reportType = viewModel.pendingPdfReportType.value ?: pendingPdfReportType
+        viewModel.setPendingPdfReportType(null)
+        if (uri != null && reportType != null) {
+            viewModel.exportPdfReportToUri(reportType, uri)
         }
     }
 
@@ -256,7 +284,7 @@ fun SettingsScreen(
                     if (launchIntent != null) {
                         context.startActivity(launchIntent)
                     }
-                    (context as? android.app.Activity)?.finishAffinity()
+                    context.findActivity()?.finishAffinity()
                     Runtime.getRuntime().exit(0)
                 }
                 is SettingsEvent.ShareExportFile -> {
@@ -264,12 +292,24 @@ fun SettingsScreen(
                         type = event.mimeType
                         putExtra(Intent.EXTRA_STREAM, event.uri)
                         putExtra(Intent.EXTRA_SUBJECT, event.title)
+                        clipData = ClipData.newUri(context.contentResolver, event.title, event.uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    val chooserIntent = Intent.createChooser(shareIntent, "Share ${event.title}")
+                    val chooserIntent = Intent.createChooser(shareIntent, "Share ${event.title}").apply {
+                        clipData = ClipData.newUri(context.contentResolver, event.title, event.uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val activity = context.findActivity()
                     try {
-                        context.startActivity(chooserIntent)
+                        appLockSessionGuard?.beginExternalFlow()
+                        if (activity != null) {
+                            activity.startActivity(chooserIntent)
+                        } else {
+                            chooserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(chooserIntent)
+                        }
                     } catch (_: ActivityNotFoundException) {
+                        appLockSessionGuard?.onExternalFlowCompleted()
                         snackbarHostState.showSnackbar("No app available to share or open this file.")
                     }
                 }
@@ -646,10 +686,22 @@ fun SettingsScreen(
 
                 SettingsNavigationRow(
                     icon = Icons.Filled.Description,
+                    iconTint = colors.brand,
+                    iconBg = colors.brandSubtle,
+                    title = "PDF Financial Reports",
+                    subtitle = "Print-ready Capital Gains (STCG/LTCG), Snapshot & Ledger PDFs",
+                    trailingPill = "${PdfReportType.entries.size} PDFs",
+                    onClick = { activeSheet = SettingsSheet.PDF_REPORTS },
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                SettingsNavigationRow(
+                    icon = Icons.Filled.Description,
                     iconTint = colors.warningGlyph,
                     iconBg = colors.warningSubtle,
                     title = "CSV Financial Reports",
-                    subtitle = "Holdings, transactions, realized gains & tax sheets",
+                    subtitle = "Excel-ready holdings, transactions & STCG/LTCG sheets",
                     trailingPill = "${CsvReportType.entries.size} Reports",
                     onClick = { activeSheet = SettingsSheet.CSV_REPORTS },
                 )
@@ -752,6 +804,66 @@ fun SettingsScreen(
                         modifier = Modifier.size(18.dp),
                     )
                 }
+            }
+
+            // Section 5: Legal & License
+            SettingsSectionLabel(
+                icon = Icons.Filled.Shield,
+                title = "Legal & License",
+                subtitle = "Open-source software license & informational \"As-Is\" disclaimer",
+            )
+            GroupedListCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.warningSubtle.copy(alpha = 0.55f))
+                        .clickable { activeSheet = SettingsSheet.LEGAL_DISCLAIMER }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Warning,
+                            contentDescription = null,
+                            tint = colors.warningGlyph,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Important \"As-Is\" Disclaimer",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.content,
+                            modifier = Modifier.weight(1f),
+                        )
+                        StatusPill(
+                            label = "As-Is",
+                            foreground = colors.warningGlyph,
+                            background = colors.surface,
+                        )
+                    }
+                    Text(
+                        text = "OpenFolio is provided \"As-Is\" for informational purposes only and does not constitute financial, tax, or legal advice. Developers assume no liability for any data loss, financial loss, or damages.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.content,
+                    )
+                    Text(
+                        text = "Tap to read full terms",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.brand,
+                    )
+                }
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+                SettingsNavigationRow(
+                    icon = Icons.Filled.Code,
+                    iconTint = colors.brand,
+                    iconBg = colors.brandSubtle,
+                    title = "Open Source License",
+                    subtitle = LegalNotices.APP_LICENSE_TITLE,
+                    trailingPill = "Apache 2.0",
+                    onClick = { activeSheet = SettingsSheet.OPEN_SOURCE_LICENSE },
+                )
             }
 
             Spacer(modifier = Modifier.height(28.dp))
@@ -929,6 +1041,7 @@ fun SettingsScreen(
                             isImporting = uiState.isImportingBackup,
                             onExport = {
                                 activeSheet = null
+                                appLockSessionGuard?.beginExternalFlow()
                                 backupCreateLauncher.launch(viewModel.getDefaultBackupFileName())
                             },
                             onShare = {
@@ -937,6 +1050,7 @@ fun SettingsScreen(
                             },
                             onRestore = {
                                 activeSheet = null
+                                appLockSessionGuard?.beginExternalFlow()
                                 backupOpenLauncher.launch(arrayOf("*/*"))
                             },
                         )
@@ -949,6 +1063,7 @@ fun SettingsScreen(
                             isExporting = uiState.isExporting,
                             onExport = {
                                 activeSheet = null
+                                appLockSessionGuard?.beginExternalFlow()
                                 exportLauncher.launch(viewModel.getDefaultExportFileName())
                             },
                             onShare = {
@@ -962,11 +1077,27 @@ fun SettingsScreen(
                             isExporting = uiState.isExportingDossier,
                             onExport = {
                                 activeSheet = null
+                                appLockSessionGuard?.beginExternalFlow()
                                 dossierLauncher.launch(viewModel.getDefaultDossierFileName())
                             },
                             onShare = {
                                 activeSheet = null
                                 viewModel.exportAndShareDossier()
+                            },
+                        )
+                    }
+                    SettingsSheet.PDF_REPORTS -> {
+                        PdfReportsSheetContent(
+                            activeReportType = uiState.activePdfReportType,
+                            onDownload = { reportType ->
+                                activeSheet = null
+                                viewModel.setPendingPdfReportType(reportType)
+                                appLockSessionGuard?.beginExternalFlow()
+                                pdfCreateLauncher.launch(viewModel.getDefaultPdfFileName(reportType))
+                            },
+                            onShare = { reportType ->
+                                activeSheet = null
+                                viewModel.exportAndSharePdfReport(reportType)
                             },
                         )
                     }
@@ -976,6 +1107,7 @@ fun SettingsScreen(
                             onDownload = { reportType ->
                                 activeSheet = null
                                 viewModel.setPendingCsvReportType(reportType)
+                                appLockSessionGuard?.beginExternalFlow()
                                 csvCreateLauncher.launch(viewModel.getDefaultCsvFileName(reportType))
                             },
                             onShare = { reportType ->
@@ -983,6 +1115,12 @@ fun SettingsScreen(
                                 viewModel.exportAndShareCsvReport(reportType)
                             },
                         )
+                    }
+                    SettingsSheet.LEGAL_DISCLAIMER -> {
+                        LegalDisclaimerSheetContent()
+                    }
+                    SettingsSheet.OPEN_SOURCE_LICENSE -> {
+                        OpenSourceLicenseSheetContent()
                     }
                 }
             }
@@ -2155,6 +2293,152 @@ private fun CsvReportsSheetContent(
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
             }
         }
+    }
+}
+
+@Composable
+private fun PdfReportsSheetContent(
+    activeReportType: PdfReportType?,
+    onDownload: (PdfReportType) -> Unit,
+    onShare: (PdfReportType) -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+    val anyBusy = activeReportType != null
+
+    Text(
+        text = "PDF Financial Reports",
+        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+        color = colors.content,
+    )
+    Text(
+        text = "Generate print-ready A4 PDFs with FIFO STCG/LTCG rules, valuation summaries, and page-footer disclaimers.",
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.muted,
+    )
+    GroupedListCard(cornerRadius = 16.dp) {
+        PdfReportType.entries.forEachIndexed { index, reportType ->
+            val isBusy = activeReportType == reportType
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = reportType.title,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.content,
+                    )
+                    Text(
+                        text = reportType.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.muted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(
+                    onClick = { onDownload(reportType) },
+                    enabled = !anyBusy,
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = colors.brand,
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.FileDownload,
+                            contentDescription = "Save ${reportType.title} PDF",
+                            tint = colors.brand,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { onShare(reportType) },
+                    enabled = !anyBusy,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Share,
+                        contentDescription = "Share ${reportType.title} PDF",
+                        tint = colors.muted,
+                    )
+                }
+            }
+            if (index < PdfReportType.entries.lastIndex) {
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegalDisclaimerSheetContent() {
+    val colors = LocalOpenFolioColors.current
+    Text(
+        text = "Legal Disclaimer (\"As-Is\")",
+        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+        color = colors.content,
+    )
+    Text(
+        text = "Informational Use Only • No Financial or Tax Advice",
+        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+        color = colors.warningGlyph,
+    )
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 380.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceSubtle,
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Text(
+            text = LegalNotices.AS_IS_DISCLAIMER_TEXT,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.content,
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
+        )
+    }
+}
+
+@Composable
+private fun OpenSourceLicenseSheetContent() {
+    val colors = LocalOpenFolioColors.current
+    Text(
+        text = LegalNotices.APP_LICENSE_TITLE,
+        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+        color = colors.content,
+    )
+    Text(
+        text = LegalNotices.APP_LICENSE_SUMMARY,
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.muted,
+    )
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 380.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceSubtle,
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Text(
+            text = LegalNotices.APACHE_2_LICENSE_TEXT,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.content,
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
+        )
     }
 }
 
@@ -3478,4 +3762,10 @@ private fun WipeVaultConfirmationDialog(
             }
         },
     )
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

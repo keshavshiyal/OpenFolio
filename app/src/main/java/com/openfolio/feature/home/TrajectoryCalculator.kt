@@ -161,6 +161,7 @@ object TrajectoryCalculator {
         fxRatesToBase: Map<String, BigDecimal> = emptyMap(),
         baseCurrency: String = "INR",
         asOfDate: LocalDate = LocalDate.now(),
+        precomputedCurrentNetWorth: BigDecimal? = null,
     ): TrajectoryResult {
         val result = PortfolioValuationEngine.calculateTrajectory(
             period = period,
@@ -170,6 +171,7 @@ object TrajectoryCalculator {
             fxRatesToBase = fxRatesToBase,
             baseCurrency = baseCurrency,
             asOfDate = asOfDate,
+            precomputedCurrentNetWorth = precomputedCurrentNetWorth,
         )
         return TrajectoryResult(
             points = result.points,

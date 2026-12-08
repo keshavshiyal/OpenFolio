@@ -107,13 +107,6 @@ class HomeViewModel @Inject constructor(
             initialValue = emptyList(),
         )
 
-    private data class TrajectoryInputs(
-        val assets: List<AssetEntity> = emptyList(),
-        val transactions: List<TransactionEntity> = emptyList(),
-        val valuations: List<AssetValuationEntity> = emptyList(),
-        val fxRates: List<FxRateEntity> = emptyList(),
-    )
-
     val existingAssets: StateFlow<List<AssetEntity>> =
         (assetRepository?.getAllAssets() ?: flowOf(emptyList()))
             .stateIn(
@@ -122,22 +115,12 @@ class HomeViewModel @Inject constructor(
                 initialValue = emptyList(),
             )
 
-    private val trajectoryInputs = combine(
-        assetRepository?.getAllAssets() ?: flowOf(emptyList()),
-        assetRepository?.getAllTransactions() ?: flowOf(emptyList()),
-        assetRepository?.getAllValuations() ?: flowOf(emptyList()),
-        assetRepository?.getAllFxRates() ?: flowOf(emptyList()),
-    ) { assets, txns, valuations, fxRates ->
-        TrajectoryInputs(assets, txns, valuations, fxRates)
-    }
-
     val uiState: StateFlow<HomeUiState> = combine(
         getDashboardDataUseCase(),
         settingsRepository?.showValuesFlow ?: _localShowValues,
         _selectedPeriod,
-        trajectoryInputs,
-    ) { data, showValues, period, inputs ->
-        mapToUiState(data, showValues, period, inputs)
+    ) { data, showValues, period ->
+        mapToUiState(data, showValues, period)
     }.flowOn(defaultDispatcher)
         .stateIn(
             scope = viewModelScope,
@@ -169,7 +152,6 @@ class HomeViewModel @Inject constructor(
         data: DashboardData,
         showValues: Boolean,
         period: String,
-        trajectoryInputs: TrajectoryInputs,
     ): HomeUiState {
         return if ((data.totalAssets == BigDecimal.ZERO || data.totalAssets.compareTo(BigDecimal.ZERO) == 0) &&
             (data.totalLiabilities == BigDecimal.ZERO || data.totalLiabilities.compareTo(BigDecimal.ZERO) == 0) &&
@@ -185,14 +167,15 @@ class HomeViewModel @Inject constructor(
                     color = color,
                 )
             }
-            val trajectoryResult = if (data.portfolioSummary != null && trajectoryInputs.assets.isNotEmpty()) {
+            val trajectoryResult = if (data.portfolioSummary != null && data.engineAssets.isNotEmpty()) {
                 TrajectoryCalculator.calculateFromEngine(
                     period = period,
-                    assets = trajectoryInputs.assets.map { it.toEngineAsset() },
-                    transactionsByAsset = trajectoryInputs.transactions.map { it.toEngineTransaction() }.groupBy { it.assetId },
-                    valuationsByAsset = trajectoryInputs.valuations.map { it.toEngineValuationPoint() }.groupBy { it.assetId },
-                    fxRatesToBase = trajectoryInputs.fxRates.buildFxRateMap(data.baseCurrency),
+                    assets = data.engineAssets,
+                    transactionsByAsset = data.engineTransactionsByAsset,
+                    valuationsByAsset = data.engineValuationsByAsset,
+                    fxRatesToBase = data.fxRatesToBase,
                     baseCurrency = data.baseCurrency,
+                    precomputedCurrentNetWorth = data.netWorth,
                 )
             } else {
                 TrajectoryCalculator.calculate(

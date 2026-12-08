@@ -165,4 +165,32 @@ class TrajectoryCalculatorTest {
         assertTrue(result.points.size >= 2)
         assertEquals(0, BigDecimal("1000.00").compareTo(result.maxAmount))
     }
+
+    @Test
+    fun calculateFromEngineHonorsPrecomputedCurrentNetWorthWithoutChangingBounds() {
+        val asset = com.openfolio.finance.model.EngineAsset(
+            id = "infy",
+            assetClass = com.openfolio.finance.model.EngineAssetClass.STOCK,
+            displayName = "Infosys",
+            currentPrice = BigDecimal("200"),
+        )
+        val buy = com.openfolio.finance.model.EngineTransaction(
+            id = "b1",
+            assetId = "infy",
+            type = com.openfolio.finance.model.EngineTransactionType.BUY,
+            tradeDate = LocalDate.of(2026, 9, 1),
+            quantity = BigDecimal("10"),
+            unitPrice = BigDecimal("100"),
+            grossAmount = BigDecimal("1000"),
+            netAmount = BigDecimal("1000"),
+        )
+        val result = TrajectoryCalculator.calculateFromEngine(
+            period = "6M",
+            assets = listOf(asset),
+            transactionsByAsset = mapOf("infy" to listOf(buy)),
+            asOfDate = LocalDate.of(2026, 11, 17),
+            precomputedCurrentNetWorth = BigDecimal("2000.00"),
+        )
+        assertEquals(0, BigDecimal("2000.00").compareTo(result.maxAmount))
+    }
 }

@@ -8,6 +8,7 @@ import com.openfolio.finance.math.ReturnAnalyticsCalculator
 import com.openfolio.finance.model.AssetParameters
 import com.openfolio.finance.model.CompoundingFrequency
 import com.openfolio.finance.model.CustomValuationMode
+import com.openfolio.finance.model.DayCountConvention
 import com.openfolio.finance.model.DepreciationMethod
 import com.openfolio.finance.model.EngineAsset
 import com.openfolio.finance.model.EngineAssetClass
@@ -15,6 +16,7 @@ import com.openfolio.finance.model.EngineAssetStatus
 import com.openfolio.finance.model.EngineTransaction
 import com.openfolio.finance.model.EngineTransactionType
 import com.openfolio.finance.model.EngineValuationPoint
+import com.openfolio.finance.model.FixedIncomeInstrumentType
 import com.openfolio.finance.model.MarketQuote
 import com.openfolio.finance.model.ValuationMethod
 import com.openfolio.finance.model.WeightUnit
@@ -584,5 +586,118 @@ class PortfolioValuationEngineTest {
         val otherDepRes = PortfolioValuationEngine.evaluateAsset(otherDep, listOf(otherDepBuy), asOfDate = LocalDate.of(2025, 1, 1))
         assertEquals(ValuationMethod.DEPRECIATION_MODEL, otherDepRes.valuationMethod)
         assertTrue(otherDepRes.currentValue in BigDecimal("29900.00")..BigDecimal("30100.00"))
+    }
+
+    @Test
+    fun sovereignBondAndCorporateDebentureComputeDistinctAccrualsAndTds() {
+        val govBond = asset(
+            "gsec_2034",
+            EngineAssetClass.BOND,
+            params = AssetParameters.FixedIncome(
+                instrumentType = FixedIncomeInstrumentType.SOVEREIGN_BOND,
+                annualRatePct = BigDecimal("7.20"),
+                compounding = CompoundingFrequency.HALF_YEARLY,
+                startDate = LocalDate.of(2026, 1, 1),
+                maturityDate = LocalDate.of(2034, 1, 1),
+                isCumulative = false,
+                faceValue = BigDecimal("1000"),
+                tdsRatePct = BigDecimal("10"), // ignored for sovereign bonds
+                isListed = true,
+            ),
+        )
+        val govBuy = txn(
+            id = "gb1",
+            assetId = "gsec_2034",
+            type = EngineTransactionType.BUY,
+            date = LocalDate.of(2026, 1, 1),
+            qty = "10",
+            price = "1000",
+            net = "10000",
+        )
+        // 30/360: 2026-01-01 to 2026-04-01 = 90/360 = 0.25yr => 10000 * 7.20% * 0.25 = 180.00 (0 TDS)
+        val govSummary = PortfolioValuationEngine.evaluateAsset(
+            asset = govBond,
+            transactions = listOf(govBuy),
+            asOfDate = LocalDate.of(2026, 4, 1),
+        )
+        assertEquals("SOVEREIGN_BOND_ACCRUAL", govSummary.priceSource)
+        assertEquals(0, BigDecimal("180.00").compareTo(govSummary.accruedInterest))
+
+        val corpNcd = asset(
+            "ncd_hdfc",
+            EngineAssetClass.BOND,
+            params = AssetParameters.FixedIncome(
+                instrumentType = FixedIncomeInstrumentType.CORPORATE_DEBENTURE,
+                annualRatePct = BigDecimal("10"),
+                compounding = CompoundingFrequency.ANNUAL,
+                startDate = LocalDate.of(2026, 1, 1),
+                maturityDate = LocalDate.of(2029, 1, 1),
+                isCumulative = true,
+                faceValue = BigDecimal("1000"),
+                accruedInterestPaidOnBuy = BigDecimal("50"),
+                dayCountConvention = DayCountConvention.ACTUAL_365,
+                tdsRatePct = BigDecimal("10"),
+                isListed = false,
+            ),
+        )
+        val ncdBuy = txn(
+            id = "nb1",
+            assetId = "ncd_hdfc",
+            type = EngineTransactionType.BUY,
+            date = LocalDate.of(2026, 1, 1),
+            qty = "10",
+            price = "980",
+            net = "9800",
+        )
+        val ncdSummary = PortfolioValuationEngine.evaluateAsset(
+            asset = corpNcd,
+            transactions = listOf(ncdBuy),
+            asOfDate = LocalDate.of(2027, 1, 1),
+        )
+        assertEquals("DEBENTURE_ACCRUAL", ncdSummary.priceSource)
+        assertEquals(0, BigDecimal("850.00").compareTo(ncdSummary.accruedInterest))
+        assertEquals(0, BigDecimal("10650.00").compareTo(ncdSummary.currentValue))
+    }
+
+    @Test
+    fun capitalGainsDifferentiatesEquityVsNonEquityFifoHoldingPeriods() {
+        val stock = EngineAsset(
+            id = "infy",
+            assetClass = EngineAssetClass.STOCK,
+            displayName = "Infosys",
+            currency = "INR",
+            currentPrice = BigDecimal("200"),
+        )
+        val sellDate = LocalDate.of(2026, 6, 1)
+        val eqSummary = PortfolioValuationEngine.evaluateAsset(
+            asset = stock,
+            transactions = listOf(
+                txn("eb1", "infy", EngineTransactionType.BUY, sellDate.minusDays(400), "5", "100", "500"),
+                txn("eb2", "infy", EngineTransactionType.BUY, sellDate.minusDays(100), "5", "120", "600"),
+                txn("es1", "infy", EngineTransactionType.SELL, sellDate, "8", "200", "1600"),
+            ),
+            asOfDate = sellDate,
+        )
+        val eqDetail = eqSummary.transactionGains["es1"]!!
+        assertEquals(2, eqDetail.lotSlices.size)
+        assertEquals(true, eqDetail.isEquityAsset)
+        assertEquals(365L, eqDetail.holdingThresholdDays)
+        assertEquals(0, BigDecimal("500.00").compareTo(eqDetail.ltcgGain))
+        assertEquals(0, BigDecimal("240.00").compareTo(eqDetail.stcgGain))
+
+        val flat = asset("flat_1", EngineAssetClass.HOUSE)
+        val flatSummary = PortfolioValuationEngine.evaluateAsset(
+            asset = flat,
+            transactions = listOf(
+                txn("hb1", "flat_1", EngineTransactionType.BUY, sellDate.minusDays(500), net = "5000000"),
+                txn("hs1", "flat_1", EngineTransactionType.SELL, sellDate, net = "5500000"),
+            ),
+            asOfDate = sellDate,
+        )
+        val flatDetail = flatSummary.transactionGains["hs1"]!!
+        assertEquals(false, flatDetail.isEquityAsset)
+        assertEquals(730L, flatDetail.holdingThresholdDays)
+        assertEquals(0, BigDecimal("500000.00").compareTo(flatDetail.stcgGain))
+        assertEquals(0, BigDecimal.ZERO.compareTo(flatDetail.ltcgGain))
     }
 }

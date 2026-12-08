@@ -3,6 +3,7 @@ package com.openfolio.core.domain.market
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.openfolio.core.data.local.AssetDetailsCodec
 import com.openfolio.core.data.local.AssetIdentifiersCodec
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetStatus
@@ -10,6 +11,7 @@ import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.domain.calculator.buildFxRateMap
 import com.openfolio.core.domain.repository.AssetRepository
 import com.openfolio.finance.engine.PortfolioValuationEngine
+import com.openfolio.finance.model.AssetParameters
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.math.BigDecimal
 import javax.inject.Inject
@@ -121,8 +123,15 @@ class MarketPriceSyncUseCase(
                 val activeAssets = allAssets.filter { asset ->
                     if (targetAssetIds != null) {
                         asset.id in targetAssetIds
+                    } else if (asset.status != AssetStatus.ACTIVE || asset.assetClass !in MARKET_SYNC_CLASSES) {
+                        false
+                    } else if (asset.assetClass == AssetClass.BOND) {
+                        // Only sync bonds/debentures that are explicitly listed or have a market key.
+                        val decodedIds = AssetIdentifiersCodec.decode(asset.identifiersJson, asset.displayName, asset.id)
+                        val fixedParams = AssetDetailsCodec.decode(asset.assetClass, asset.detailsJson) as? AssetParameters.FixedIncome
+                        decodedIds.hasAnyMarketKey || fixedParams?.isListed == true
                     } else {
-                        asset.status == AssetStatus.ACTIVE && asset.assetClass in MARKET_SYNC_CLASSES
+                        true
                     }
                 }
 

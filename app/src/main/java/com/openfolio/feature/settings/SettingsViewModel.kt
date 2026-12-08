@@ -18,6 +18,8 @@ import com.openfolio.core.data.local.export.CsvReportType
 import com.openfolio.core.data.local.export.DatabaseExporter
 import com.openfolio.core.data.local.export.InvalidBackupFormatException
 import com.openfolio.core.data.local.export.LegalDossierGenerator
+import com.openfolio.core.data.local.export.PdfReportExporter
+import com.openfolio.core.data.local.export.PdfReportType
 import com.openfolio.core.data.remote.ai.AiProviderType
 import com.openfolio.core.data.remote.ai.OllamaAiProvider
 import com.openfolio.core.data.remote.ai.OpenAiCompatibleAiProvider
@@ -96,6 +98,7 @@ data class SettingsUiState(
     val isExportingBackup: Boolean = false,
     val isImportingBackup: Boolean = false,
     val activeCsvReportType: CsvReportType? = null,
+    val activePdfReportType: PdfReportType? = null,
     val databaseVersion: Int? = null,
     val tableCount: Int? = null,
     val totalRowCount: Long? = null,
@@ -150,12 +153,13 @@ class SettingsViewModel @Inject constructor(
     private val marketPriceSyncScheduler: MarketPriceSyncScheduler? = null,
     private val resolveAssetIdentifiersUseCase: ResolveAssetIdentifiersUseCase? = null,
     private val vaultWipeManager: VaultWipeManager? = null,
+    private val pdfReportExporter: PdfReportExporter? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
-    private val _events = MutableSharedFlow<SettingsEvent>()
+    private val _events = MutableSharedFlow<SettingsEvent>(extraBufferCapacity = 16)
     val events: SharedFlow<SettingsEvent> = _events.asSharedFlow()
 
     private val _pendingBackupSaveUri = MutableStateFlow(
@@ -183,6 +187,13 @@ class SettingsViewModel @Inject constructor(
         },
     )
     val pendingCsvReportType: StateFlow<CsvReportType?> = _pendingCsvReportType.asStateFlow()
+
+    private val _pendingPdfReportType = MutableStateFlow(
+        savedStateHandle.get<String?>(KEY_PENDING_PDF_REPORT_TYPE)?.let {
+            runCatching { PdfReportType.valueOf(it) }.getOrNull()
+        },
+    )
+    val pendingPdfReportType: StateFlow<PdfReportType?> = _pendingPdfReportType.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -367,6 +378,11 @@ class SettingsViewModel @Inject constructor(
     fun setPendingCsvReportType(reportType: CsvReportType?) {
         _pendingCsvReportType.value = reportType
         savedStateHandle[KEY_PENDING_CSV_REPORT_TYPE] = reportType?.name
+    }
+
+    fun setPendingPdfReportType(reportType: PdfReportType?) {
+        _pendingPdfReportType.value = reportType
+        savedStateHandle[KEY_PENDING_PDF_REPORT_TYPE] = reportType?.name
     }
 
     fun cancelPendingBackupSave() {
@@ -1484,6 +1500,107 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun getDefaultPdfFileName(reportType: PdfReportType): String {
+        pdfReportExporter?.let { return it.getDefaultFileName(reportType) }
+        val timestamp = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
+            .withZone(ZoneOffset.UTC)
+            .format(Instant.now())
+        return "${reportType.filePrefix}_${timestamp}.pdf"
+    }
+
+    fun exportPdfReportToUri(reportType: PdfReportType, uri: Uri) {
+        val exporter = pdfReportExporter
+        if (exporter == null) {
+            viewModelScope.launch {
+                _events.emit(SettingsEvent.ShowSnackbar("PDF exporter is unavailable."))
+            }
+            return
+        }
+        if (!tryStartStateTransition(
+                { it.activePdfReportType != null },
+                { it.copy(activePdfReportType = reportType) },
+            )
+        ) {
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                val outputStream = context.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Could not open destination PDF file for writing.")
+                val result = outputStream.use { stream ->
+                    exporter.exportReport(reportType, stream)
+                }
+                _events.emit(
+                    SettingsEvent.ShowSnackbar(
+                        "Exported ${result.reportType.title} (${result.pageCount} page${if (result.pageCount == 1) "" else "s"}) to PDF.",
+                    ),
+                )
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _events.emit(
+                    SettingsEvent.ShowSnackbar(
+                        "Failed to export ${reportType.title}: ${t.localizedMessage ?: t.message ?: "Unknown error"}",
+                    ),
+                )
+            } finally {
+                _uiState.update { it.copy(activePdfReportType = null) }
+            }
+        }
+    }
+
+    fun exportAndSharePdfReport(reportType: PdfReportType) {
+        val exporter = pdfReportExporter
+        if (exporter == null) {
+            viewModelScope.launch {
+                _events.emit(SettingsEvent.ShowSnackbar("PDF exporter is unavailable."))
+            }
+            return
+        }
+        if (!tryStartStateTransition(
+                { it.activePdfReportType != null },
+                { it.copy(activePdfReportType = reportType) },
+            )
+        ) {
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                val exportDir = prepareExportDir()
+                val fileName = getDefaultPdfFileName(reportType)
+                val targetFile = File(exportDir, fileName)
+                val result = targetFile.outputStream().use { stream ->
+                    exporter.exportReport(reportType, stream)
+                }
+                val shareUri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    targetFile,
+                )
+                _events.emit(
+                    SettingsEvent.ShareExportFile(
+                        uri = shareUri,
+                        title = fileName,
+                        mimeType = "application/pdf",
+                    ),
+                )
+                _events.emit(
+                    SettingsEvent.ShowSnackbar(
+                        "${result.reportType.title} PDF ready (${result.pageCount} page${if (result.pageCount == 1) "" else "s"}).",
+                    ),
+                )
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _events.emit(
+                    SettingsEvent.ShowSnackbar(
+                        "Failed to share ${reportType.title}: ${t.localizedMessage ?: t.message ?: "Unknown error"}",
+                    ),
+                )
+            } finally {
+                _uiState.update { it.copy(activePdfReportType = null) }
+            }
+        }
+    }
+
     private fun prepareExportDir(): File {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val cutoffMillis = System.currentTimeMillis() - STALE_EXPORT_MAX_AGE_MS
@@ -1500,6 +1617,7 @@ class SettingsViewModel @Inject constructor(
         const val KEY_PENDING_BACKUP_SHARE = "settings_pending_backup_share"
         const val KEY_PENDING_RESTORE_URI = "settings_pending_restore_uri"
         const val KEY_PENDING_CSV_REPORT_TYPE = "settings_pending_csv_report_type"
+        const val KEY_PENDING_PDF_REPORT_TYPE = "settings_pending_pdf_report_type"
         const val STALE_EXPORT_MAX_AGE_MS = 15L * 60L * 1000L
     }
 }

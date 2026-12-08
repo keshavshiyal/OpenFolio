@@ -3,12 +3,15 @@ package com.openfolio.finance.strategy
 import com.openfolio.finance.math.BigDecimalMath
 import com.openfolio.finance.math.CashflowPoint
 import com.openfolio.finance.math.ReturnAnalyticsCalculator
+import com.openfolio.finance.model.AssetParameters
 import com.openfolio.finance.model.AssetValuationSummary
+import com.openfolio.finance.model.CapitalGainsRule
 import com.openfolio.finance.model.EngineAsset
 import com.openfolio.finance.model.EngineAssetClass
 import com.openfolio.finance.model.EngineTransaction
 import com.openfolio.finance.model.EngineTransactionType
 import com.openfolio.finance.model.EngineValuationPoint
+import com.openfolio.finance.model.FixedIncomeInstrumentType
 import com.openfolio.finance.model.FxDecomposition
 import com.openfolio.finance.model.MarketQuote
 import java.math.BigDecimal
@@ -25,6 +28,16 @@ interface AssetCalculationStrategy {
         asOfDate: LocalDate,
         fxRateToBase: BigDecimal,
     ): AssetValuationSummary
+
+    fun calculate(
+        asset: EngineAsset,
+        transactions: List<EngineTransaction>,
+        valuations: List<EngineValuationPoint>,
+        marketQuote: MarketQuote?,
+        asOfDate: LocalDate,
+        fxRateToBase: BigDecimal,
+        includeAnalytics: Boolean,
+    ): AssetValuationSummary = calculate(asset, transactions, valuations, marketQuote, asOfDate, fxRateToBase)
 }
 
 internal object StrategySupport {
@@ -211,8 +224,9 @@ internal object StrategySupport {
         terminalValueNative: BigDecimal,
         asOfDate: LocalDate,
         isLiability: Boolean = false,
+        skipAnalytics: Boolean = false,
     ): Pair<BigDecimal?, BigDecimal?> {
-        if (transactions.isEmpty()) return null to null
+        if (skipAnalytics || transactions.isEmpty()) return null to null
         val cashflows = buildAssetCashflows(transactions, terminalValueNative, asOfDate, isLiability)
         val xirr = ReturnAnalyticsCalculator.calculateXirrPercent(cashflows, asOfDate)
 
@@ -235,14 +249,145 @@ internal object StrategySupport {
         return xirr to cagr
     }
 
-    fun longTermThresholdDays(asset: EngineAsset): Long {
-        val params = asset.parameters
-        if (params is com.openfolio.finance.model.AssetParameters.MutualFund) {
-            params.longTermHoldingDaysOverride?.let { return it }
-            return if (params.isDebtOrHybrid) Long.MAX_VALUE else 365L
+    private val SOVEREIGN_BOND_KEYWORDS = listOf(
+        "sovereign", "g-sec", "gsec", "govt", "government", "treasury", "t-bill", "tbill", "sdl", "rbi", "state development",
+    )
+    private val CORPORATE_DEBENTURE_KEYWORDS = listOf(
+        "debenture", "ncd", "mld", "corporate", "subordinated", "perpetual", "tier", "ltd", "limited", "finance", "finserv", "capital", "housing",
+    )
+
+    fun resolveFixedIncomeInstrumentType(asset: EngineAsset): FixedIncomeInstrumentType {
+        val fiParams = asset.parameters as? AssetParameters.FixedIncome
+        fiParams?.instrumentType?.let { return it }
+        return when (asset.assetClass) {
+            EngineAssetClass.RD -> FixedIncomeInstrumentType.RECURRING_DEPOSIT
+            EngineAssetClass.FD -> FixedIncomeInstrumentType.FIXED_DEPOSIT
+            EngineAssetClass.BOND -> {
+                val name = asset.displayName.lowercase()
+                when {
+                    SOVEREIGN_BOND_KEYWORDS.any { name.contains(it) } -> FixedIncomeInstrumentType.SOVEREIGN_BOND
+                    CORPORATE_DEBENTURE_KEYWORDS.any { name.contains(it) } -> FixedIncomeInstrumentType.CORPORATE_DEBENTURE
+                    else -> FixedIncomeInstrumentType.SOVEREIGN_BOND
+                }
+            }
+            else -> FixedIncomeInstrumentType.FIXED_DEPOSIT
         }
-        return asset.assetClass.defaultLongTermHoldingDays
     }
+
+    fun resolveCapitalGainsRule(asset: EngineAsset): CapitalGainsRule {
+        val params = asset.parameters
+        return when (asset.assetClass) {
+            EngineAssetClass.STOCK -> CapitalGainsRule(
+                isEquity = true,
+                categoryLabel = "Equity",
+                longTermThresholdDays = 365L,
+                ruleDescription = "Listed Equity (>12 months / 365d)",
+            )
+            EngineAssetClass.MUTUAL_FUND -> {
+                val mf = params as? AssetParameters.MutualFund
+                val isDebt = mf?.isDebtOrHybrid == true
+                val overrideDays = mf?.longTermHoldingDaysOverride
+                if (overrideDays != null) {
+                    CapitalGainsRule(
+                        isEquity = !isDebt,
+                        categoryLabel = if (isDebt) "Non-Equity" else "Equity",
+                        longTermThresholdDays = overrideDays,
+                        ruleDescription = if (isDebt) "Debt/Hybrid MF (Custom ${overrideDays}d)" else "Equity MF (Custom ${overrideDays}d)",
+                    )
+                } else if (isDebt) {
+                    CapitalGainsRule(
+                        isEquity = false,
+                        categoryLabel = "Non-Equity",
+                        longTermThresholdDays = Long.MAX_VALUE,
+                        ruleDescription = "Debt / Hybrid MF (Always STCG)",
+                    )
+                } else {
+                    CapitalGainsRule(
+                        isEquity = true,
+                        categoryLabel = "Equity",
+                        longTermThresholdDays = 365L,
+                        ruleDescription = "Equity MF (>12 months / 365d)",
+                    )
+                }
+            }
+            EngineAssetClass.SGB -> CapitalGainsRule(
+                isEquity = false,
+                categoryLabel = "Non-Equity",
+                longTermThresholdDays = 365L,
+                ruleDescription = "Sovereign Gold Bond (>12m; Maturity Exempt)",
+            )
+            EngineAssetClass.REIT_INVIT -> CapitalGainsRule(
+                isEquity = false,
+                categoryLabel = "Non-Equity",
+                longTermThresholdDays = 365L,
+                ruleDescription = "Listed REIT / InvIT (>12 months / 365d)",
+            )
+            EngineAssetClass.BOND -> {
+                val fi = params as? AssetParameters.FixedIncome
+                val instType = resolveFixedIncomeInstrumentType(asset)
+                val listed = fi?.isListed ?: (instType == FixedIncomeInstrumentType.SOVEREIGN_BOND ||
+                    asset.currentPrice != null)
+                if (instType == FixedIncomeInstrumentType.SOVEREIGN_BOND || listed) {
+                    CapitalGainsRule(
+                        isEquity = false,
+                        categoryLabel = "Non-Equity",
+                        longTermThresholdDays = 365L,
+                        ruleDescription = if (instType == FixedIncomeInstrumentType.SOVEREIGN_BOND) {
+                            "Sovereign / Govt Bond (>12 months / 365d)"
+                        } else {
+                            "Listed Debenture / Bond (>12 months / 365d)"
+                        },
+                    )
+                } else {
+                    CapitalGainsRule(
+                        isEquity = false,
+                        categoryLabel = "Non-Equity",
+                        longTermThresholdDays = Long.MAX_VALUE,
+                        ruleDescription = "Unlisted Debenture / NCD (Always STCG)",
+                    )
+                }
+            }
+            EngineAssetClass.ESOP_RSU -> CapitalGainsRule(
+                isEquity = false,
+                categoryLabel = "Non-Equity",
+                longTermThresholdDays = 730L,
+                ruleDescription = "ESOP / RSU / Unlisted Equity (>24 months / 730d)",
+            )
+            EngineAssetClass.HOUSE, EngineAssetClass.LAND -> CapitalGainsRule(
+                isEquity = false,
+                categoryLabel = "Non-Equity",
+                longTermThresholdDays = 730L,
+                ruleDescription = "Real Estate (>24 months / 730d)",
+            )
+            EngineAssetClass.GOLD, EngineAssetClass.COMMODITY -> CapitalGainsRule(
+                isEquity = false,
+                categoryLabel = "Non-Equity",
+                longTermThresholdDays = 730L,
+                ruleDescription = "Precious Metals / Commodity (>24 months / 730d)",
+            )
+            EngineAssetClass.CRYPTO -> CapitalGainsRule(
+                isEquity = false,
+                categoryLabel = "Non-Equity",
+                longTermThresholdDays = 1095L,
+                ruleDescription = "Virtual Digital Asset (>36 months / 1095d)",
+            )
+            EngineAssetClass.VEHICLE -> CapitalGainsRule(
+                isEquity = false,
+                categoryLabel = "Non-Equity",
+                longTermThresholdDays = 1095L,
+                ruleDescription = "Depreciating Asset (>36 months / 1095d)",
+            )
+            else -> CapitalGainsRule(
+                isEquity = false,
+                categoryLabel = "Non-Equity",
+                longTermThresholdDays = asset.assetClass.defaultLongTermHoldingDays,
+                ruleDescription = "Non-Equity (>${asset.assetClass.defaultLongTermHoldingDays}d)",
+            )
+        }
+    }
+
+    fun longTermThresholdDays(asset: EngineAsset): Long =
+        resolveCapitalGainsRule(asset).longTermThresholdDays
 
     fun computeDayChange(
         quantity: BigDecimal,

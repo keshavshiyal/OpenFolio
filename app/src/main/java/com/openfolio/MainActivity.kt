@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -62,7 +63,9 @@ import com.openfolio.core.ui.theme.OpenFolioTheme
 import com.openfolio.feature.navigation.OpenFolioApp
 import com.openfolio.feature.screens.OnboardingScreen
 import com.openfolio.feature.security.AppLockScreen
+import com.openfolio.feature.security.AppLockSessionGuard
 import com.openfolio.feature.security.BiometricAuthHelper
+import com.openfolio.feature.security.LocalAppLockSessionGuard
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +82,9 @@ class MainActivity : FragmentActivity() {
 
     @Inject
     lateinit var database: dagger.Lazy<OpenFolioDatabase>
+
+    @Inject
+    lateinit var appLockSessionGuard: AppLockSessionGuard
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -132,6 +138,7 @@ class MainActivity : FragmentActivity() {
                     }
 
                     var isVaultUnlocked by remember { mutableStateOf(false) }
+                    var hasUnlockedOnce by remember { mutableStateOf(false) }
                     var wasBackgrounded by remember { mutableStateOf(false) }
                     var biometricPromptActive by remember { mutableStateOf(false) }
                     var biometricError by remember { mutableStateOf<String?>(null) }
@@ -139,23 +146,37 @@ class MainActivity : FragmentActivity() {
                     LaunchedEffect(storageInitialized, appLockEnabled) {
                         if (storageInitialized && !appLockEnabled) {
                             isVaultUnlocked = true
+                            hasUnlockedOnce = true
                         }
                     }
 
-                    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+                    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
                     DisposableEffect(lifecycleOwner, appLockEnabled) {
                         val observer = LifecycleEventObserver { _, event ->
                             when (event) {
                                 Lifecycle.Event.ON_STOP -> {
-                                    if (appLockEnabled && !biometricPromptActive && !isChangingConfigurations) {
+                                    if (appLockEnabled &&
+                                        !biometricPromptActive &&
+                                        !isChangingConfigurations &&
+                                        !appLockSessionGuard.shouldSuppressLock()
+                                    ) {
                                         wasBackgrounded = true
                                     }
                                 }
                                 Lifecycle.Event.ON_START -> {
-                                    if (appLockEnabled && wasBackgrounded && !biometricPromptActive) {
+                                    if (appLockEnabled &&
+                                        wasBackgrounded &&
+                                        !biometricPromptActive &&
+                                        !appLockSessionGuard.shouldSuppressLock()
+                                    ) {
                                         wasBackgrounded = false
                                         isVaultUnlocked = false
+                                    } else {
+                                        wasBackgrounded = false
                                     }
+                                }
+                                Lifecycle.Event.ON_RESUME -> {
+                                    appLockSessionGuard.onActivityResumed()
                                 }
                                 else -> Unit
                             }
@@ -189,77 +210,95 @@ class MainActivity : FragmentActivity() {
 
                     when (val state = keyState) {
                         is DatabaseKeyState.Ready -> {
-                            when {
-                                !storageInitialized -> {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        CircularProgressIndicator(color = colors.brand)
+                            CompositionLocalProvider(LocalAppLockSessionGuard provides appLockSessionGuard) {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    when {
+                                        !storageInitialized -> {
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                CircularProgressIndicator(color = colors.brand)
+                                            }
+                                        }
+                                        !onboardingCompleted && (!appLockEnabled || isVaultUnlocked) -> {
+                                            OnboardingScreen(
+                                                baseCurrency = baseCurrency,
+                                                themeMode = themeMode,
+                                                appLockEnabled = appLockEnabled,
+                                                localOnlyMode = localOnlyMode,
+                                                onSelectBaseCurrency = { code ->
+                                                    coroutineScope.launch { settingsRepository.setBaseCurrency(code) }
+                                                },
+                                                onSelectThemeMode = { mode ->
+                                                    coroutineScope.launch { settingsRepository.setThemeMode(mode) }
+                                                },
+                                                onToggleAppLock = { enabled ->
+                                                    coroutineScope.launch {
+                                                        settingsRepository.setAppLockEnabled(enabled)
+                                                        if (!enabled) {
+                                                            isVaultUnlocked = true
+                                                            hasUnlockedOnce = true
+                                                        }
+                                                    }
+                                                },
+                                                onToggleLocalOnlyMode = { enabled ->
+                                                    coroutineScope.launch { settingsRepository.setLocalOnlyMode(enabled) }
+                                                },
+                                                onCompleteOnboarding = {
+                                                    coroutineScope.launch {
+                                                        isVaultUnlocked = true
+                                                        hasUnlockedOnce = true
+                                                        settingsRepository.setOnboardingCompleted(true)
+                                                    }
+                                                },
+                                            )
+                                        }
+                                        isVaultUnlocked || hasUnlockedOnce -> {
+                                            OpenFolioApp()
+                                        }
                                     }
-                                }
-                                appLockEnabled && !isVaultUnlocked -> {
-                                    val bioAvailable = remember {
-                                        BiometricAuthHelper.isDeviceUnlockAvailable(this@MainActivity)
-                                    }
-                                    AppLockScreen(
-                                        hasVaultPin = hasVaultPin,
-                                        biometricsAvailable = bioAvailable,
-                                        externalErrorMessage = biometricError,
-                                        onRequestBiometricUnlock = {
-                                            BiometricAuthHelper.authenticate(
-                                                activity = this@MainActivity,
-                                                onPromptStarted = { biometricPromptActive = true },
-                                                onPromptEnded = { biometricPromptActive = false },
-                                                onSuccess = {
+
+                                    // Keep OpenFolioApp() mounted once unlocked so system pickers/navigation state
+                                    // survive temporary backgrounding, while shielding content when locked.
+                                    if (storageInitialized && appLockEnabled && !isVaultUnlocked) {
+                                        val bioAvailable = remember {
+                                            BiometricAuthHelper.isDeviceUnlockAvailable(this@MainActivity)
+                                        }
+                                        Surface(
+                                            modifier = Modifier.fillMaxSize(),
+                                            color = colors.background,
+                                        ) {
+                                            AppLockScreen(
+                                                hasVaultPin = hasVaultPin,
+                                                biometricsAvailable = bioAvailable,
+                                                externalErrorMessage = biometricError,
+                                                onRequestBiometricUnlock = {
+                                                    BiometricAuthHelper.authenticate(
+                                                        activity = this@MainActivity,
+                                                        onPromptStarted = { biometricPromptActive = true },
+                                                        onPromptEnded = { biometricPromptActive = false },
+                                                        onSuccess = {
+                                                            biometricError = null
+                                                            wasBackgrounded = false
+                                                            isVaultUnlocked = true
+                                                            hasUnlockedOnce = true
+                                                        },
+                                                        onError = { msg ->
+                                                            biometricError = msg
+                                                        },
+                                                    )
+                                                },
+                                                onVerifyPin = { pin -> settingsRepository.verifyVaultPin(pin) },
+                                                onUnlocked = {
                                                     biometricError = null
                                                     wasBackgrounded = false
                                                     isVaultUnlocked = true
-                                                },
-                                                onError = { msg ->
-                                                    biometricError = msg
+                                                    hasUnlockedOnce = true
                                                 },
                                             )
-                                        },
-                                        onVerifyPin = { pin -> settingsRepository.verifyVaultPin(pin) },
-                                        onUnlocked = {
-                                            biometricError = null
-                                            wasBackgrounded = false
-                                            isVaultUnlocked = true
-                                        },
-                                    )
-                                }
-                                !onboardingCompleted -> {
-                                    OnboardingScreen(
-                                        baseCurrency = baseCurrency,
-                                        themeMode = themeMode,
-                                        appLockEnabled = appLockEnabled,
-                                        localOnlyMode = localOnlyMode,
-                                        onSelectBaseCurrency = { code ->
-                                            coroutineScope.launch { settingsRepository.setBaseCurrency(code) }
-                                        },
-                                        onSelectThemeMode = { mode ->
-                                            coroutineScope.launch { settingsRepository.setThemeMode(mode) }
-                                        },
-                                        onToggleAppLock = { enabled ->
-                                            coroutineScope.launch {
-                                                settingsRepository.setAppLockEnabled(enabled)
-                                                if (!enabled) isVaultUnlocked = true
-                                            }
-                                        },
-                                        onToggleLocalOnlyMode = { enabled ->
-                                            coroutineScope.launch { settingsRepository.setLocalOnlyMode(enabled) }
-                                        },
-                                        onCompleteOnboarding = {
-                                            coroutineScope.launch {
-                                                isVaultUnlocked = true
-                                                settingsRepository.setOnboardingCompleted(true)
-                                            }
-                                        },
-                                    )
-                                }
-                                else -> {
-                                    OpenFolioApp()
+                                        }
+                                    }
                                 }
                             }
                         }

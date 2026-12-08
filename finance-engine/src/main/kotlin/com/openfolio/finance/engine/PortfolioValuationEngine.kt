@@ -6,6 +6,7 @@ import com.openfolio.finance.math.ReturnAnalyticsCalculator
 import com.openfolio.finance.model.AllocationSlice
 import com.openfolio.finance.model.AssetParameters
 import com.openfolio.finance.model.AssetValuationSummary
+import com.openfolio.finance.model.CapitalGainsRule
 import com.openfolio.finance.model.CustomValuationMode
 import com.openfolio.finance.model.EngineAsset
 import com.openfolio.finance.model.EngineAssetClass
@@ -23,6 +24,7 @@ import com.openfolio.finance.strategy.DepreciatingAssetStrategy
 import com.openfolio.finance.strategy.FixedIncomeAccrualStrategy
 import com.openfolio.finance.strategy.LiabilityAmortizationStrategy
 import com.openfolio.finance.strategy.LotBasedMarketStrategy
+import com.openfolio.finance.strategy.StrategySupport
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
@@ -43,6 +45,8 @@ data class SellFifoPreview(
  * allocation chart, historical trajectory, return analytics (XIRR/CAGR), and live market quote math.
  */
 object PortfolioValuationEngine {
+    fun resolveCapitalGainsRule(asset: EngineAsset): CapitalGainsRule =
+        StrategySupport.resolveCapitalGainsRule(asset)
 
     private const val DEFAULT_SAMPLE_COUNT = 20
     private const val MAX_ALLOCATION_SEGMENTS = 5
@@ -105,6 +109,7 @@ object PortfolioValuationEngine {
         marketQuote: MarketQuote? = null,
         asOfDate: LocalDate = LocalDate.now(),
         fxRateToBase: BigDecimal = BigDecimal.ONE,
+        includeAnalytics: Boolean = true,
     ): AssetValuationSummary =
         strategyFor(asset).calculate(
             asset = asset,
@@ -113,6 +118,7 @@ object PortfolioValuationEngine {
             marketQuote = marketQuote,
             asOfDate = asOfDate,
             fxRateToBase = fxRateToBase,
+            includeAnalytics = includeAnalytics,
         )
 
     fun evaluatePortfolio(
@@ -123,6 +129,7 @@ object PortfolioValuationEngine {
         fxRatesToBase: Map<String, BigDecimal> = emptyMap(),
         baseCurrency: String = "INR",
         asOfDate: LocalDate = LocalDate.now(),
+        includeAnalytics: Boolean = true,
     ): PortfolioSummary {
         val summaries = LinkedHashMap<String, AssetValuationSummary>(assets.size)
 
@@ -141,6 +148,7 @@ object PortfolioValuationEngine {
                 marketQuote = marketQuotesByAsset[asset.id],
                 asOfDate = asOfDate,
                 fxRateToBase = fxRate,
+                includeAnalytics = includeAnalytics,
             )
         }
 
@@ -191,45 +199,47 @@ object PortfolioValuationEngine {
             }
 
             // Collect base-currency cashflows for portfolio XIRR
-            val txns = transactionsByAsset[summary.assetId].orEmpty()
-            for (tx in txns) {
-                if (tx.tradeDate.isAfter(asOfDate)) continue
-                val txFx = if (tx.currency.equals(baseCurrency, ignoreCase = true)) {
-                    BigDecimal.ONE
-                } else {
-                    tx.fxRate?.takeIf { it > BigDecimal.ZERO }
-                        ?: fxRatesToBase[tx.currency.uppercase()]
-                        ?: summary.fxRateToBase
-                }
-                val baseAmt = tx.baseCurrencyAmount ?: tx.netAmount.multiply(txFx)
-                val signed = when (tx.type) {
-                    EngineTransactionType.BUY,
-                    EngineTransactionType.TRANSFER_IN,
-                    -> if (tx.isSelfTransfer) BigDecimal.ZERO else baseAmt.negate()
+            if (includeAnalytics) {
+                val txns = transactionsByAsset[summary.assetId].orEmpty()
+                for (tx in txns) {
+                    if (tx.tradeDate.isAfter(asOfDate)) continue
+                    val txFx = if (tx.currency.equals(baseCurrency, ignoreCase = true)) {
+                        BigDecimal.ONE
+                    } else {
+                        tx.fxRate?.takeIf { it > BigDecimal.ZERO }
+                            ?: fxRatesToBase[tx.currency.uppercase()]
+                            ?: summary.fxRateToBase
+                    }
+                    val baseAmt = tx.baseCurrencyAmount ?: tx.netAmount.multiply(txFx)
+                    val signed = when (tx.type) {
+                        EngineTransactionType.BUY,
+                        EngineTransactionType.TRANSFER_IN,
+                        -> if (tx.isSelfTransfer) BigDecimal.ZERO else baseAmt.negate()
 
-                    EngineTransactionType.SELL,
-                    EngineTransactionType.DIVIDEND,
-                    EngineTransactionType.INTEREST,
-                    EngineTransactionType.RETURN_OF_CAPITAL,
-                    -> baseAmt
+                        EngineTransactionType.SELL,
+                        EngineTransactionType.DIVIDEND,
+                        EngineTransactionType.INTEREST,
+                        EngineTransactionType.RETURN_OF_CAPITAL,
+                        -> baseAmt
 
-                    EngineTransactionType.TRANSFER_OUT ->
-                        if (tx.isSelfTransfer || tx.netAmount.compareTo(BigDecimal.ZERO) == 0) BigDecimal.ZERO else baseAmt
+                        EngineTransactionType.TRANSFER_OUT ->
+                            if (tx.isSelfTransfer || tx.netAmount.compareTo(BigDecimal.ZERO) == 0) BigDecimal.ZERO else baseAmt
 
-                    EngineTransactionType.FEE,
-                    EngineTransactionType.TAX,
-                    EngineTransactionType.CHARGE,
-                    -> baseAmt.negate()
+                        EngineTransactionType.FEE,
+                        EngineTransactionType.TAX,
+                        EngineTransactionType.CHARGE,
+                        -> baseAmt.negate()
 
-                    else -> BigDecimal.ZERO
-                }
-                if (signed.compareTo(BigDecimal.ZERO) != 0) {
-                    portfolioCashflows.add(CashflowPoint(tx.tradeDate, signed))
+                        else -> BigDecimal.ZERO
+                    }
+                    if (signed.compareTo(BigDecimal.ZERO) != 0) {
+                        portfolioCashflows.add(CashflowPoint(tx.tradeDate, signed))
+                    }
                 }
             }
         }
 
-        if (totalAssets > BigDecimal.ZERO) {
+        if (includeAnalytics && totalAssets > BigDecimal.ZERO) {
             portfolioCashflows.add(CashflowPoint(asOfDate, totalAssets))
         }
 
@@ -250,8 +260,16 @@ object PortfolioValuationEngine {
             .subtract(totalCharges)
             .setScale(2, RoundingMode.HALF_UP)
 
-        val portfolioXirr = ReturnAnalyticsCalculator.calculateXirrPercent(portfolioCashflows, asOfDate)
-        val allocations = calculateAllocations(summaries.values.toList())
+        val portfolioXirr = if (includeAnalytics) {
+            ReturnAnalyticsCalculator.calculateXirrPercent(portfolioCashflows, asOfDate)
+        } else {
+            null
+        }
+        val allocations = if (includeAnalytics) {
+            calculateAllocations(summaries.values.toList())
+        } else {
+            emptyList()
+        }
 
         return PortfolioSummary(
             baseCurrency = baseCurrency,
@@ -345,9 +363,24 @@ object PortfolioValuationEngine {
         fxRatesToBase: Map<String, BigDecimal> = emptyMap(),
         baseCurrency: String = "INR",
         asOfDate: LocalDate = LocalDate.now(),
+        precomputedCurrentNetWorth: BigDecimal? = null,
     ): PortfolioTrajectory {
-        val allTxnDates = transactionsByAsset.values.flatten().map { it.tradeDate }
-        val earliestTxnDate = allTxnDates.minOrNull()
+        var earliestTxnDate: LocalDate? = null
+        val earliestTxnByAsset = HashMap<String, LocalDate>(transactionsByAsset.size)
+        for ((assetId, txns) in transactionsByAsset) {
+            var minDate: LocalDate? = null
+            for (tx in txns) {
+                if (minDate == null || tx.tradeDate.isBefore(minDate)) {
+                    minDate = tx.tradeDate
+                }
+            }
+            if (minDate != null) {
+                earliestTxnByAsset[assetId] = minDate
+                if (earliestTxnDate == null || minDate.isBefore(earliestTxnDate)) {
+                    earliestTxnDate = minDate
+                }
+            }
+        }
 
         val (startDate, asOfLabel, startLabel) = when (period) {
             "1M" -> {
@@ -377,16 +410,6 @@ object PortfolioValuationEngine {
         }
         val endLabel = "Today"
 
-        val currentPortfolio = evaluatePortfolio(
-            assets = assets,
-            transactionsByAsset = transactionsByAsset,
-            valuationsByAsset = valuationsByAsset,
-            marketQuotesByAsset = marketQuotesByAsset,
-            fxRatesToBase = fxRatesToBase,
-            baseCurrency = baseCurrency,
-            asOfDate = asOfDate,
-        )
-
         if (assets.isEmpty()) {
             return PortfolioTrajectory(
                 period = period,
@@ -405,6 +428,17 @@ object PortfolioValuationEngine {
             )
         }
 
+        val currentNetWorth = precomputedCurrentNetWorth ?: evaluatePortfolio(
+            assets = assets,
+            transactionsByAsset = transactionsByAsset,
+            valuationsByAsset = valuationsByAsset,
+            marketQuotesByAsset = marketQuotesByAsset,
+            fxRatesToBase = fxRatesToBase,
+            baseCurrency = baseCurrency,
+            asOfDate = asOfDate,
+            includeAnalytics = false,
+        ).netWorth
+
         val startEpoch = startDate.toEpochDay()
         val endEpoch = asOfDate.toEpochDay()
         val daySpan = (endEpoch - startEpoch).coerceAtLeast(1L)
@@ -414,35 +448,59 @@ object PortfolioValuationEngine {
             LocalDate.ofEpochDay(epoch)
         }
 
+        val priceUpdatedDateByAssetId = assets.associate { asset ->
+            val d = asset.currentPriceUpdatedAt?.let {
+                java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+            }
+            asset.id to d
+        }
+
         val values = sampleDates.mapIndexed { idx, sampleDate ->
             if (idx == sampleDates.lastIndex) {
-                currentPortfolio.netWorth
+                currentNetWorth
             } else {
                 // On historical sample dates < asOfDate, only apply quotes whose priceDate <= sampleDate
-                val scopedQuotes = marketQuotesByAsset.filterValues { q ->
-                    q.priceDate != null && !q.priceDate.isAfter(sampleDate)
+                val scopedQuotes = if (marketQuotesByAsset.isEmpty()) {
+                    emptyMap()
+                } else {
+                    marketQuotesByAsset.filterValues { q ->
+                        q.priceDate != null && !q.priceDate.isAfter(sampleDate)
+                    }
                 }
-                val scopedAssets = assets.map { asset ->
-                    // Do not leak today's live currentPrice onto earlier dates unless transactions are empty
+                val scopedAssets = ArrayList<EngineAsset>(assets.size)
+                for (asset in assets) {
                     val txns = transactionsByAsset[asset.id].orEmpty()
+                    val earliest = earliestTxnByAsset[asset.id]
+                    if (txns.isNotEmpty() && earliest != null && earliest.isAfter(sampleDate)) {
+                        // Asset had no transactions yet on sampleDate -> contributes 0
+                        continue
+                    }
+                    // Do not leak today's live currentPrice onto earlier dates unless transactions are empty
                     if (txns.isNotEmpty() && asset.currentPrice != null) {
-                        val updatedDate = asset.currentPriceUpdatedAt?.let {
-                            java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneOffset.UTC).toLocalDate()
-                        }
+                        val updatedDate = priceUpdatedDateByAssetId[asset.id]
                         if (updatedDate == null || updatedDate.isAfter(sampleDate)) {
-                            asset.copy(currentPrice = null, previousClosePrice = null)
-                        } else asset
-                    } else asset
+                            scopedAssets.add(asset.copy(currentPrice = null, previousClosePrice = null))
+                        } else {
+                            scopedAssets.add(asset)
+                        }
+                    } else {
+                        scopedAssets.add(asset)
+                    }
                 }
-                evaluatePortfolio(
-                    assets = scopedAssets,
-                    transactionsByAsset = transactionsByAsset,
-                    valuationsByAsset = valuationsByAsset,
-                    marketQuotesByAsset = scopedQuotes,
-                    fxRatesToBase = fxRatesToBase,
-                    baseCurrency = baseCurrency,
-                    asOfDate = sampleDate,
-                ).netWorth
+                if (scopedAssets.isEmpty()) {
+                    BigDecimal.ZERO
+                } else {
+                    evaluatePortfolio(
+                        assets = scopedAssets,
+                        transactionsByAsset = transactionsByAsset,
+                        valuationsByAsset = valuationsByAsset,
+                        marketQuotesByAsset = scopedQuotes,
+                        fxRatesToBase = fxRatesToBase,
+                        baseCurrency = baseCurrency,
+                        asOfDate = sampleDate,
+                        includeAnalytics = false,
+                    ).netWorth
+                }
             }
         }
 

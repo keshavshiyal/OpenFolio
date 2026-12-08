@@ -67,6 +67,16 @@ enum class CsvReportType(
         description = "Capital gains on sales (FIFO) plus dividends and interest income",
         filePrefix = "openfolio_realized_gains_income",
     ),
+    PORTFOLIO_SNAPSHOT(
+        title = "Portfolio Snapshot",
+        description = "Executive wealth summary with asset allocation, invested cost, and active holdings",
+        filePrefix = "openfolio_portfolio_snapshot",
+    ),
+    CAPITAL_GAINS(
+        title = "Capital Gains (STCG / LTCG)",
+        description = "Tax-ready FIFO lot breakdown applying Equity vs. Non-Equity holding periods",
+        filePrefix = "openfolio_capital_gains",
+    ),
 }
 
 data class CsvReportExportResult(
@@ -87,6 +97,7 @@ interface CsvReportExporter {
 @Singleton
 class CsvReportExporterImpl @Inject constructor(
     private val database: OpenFolioDatabase,
+    private val reportBuilder: FinancialReportBuilder = FinancialReportBuilder(),
 ) : CsvReportExporter {
 
     private val timestampFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
@@ -558,6 +569,141 @@ class CsvReportExporterImpl @Inject constructor(
                                 tx.broker.orEmpty(),
                                 docName,
                                 tx.id,
+                            ),
+                        )
+                        rowCount++
+                    }
+                }
+
+                CsvReportType.PORTFOLIO_SNAPSHOT -> {
+                    csv.writeNext(
+                        arrayOf(
+                            "Section",
+                            "Name",
+                            "Class",
+                            "Status",
+                            "Quantity",
+                            "Average Cost",
+                            "Invested Amount",
+                            "Current Unit Price",
+                            "Current Value",
+                            "Current Value Base",
+                            "Unrealized P&L",
+                            "Realized P&L",
+                            "XIRR (%)",
+                            "Currency",
+                            "Valuation Method",
+                            "As-Of Date",
+                        ),
+                    )
+                    val inputSnapshot = ReportInputSnapshot(
+                        assets = assets,
+                        transactions = activeTransactions,
+                        valuations = valuations,
+                        fxRates = fxRates,
+                        documentsById = docsById,
+                        baseCurrency = portfolio.baseCurrency,
+                    )
+                    val snapshotReport = reportBuilder.buildPortfolioSnapshot(inputSnapshot, portfolio)
+                    csv.writeNext(
+                        arrayOf(
+                            "SUMMARY",
+                            "Total Portfolio Net Worth",
+                            "ALL",
+                            "ACTIVE",
+                            "",
+                            "",
+                            formatMoney(snapshotReport.totalInvested),
+                            "",
+                            formatMoney(snapshotReport.totalAssets),
+                            formatMoney(snapshotReport.netWorth),
+                            snapshotReport.totalUnrealizedPnL?.let(::formatMoney).orEmpty(),
+                            formatMoney(snapshotReport.totalRealizedPnL),
+                            snapshotReport.portfolioXirrPercent?.let(::formatMoney).orEmpty(),
+                            snapshotReport.baseCurrency,
+                            "PORTFOLIO_ENGINE",
+                            snapshotReport.generatedDate.toString(),
+                        ),
+                    )
+                    rowCount++
+                    for (holding in snapshotReport.holdings) {
+                        csv.writeNext(
+                            arrayOf(
+                                if (holding.isLiability) "LIABILITY" else "HOLDING",
+                                holding.assetName,
+                                holding.assetClassLabel,
+                                holding.status,
+                                formatQty(holding.quantity),
+                                formatUnitCost(holding.averageCost),
+                                formatMoney(holding.investedAmount),
+                                holding.currentUnitPrice?.let(::formatUnitCost).orEmpty(),
+                                holding.currentValue?.let(::formatMoney).orEmpty(),
+                                formatMoney(holding.currentValueBase),
+                                holding.unrealizedPnL?.let(::formatMoney).orEmpty(),
+                                formatMoney(holding.realizedPnL),
+                                holding.xirrPercent?.let(::formatMoney).orEmpty(),
+                                holding.currency,
+                                holding.valuationMethod,
+                                snapshotReport.generatedDate.toString(),
+                            ),
+                        )
+                        rowCount++
+                    }
+                }
+
+                CsvReportType.CAPITAL_GAINS -> {
+                    csv.writeNext(
+                        arrayOf(
+                            "Sell Date",
+                            "Buy Date",
+                            "Asset Name",
+                            "Asset Class",
+                            "Tax Category",
+                            "Classification",
+                            "Holding Days",
+                            "LTCG Threshold Days",
+                            "Holding Rule",
+                            "Quantity Sold",
+                            "Cost Basis",
+                            "Sale Proceeds",
+                            "Realized Gain/Loss",
+                            "STCG Amount",
+                            "LTCG Amount",
+                            "Currency",
+                            "Broker",
+                            "Transaction ID",
+                        ),
+                    )
+                    val inputSnapshot = ReportInputSnapshot(
+                        assets = assets,
+                        transactions = activeTransactions,
+                        valuations = valuations,
+                        fxRates = fxRates,
+                        documentsById = docsById,
+                        baseCurrency = portfolio.baseCurrency,
+                    )
+                    val gainsReport = reportBuilder.buildCapitalGainsReport(inputSnapshot, portfolio)
+                    for (row in gainsReport.rows) {
+                        csv.writeNext(
+                            arrayOf(
+                                row.sellDate.toString(),
+                                row.buyDate?.toString().orEmpty(),
+                                row.assetName,
+                                row.assetClassLabel,
+                                row.assetCategory,
+                                row.classification,
+                                row.holdingDays?.toString().orEmpty(),
+                                row.holdingThresholdDays?.toString().orEmpty(),
+                                row.taxRuleDescription,
+                                formatQty(row.quantitySold),
+                                formatMoney(row.costBasis),
+                                formatMoney(row.proceeds),
+                                formatMoney(row.realizedGain),
+                                formatMoney(row.stcgAmount),
+                                formatMoney(row.ltcgAmount),
+                                row.currency,
+                                row.broker,
+                                row.transactionId,
                             ),
                         )
                         rowCount++

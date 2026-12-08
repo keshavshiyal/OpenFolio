@@ -112,6 +112,7 @@ import com.openfolio.feature.assets.toDisplayTitle
 import com.openfolio.feature.home.IngestionState
 import com.openfolio.feature.inbox.InboxViewModel
 import com.openfolio.feature.inbox.ValuationReminderItem
+import com.openfolio.feature.security.LocalAppLockSessionGuard
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
@@ -293,9 +294,11 @@ fun InboxScreen(
         }
     }
 
+    val appLockSessionGuard = LocalAppLockSessionGuard.current
     val documentPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri ->
+            appLockSessionGuard?.onExternalFlowCompleted()
             uri?.let { onImport?.invoke(it, resolvedPendingAssetClass) }
         },
     )
@@ -617,6 +620,7 @@ fun InboxScreen(
                     localPendingAssetClass = selectedClass
                 }
                 showAssetTypeSheet = false
+                appLockSessionGuard?.beginExternalFlow()
                 documentPicker.launch(DOCUMENT_MIME_TYPES)
             },
         )

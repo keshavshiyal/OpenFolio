@@ -4,7 +4,9 @@ import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.finance.model.AssetParameters
 import com.openfolio.finance.model.CompoundingFrequency
 import com.openfolio.finance.model.CustomValuationMode
+import com.openfolio.finance.model.DayCountConvention
 import com.openfolio.finance.model.DepreciationMethod
+import com.openfolio.finance.model.FixedIncomeInstrumentType
 import com.openfolio.finance.model.WeightUnit
 import java.math.BigDecimal
 import java.time.LocalDate
@@ -29,20 +31,29 @@ object AssetDetailsCodec {
                 longTermHoldingDaysOverride = obj.optLong("longTermHoldingDaysOverride", -1L).takeIf { it > 0L },
                 expectedAnnualReturnPct = obj.optBigDecimal("expectedAnnualReturnPct") ?: BigDecimal.ZERO,
             )
-            AssetClass.FD, AssetClass.RD, AssetClass.BOND -> AssetParameters.FixedIncome(
-                principal = obj.optBigDecimal("principal"),
-                annualRatePct = obj.optBigDecimal("annualRatePct") ?: BigDecimal.ZERO,
-                compounding = obj.optEnum<CompoundingFrequency>("compounding") ?: CompoundingFrequency.QUARTERLY,
-                startDate = obj.optLocalDate("startDate"),
-                maturityDate = obj.optLocalDate("maturityDate"),
-                tenureMonths = obj.optInt("tenureMonths", 0),
-                isCumulative = obj.optBoolean("isCumulative", assetClass != AssetClass.BOND),
-                tdsDeducted = obj.optBigDecimal("tdsDeducted") ?: BigDecimal.ZERO,
-                prematurePenaltyPct = obj.optBigDecimal("prematurePenaltyPct") ?: BigDecimal.ZERO,
-                autoRenew = obj.optBoolean("autoRenew", false),
-                faceValue = obj.optBigDecimal("faceValue"),
-                accruedInterestPaidOnBuy = obj.optBigDecimal("accruedInterestPaidOnBuy") ?: BigDecimal.ZERO,
-            )
+            AssetClass.FD, AssetClass.RD, AssetClass.BOND -> {
+                val instType = obj.optEnum<FixedIncomeInstrumentType>("instrumentType")
+                val defaultCompounding = instType?.defaultCompounding ?: CompoundingFrequency.QUARTERLY
+                val defaultCumulative = instType?.defaultIsCumulative ?: (assetClass != AssetClass.BOND)
+                AssetParameters.FixedIncome(
+                    principal = obj.optBigDecimal("principal"),
+                    annualRatePct = obj.optBigDecimal("annualRatePct") ?: BigDecimal.ZERO,
+                    compounding = obj.optEnum<CompoundingFrequency>("compounding") ?: defaultCompounding,
+                    startDate = obj.optLocalDate("startDate"),
+                    maturityDate = obj.optLocalDate("maturityDate"),
+                    tenureMonths = obj.optInt("tenureMonths", 0),
+                    isCumulative = obj.optBoolean("isCumulative", defaultCumulative),
+                    tdsDeducted = obj.optBigDecimal("tdsDeducted") ?: BigDecimal.ZERO,
+                    prematurePenaltyPct = obj.optBigDecimal("prematurePenaltyPct") ?: BigDecimal.ZERO,
+                    autoRenew = obj.optBoolean("autoRenew", false),
+                    faceValue = obj.optBigDecimal("faceValue"),
+                    accruedInterestPaidOnBuy = obj.optBigDecimal("accruedInterestPaidOnBuy") ?: BigDecimal.ZERO,
+                    instrumentType = instType,
+                    dayCountConvention = obj.optEnum<DayCountConvention>("dayCountConvention"),
+                    tdsRatePct = obj.optBigDecimal("tdsRatePct") ?: BigDecimal.ZERO,
+                    isListed = if (obj.has("isListed")) obj.optBoolean("isListed") else null,
+                )
+            }
             AssetClass.SGB -> AssetParameters.SovereignGoldBond(
                 issuePricePerGram = obj.optBigDecimal("issuePricePerGram"),
                 issueDate = obj.optLocalDate("issueDate"),
@@ -130,6 +141,12 @@ object AssetDetailsCodec {
                 if (parameters.accruedInterestPaidOnBuy > BigDecimal.ZERO) {
                     obj.put("accruedInterestPaidOnBuy", parameters.accruedInterestPaidOnBuy.toPlainString())
                 }
+                parameters.instrumentType?.let { obj.put("instrumentType", it.name) }
+                parameters.dayCountConvention?.let { obj.put("dayCountConvention", it.name) }
+                if (parameters.tdsRatePct > BigDecimal.ZERO) {
+                    obj.put("tdsRatePct", parameters.tdsRatePct.toPlainString())
+                }
+                parameters.isListed?.let { obj.put("isListed", it) }
             }
             is AssetParameters.SovereignGoldBond -> {
                 parameters.issuePricePerGram?.let { obj.put("issuePricePerGram", it.toPlainString()) }

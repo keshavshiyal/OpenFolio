@@ -94,6 +94,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.openfolio.core.data.local.AssetDetailsCodec
 import com.openfolio.core.data.local.AssetIdentifiersCodec
 import com.openfolio.core.data.local.VaultAuditStatus
 import com.openfolio.core.data.local.entity.AssetClass
@@ -125,7 +126,9 @@ import com.openfolio.finance.model.AssetParameters
 import com.openfolio.finance.model.AssetValuationSummary
 import com.openfolio.finance.model.CompoundingFrequency
 import com.openfolio.finance.model.CustomValuationMode
+import com.openfolio.finance.model.DayCountConvention
 import com.openfolio.finance.model.DepreciationMethod
+import com.openfolio.finance.model.FixedIncomeInstrumentType
 import com.openfolio.finance.model.ValuationMethod
 import com.openfolio.finance.model.WeightUnit
 import java.math.BigDecimal
@@ -1530,7 +1533,14 @@ private fun AnalyticsChip(
 
 private fun describeParametersShort(assetClass: AssetClass, params: AssetParameters): String = when (params) {
     is AssetParameters.FixedIncome -> buildString {
+        if (assetClass == AssetClass.BOND) {
+            val typeLabel = if (params.instrumentType == FixedIncomeInstrumentType.SOVEREIGN_BOND) "Sov. Bond" else "Debenture"
+            append("$typeLabel • ")
+        }
         append("${params.annualRatePct.stripTrailingZeros().toPlainString()}% (${params.compounding.name.lowercase()})")
+        params.faceValue?.takeIf { it > BigDecimal.ZERO }?.let {
+            append(" • FV ${it.stripTrailingZeros().toPlainString()}")
+        }
         if (params.tenureMonths > 0) append(" • ${params.tenureMonths}m")
         params.maturityDate?.let { append(" • Mat: $it") }
         if (params.autoRenew) append(" • Auto-renew")
@@ -2620,6 +2630,18 @@ fun EditAssetDetailsDialog(
     var coingeckoIdText by rememberSaveable(asset.id) { mutableStateOf(decodedIds.coingeckoId ?: "") }
 
     var selectedClass by rememberSaveable(asset.id) { mutableStateOf(asset.assetClass) }
+    val existingFixedParams = remember(asset.assetClass, asset.detailsJson) {
+        AssetDetailsCodec.decode(asset.assetClass, asset.detailsJson) as? AssetParameters.FixedIncome
+    }
+    var showBondIdentifiers by rememberSaveable(asset.id) {
+        mutableStateOf(
+            existingFixedParams?.isListed == true ||
+                existingFixedParams?.instrumentType == FixedIncomeInstrumentType.SOVEREIGN_BOND ||
+                !decodedIds.ticker.isNullOrBlank() ||
+                !decodedIds.isin.isNullOrBlank() ||
+                !decodedIds.yahooSymbol.isNullOrBlank(),
+        )
+    }
     var classDropdownExpanded by rememberSaveable(asset.id) { mutableStateOf(false) }
     var errorMessage by rememberSaveable(asset.id) { mutableStateOf<String?>(null) }
 
@@ -2669,45 +2691,76 @@ fun EditAssetDetailsDialog(
                     ),
                 )
 
-                // Ticker / Symbol
-                OutlinedTextField(
-                    value = tickerText,
-                    onValueChange = { tickerText = it },
-                    label = { Text("Ticker / Symbol (e.g., RELIANCE, BTC)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = colors.surface,
-                        unfocusedContainerColor = colors.surface,
-                        focusedBorderColor = colors.brand,
-                        unfocusedBorderColor = colors.border,
-                        focusedTextColor = colors.content,
-                        unfocusedTextColor = colors.content,
-                    ),
-                )
+                if (selectedClass == AssetClass.BOND) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Listed / Exchange-Traded Bond",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.content,
+                            modifier = Modifier.weight(1f),
+                        )
+                        androidx.compose.material3.Switch(
+                            checked = showBondIdentifiers,
+                            onCheckedChange = { showBondIdentifiers = it },
+                        )
+                    }
+                }
 
-                // ISIN
-                OutlinedTextField(
-                    value = isinText,
-                    onValueChange = { isinText = it },
-                    label = { Text("ISIN (e.g., INE002A01018)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = colors.surface,
-                        unfocusedContainerColor = colors.surface,
-                        focusedBorderColor = colors.brand,
-                        unfocusedBorderColor = colors.border,
-                        focusedTextColor = colors.content,
-                        unfocusedTextColor = colors.content,
-                    ),
-                )
+                val showMarketIdentifierFields = selectedClass in setOf(
+                    AssetClass.STOCK,
+                    AssetClass.MUTUAL_FUND,
+                    AssetClass.REIT_INVIT,
+                    AssetClass.ESOP_RSU,
+                    AssetClass.CRYPTO,
+                    AssetClass.SGB,
+                ) || (selectedClass == AssetClass.BOND && showBondIdentifiers)
+
+                if (showMarketIdentifierFields) {
+                    // Ticker / Symbol
+                    OutlinedTextField(
+                        value = tickerText,
+                        onValueChange = { tickerText = it },
+                        label = { Text("Ticker / Symbol (e.g., RELIANCE, BTC)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = colors.surface,
+                            unfocusedContainerColor = colors.surface,
+                            focusedBorderColor = colors.brand,
+                            unfocusedBorderColor = colors.border,
+                            focusedTextColor = colors.content,
+                            unfocusedTextColor = colors.content,
+                        ),
+                    )
+
+                    // ISIN
+                    OutlinedTextField(
+                        value = isinText,
+                        onValueChange = { isinText = it },
+                        label = { Text("ISIN (e.g., INE002A01018)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = colors.surface,
+                            unfocusedContainerColor = colors.surface,
+                            focusedBorderColor = colors.brand,
+                            unfocusedBorderColor = colors.border,
+                            focusedTextColor = colors.content,
+                            unfocusedTextColor = colors.content,
+                        ),
+                    )
+                }
 
                 // Contextual Market Quote Identifier Fields
-                when (selectedClass) {
-                    AssetClass.STOCK, AssetClass.REIT_INVIT, AssetClass.ESOP_RSU, AssetClass.SGB, AssetClass.BOND -> {
+                when {
+                    selectedClass in setOf(AssetClass.STOCK, AssetClass.REIT_INVIT, AssetClass.ESOP_RSU, AssetClass.SGB) ||
+                        (selectedClass == AssetClass.BOND && showBondIdentifiers) -> {
                         OutlinedTextField(
                             value = yahooSymbolText,
                             onValueChange = { yahooSymbolText = it },
@@ -2725,7 +2778,7 @@ fun EditAssetDetailsDialog(
                             ),
                         )
                     }
-                    AssetClass.MUTUAL_FUND -> {
+                    selectedClass == AssetClass.MUTUAL_FUND -> {
                         OutlinedTextField(
                             value = amfiSchemeCodeText,
                             onValueChange = { amfiSchemeCodeText = it.filter(Char::isDigit) },
@@ -2805,7 +2858,7 @@ fun EditAssetDetailsDialog(
                             }
                         }
                     }
-                    AssetClass.CRYPTO -> {
+                    selectedClass == AssetClass.CRYPTO -> {
                         OutlinedTextField(
                             value = coingeckoIdText,
                             onValueChange = { coingeckoIdText = it },
@@ -2891,15 +2944,25 @@ fun EditAssetDetailsDialog(
                         errorMessage = "Asset name cannot be blank."
                         return@Button
                     }
-                    val cleanIsin = isinText.trim().uppercase().takeIf(String::isNotBlank)
+                    val showMarketIdentifiersForSave = selectedClass in setOf(
+                        AssetClass.STOCK,
+                        AssetClass.MUTUAL_FUND,
+                        AssetClass.REIT_INVIT,
+                        AssetClass.ESOP_RSU,
+                        AssetClass.CRYPTO,
+                        AssetClass.SGB,
+                    ) || (selectedClass == AssetClass.BOND && showBondIdentifiers)
+                    val cleanIsin = if (showMarketIdentifiersForSave) {
+                        isinText.trim().uppercase().takeIf(String::isNotBlank)
+                    } else null
                     if (cleanIsin != null && cleanIsin.length != 12) {
                         errorMessage = "ISIN must be 12 characters (e.g., INE002A01018)."
                         return@Button
                     }
-                    val cleanTicker = tickerText.trim().uppercase().takeIf(String::isNotBlank)
-                    val cleanYahoo = yahooSymbolText.trim().uppercase().takeIf(String::isNotBlank)
-                    val cleanAmfi = amfiSchemeCodeText.trim().filter(Char::isDigit).takeIf(String::isNotBlank)
-                    val cleanCg = coingeckoIdText.trim().lowercase().takeIf(String::isNotBlank)
+                    val cleanTicker = if (showMarketIdentifiersForSave) tickerText.trim().uppercase().takeIf(String::isNotBlank) else null
+                    val cleanYahoo = if (showMarketIdentifiersForSave) yahooSymbolText.trim().uppercase().takeIf(String::isNotBlank) else null
+                    val cleanAmfi = if (selectedClass == AssetClass.MUTUAL_FUND) amfiSchemeCodeText.trim().filter(Char::isDigit).takeIf(String::isNotBlank) else null
+                    val cleanCg = if (selectedClass == AssetClass.CRYPTO) coingeckoIdText.trim().lowercase().takeIf(String::isNotBlank) else null
                     if (onSaveExtended != null) {
                         onSaveExtended(trimmed, cleanTicker, cleanIsin, selectedClass, cleanYahoo, cleanAmfi, cleanCg)
                     } else {
@@ -3292,6 +3355,55 @@ private fun EditAssetParametersDialog(
     var autoRenewFlag by rememberSaveable(asset.id) {
         mutableStateOf((currentParams as? AssetParameters.FixedIncome)?.autoRenew == true)
     }
+    var bondInstrumentType by rememberSaveable(asset.id) {
+        val fi = currentParams as? AssetParameters.FixedIncome
+        val defaultType = when {
+            fi?.instrumentType != null -> fi.instrumentType
+            asset.assetClass == AssetClass.RD -> FixedIncomeInstrumentType.RECURRING_DEPOSIT
+            asset.assetClass == AssetClass.BOND -> FixedIncomeInstrumentType.CORPORATE_DEBENTURE
+            else -> FixedIncomeInstrumentType.FIXED_DEPOSIT
+        }
+        mutableStateOf(defaultType)
+    }
+    var dayCountConvention by rememberSaveable(asset.id) {
+        val fi = currentParams as? AssetParameters.FixedIncome
+        val defaultConv = fi?.dayCountConvention ?: if (bondInstrumentType == FixedIncomeInstrumentType.SOVEREIGN_BOND) {
+            DayCountConvention.THIRTY_360
+        } else {
+            DayCountConvention.ACTUAL_365
+        }
+        mutableStateOf(defaultConv)
+    }
+    var faceValueText by rememberSaveable(asset.id) {
+        mutableStateOf(
+            (currentParams as? AssetParameters.FixedIncome)?.faceValue
+                ?.takeIf { it > BigDecimal.ZERO }
+                ?.stripTrailingZeros()
+                ?.toPlainString()
+                .orEmpty(),
+        )
+    }
+    var accruedIntPaidText by rememberSaveable(asset.id) {
+        mutableStateOf(
+            (currentParams as? AssetParameters.FixedIncome)?.accruedInterestPaidOnBuy
+                ?.takeIf { it > BigDecimal.ZERO }
+                ?.stripTrailingZeros()
+                ?.toPlainString()
+                .orEmpty(),
+        )
+    }
+    var tdsRatePctText by rememberSaveable(asset.id) {
+        mutableStateOf(
+            (currentParams as? AssetParameters.FixedIncome)?.tdsRatePct
+                ?.takeIf { it > BigDecimal.ZERO }
+                ?.stripTrailingZeros()
+                ?.toPlainString()
+                .orEmpty(),
+        )
+    }
+    var isBondListed by rememberSaveable(asset.id) {
+        mutableStateOf((currentParams as? AssetParameters.FixedIncome)?.isListed == true)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -3556,6 +3668,133 @@ private fun EditAssetParametersDialog(
                     )
                 }
 
+                if (asset.assetClass == AssetClass.BOND) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Instrument Type",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                FixedIncomeInstrumentType.SOVEREIGN_BOND to "Sovereign / Govt Bond",
+                                FixedIncomeInstrumentType.CORPORATE_DEBENTURE to "Corporate Debenture / NCD",
+                            ).forEach { (instType, label) ->
+                                FilterChip(
+                                    selected = bondInstrumentType == instType,
+                                    onClick = {
+                                        bondInstrumentType = instType
+                                        if (instType == FixedIncomeInstrumentType.SOVEREIGN_BOND) {
+                                            dayCountConvention = DayCountConvention.THIRTY_360
+                                            compoundingFreq = CompoundingFrequency.HALF_YEARLY
+                                            isBondListed = true
+                                            tdsRatePctText = ""
+                                        } else {
+                                            dayCountConvention = DayCountConvention.ACTUAL_365
+                                            compoundingFreq = CompoundingFrequency.ANNUAL
+                                        }
+                                    },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.brandSubtle,
+                                        selectedLabelColor = colors.brand,
+                                    ),
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (bondInstrumentType == FixedIncomeInstrumentType.SOVEREIGN_BOND) {
+                                "Sovereign/G-Sec bonds use 30/360 convention, semi-annual coupons on face value, and 0% TDS."
+                            } else {
+                                "Corporate Debentures/NCDs use Actual/365 accrual on face value and support TDS & clean/dirty buy adjustments."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = faceValueText,
+                        onValueChange = { faceValueText = it },
+                        label = { Text("Face Value per Unit (optional)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = paramFieldColors,
+                    )
+                    OutlinedTextField(
+                        value = accruedIntPaidText,
+                        onValueChange = { accruedIntPaidText = it },
+                        label = { Text("Accrued Interest Paid on Buy (optional)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = paramFieldColors,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Day-Count Convention",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                DayCountConvention.THIRTY_360 to "30/360",
+                                DayCountConvention.ACTUAL_365 to "Actual/365",
+                                DayCountConvention.ACTUAL_ACTUAL to "Actual/Actual",
+                            ).forEach { (conv, label) ->
+                                FilterChip(
+                                    selected = dayCountConvention == conv,
+                                    onClick = { dayCountConvention = conv },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.brandSubtle,
+                                        selectedLabelColor = colors.brand,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (asset.assetClass in setOf(AssetClass.FD, AssetClass.RD) ||
+                    (asset.assetClass == AssetClass.BOND && bondInstrumentType == FixedIncomeInstrumentType.CORPORATE_DEBENTURE)
+                ) {
+                    OutlinedTextField(
+                        value = tdsRatePctText,
+                        onValueChange = { tdsRatePctText = it },
+                        label = { Text("TDS Rate % on Accrued Interest (optional)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = paramFieldColors,
+                    )
+                }
+
+                if (asset.assetClass == AssetClass.BOND) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Listed on Exchange (enable market lookup)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.content,
+                            modifier = Modifier.weight(1f),
+                        )
+                        androidx.compose.material3.Switch(
+                            checked = isBondListed,
+                            onCheckedChange = { isBondListed = it },
+                        )
+                    }
+                }
+
                 if (asset.assetClass in setOf(AssetClass.FD, AssetClass.RD, AssetClass.BOND)) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -3660,6 +3899,12 @@ private fun EditAssetParametersDialog(
                                 tenureMonths = tenure,
                                 isCumulative = flagValue,
                                 autoRenew = autoRenewFlag,
+                                instrumentType = if (asset.assetClass == AssetClass.BOND) bondInstrumentType else prev.instrumentType,
+                                faceValue = faceValueText.replace(",", "").trim().toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO },
+                                accruedInterestPaidOnBuy = accruedIntPaidText.replace(",", "").trim().toBigDecimalOrNull()?.max(BigDecimal.ZERO) ?: BigDecimal.ZERO,
+                                dayCountConvention = dayCountConvention,
+                                tdsRatePct = tdsRatePctText.replace(",", "").trim().toBigDecimalOrNull()?.coerceIn(BigDecimal.ZERO, BigDecimal("100")) ?: BigDecimal.ZERO,
+                                isListed = isBondListed,
                             )
                         }
                         AssetClass.PPF, AssetClass.EPF -> {

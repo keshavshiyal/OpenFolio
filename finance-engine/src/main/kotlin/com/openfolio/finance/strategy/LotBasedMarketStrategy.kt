@@ -12,6 +12,8 @@ import com.openfolio.finance.model.EngineTransaction
 import com.openfolio.finance.model.EngineTransactionType
 import com.openfolio.finance.model.EngineValuationPoint
 import com.openfolio.finance.model.MarketQuote
+import com.openfolio.finance.model.RealizedLotSlice
+import com.openfolio.finance.model.TaxTerm
 import com.openfolio.finance.model.TransactionGainDetail
 import com.openfolio.finance.model.ValuationMethod
 import java.math.BigDecimal
@@ -57,11 +59,30 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
         marketQuote: MarketQuote?,
         asOfDate: LocalDate,
         fxRateToBase: BigDecimal,
+    ): AssetValuationSummary = calculate(
+        asset = asset,
+        transactions = transactions,
+        valuations = valuations,
+        marketQuote = marketQuote,
+        asOfDate = asOfDate,
+        fxRateToBase = fxRateToBase,
+        includeAnalytics = true,
+    )
+
+    override fun calculate(
+        asset: EngineAsset,
+        transactions: List<EngineTransaction>,
+        valuations: List<EngineValuationPoint>,
+        marketQuote: MarketQuote?,
+        asOfDate: LocalDate,
+        fxRateToBase: BigDecimal,
+        includeAnalytics: Boolean,
     ): AssetValuationSummary {
         val isCrypto = asset.assetClass == EngineAssetClass.CRYPTO
         val internalScale = if (isCrypto) 18 else 12
         val dustThreshold = if (isCrypto) BigDecimal("1e-10") else BigDecimal("1e-6")
-        val longTermDays = StrategySupport.longTermThresholdDays(asset)
+        val cgRule = StrategySupport.resolveCapitalGainsRule(asset)
+        val longTermDays = cgRule.longTermThresholdDays
 
         // Snapshot fallback when repository or unit test passes pre-computed AssetEntity without raw txns
         if (transactions.isEmpty()) {
@@ -253,8 +274,8 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
                     if (sellQty > BigDecimal.ZERO) {
                         var remainingToSell = sellQty
                         var costOfMatchedShares = BigDecimal.ZERO
-                        // (sliceQty, sliceCost, holdingDays)
-                        val matchedSlices = mutableListOf<Triple<BigDecimal, BigDecimal, Long>>()
+                        // (sliceQty, sliceCost, holdingDays, buyDate, costPerUnit)
+                        val matchedSlices = mutableListOf<SliceMatch>()
 
                         for (lot in lots) {
                             if (remainingToSell <= BigDecimal.ZERO) break
@@ -265,7 +286,15 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
                             costOfMatchedShares = costOfMatchedShares.add(lotCost)
 
                             val holdingDays = ChronoUnit.DAYS.between(lot.acquiredDate, tx.tradeDate).coerceAtLeast(0L)
-                            matchedSlices.add(Triple(matchQty, lotCost, holdingDays))
+                            matchedSlices.add(
+                                SliceMatch(
+                                    qty = matchQty,
+                                    cost = lotCost,
+                                    holdingDays = holdingDays,
+                                    buyDate = lot.acquiredDate,
+                                    costPerUnit = lot.costPerUnit,
+                                ),
+                            )
 
                             lot.remainingQuantity = lot.remainingQuantity.subtract(matchQty)
                             if (lot.remainingQuantity <= dustThreshold) {
@@ -301,6 +330,7 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
                         // Attribute STCG vs LTCG using each matched lot slice's exact cost basis
                         var txStcg = BigDecimal.ZERO
                         var txLtcg = BigDecimal.ZERO
+                        val realizedSlices = mutableListOf<RealizedLotSlice>()
                         if (matchedQty > BigDecimal.ZERO) {
                             val sellPricePerMatchedUnit = matchedProceeds.divide(matchedQty, internalScale, RoundingMode.HALF_UP)
                             val sgbParams = asset.parameters as? AssetParameters.SovereignGoldBond
@@ -308,14 +338,36 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
                                 sgbParams?.maturityDate != null &&
                                 !tx.tradeDate.isBefore(sgbParams.maturityDate)
 
-                            for ((sliceQty, sliceCost, days) in matchedSlices) {
-                                val sliceProceeds = sliceQty.multiply(sellPricePerMatchedUnit)
-                                val sliceGain = sliceProceeds.subtract(sliceCost)
-                                if (isSgbMaturityExempt || days >= longTermDays) {
-                                    txLtcg = txLtcg.add(sliceGain)
-                                } else {
-                                    txStcg = txStcg.add(sliceGain)
+                            for (slice in matchedSlices) {
+                                val sliceProceeds = slice.qty.multiply(sellPricePerMatchedUnit)
+                                val sliceGain = sliceProceeds.subtract(slice.cost)
+                                val taxTerm = when {
+                                    isSgbMaturityExempt -> {
+                                        txLtcg = txLtcg.add(sliceGain)
+                                        TaxTerm.EXEMPT
+                                    }
+                                    slice.holdingDays >= longTermDays -> {
+                                        txLtcg = txLtcg.add(sliceGain)
+                                        TaxTerm.LONG_TERM
+                                    }
+                                    else -> {
+                                        txStcg = txStcg.add(sliceGain)
+                                        TaxTerm.SHORT_TERM
+                                    }
                                 }
+                                realizedSlices.add(
+                                    RealizedLotSlice(
+                                        buyDate = slice.buyDate,
+                                        sellDate = tx.tradeDate,
+                                        quantity = slice.qty,
+                                        costPerUnit = slice.costPerUnit,
+                                        costBasis = slice.cost.setScale(2, RoundingMode.HALF_UP),
+                                        proceeds = sliceProceeds.setScale(2, RoundingMode.HALF_UP),
+                                        realizedGain = sliceGain.setScale(2, RoundingMode.HALF_UP),
+                                        holdingDays = slice.holdingDays,
+                                        taxTerm = taxTerm,
+                                    ),
+                                )
                             }
                         }
 
@@ -331,6 +383,10 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
                             hasUnknownCostBasis = isUnmatched,
                             stcgGain = txStcg.setScale(2, RoundingMode.HALF_UP),
                             ltcgGain = txLtcg.setScale(2, RoundingMode.HALF_UP),
+                            lotSlices = realizedSlices,
+                            holdingThresholdDays = longTermDays,
+                            isEquityAsset = cgRule.isEquity,
+                            taxRuleDescription = cgRule.ruleDescription,
                         )
                     }
                 }
@@ -516,6 +572,7 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
             totalInvestedNative = finalInvested,
             terminalValueNative = currentValue,
             asOfDate = asOfDate,
+            skipAnalytics = !includeAnalytics,
         )
 
         val earliestBuyDate = relevantTxns
@@ -721,6 +778,14 @@ class LotBasedMarketStrategy : AssetCalculationStrategy {
         accruedInterest = BigDecimal.ZERO,
         projectedMaturityValue = null,
         status = EngineAssetStatus.CLOSED,
+    )
+
+    private data class SliceMatch(
+        val qty: BigDecimal,
+        val cost: BigDecimal,
+        val holdingDays: Long,
+        val buyDate: LocalDate,
+        val costPerUnit: BigDecimal,
     )
 
     private data class ResolvedPrice(
