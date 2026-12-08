@@ -219,9 +219,8 @@ class InboxViewModel @Inject constructor(
         if (!_isActionBusy.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
-                val result = documentRepository.rollbackDocumentImport(documentId)
+                val result = documentRepository.rollbackDocumentImport(documentId, removeDocument = removeFile)
                 if (removeFile) {
-                    documentRepository.deleteDocument(documentId)
                     _actionMessage.value =
                         "Undid import and removed file: ${result.deletedTransactionCount} transaction(s) removed and ${result.recalculatedAssetCount} asset(s) updated."
                 } else {

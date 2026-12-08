@@ -22,9 +22,11 @@ class VaultWipeManager @Inject constructor(
     private val database: OpenFolioDatabase,
     private val databasePassphraseProvider: DatabasePassphraseProvider,
     private val settingsRepository: SettingsRepository,
+    private val pdfPasswordStore: PdfPasswordStore? = null,
 ) {
     suspend fun wipeAllVaultData(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            pdfPasswordStore?.clearAll()
             runCatching { WorkManager.getInstance(context).cancelAllWork().result.get() }
             runCatching { database.clearAllTables() }
             runCatching { database.close() }

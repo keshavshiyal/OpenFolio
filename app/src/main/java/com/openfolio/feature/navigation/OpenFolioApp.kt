@@ -53,6 +53,7 @@ import com.openfolio.feature.review.ReviewViewModel
 import com.openfolio.feature.screens.ActivityScreen
 import com.openfolio.feature.screens.AssetDetailScreen
 import com.openfolio.feature.screens.AssetsScreen
+import com.openfolio.feature.screens.HelpScreen
 import com.openfolio.feature.screens.HomeScreen
 import com.openfolio.feature.screens.InboxScreen
 import com.openfolio.feature.screens.ReviewScreen
@@ -72,7 +73,8 @@ fun OpenFolioApp() {
     val showNavigationChrome = currentRoute != OpenFolioRoutes.REVIEW_ROUTE &&
         currentRoute?.startsWith("review/") != true &&
         currentRoute != OpenFolioRoutes.ASSET_DETAIL_ROUTE &&
-        currentRoute?.startsWith("asset_detail") != true
+        currentRoute?.startsWith("asset_detail") != true &&
+        currentRoute != OpenFolioRoutes.HELP_ROUTE
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 600.dp && showNavigationChrome
@@ -221,6 +223,8 @@ fun OpenFolioApp() {
                                 viewModel = homeViewModel,
                                 onImportSuccess = { navigateToDestination(AppDestination.Inbox) },
                                 onSettings = { navigateToDestination(AppDestination.Settings) },
+                                onOpenHelp = { navController.navigate(OpenFolioRoutes.HELP_ROUTE) },
+                                onOpenInbox = { navigateToDestination(AppDestination.Inbox) },
                                 onViewAllAssets = { navigateToDestination(AppDestination.Assets) },
                                 onViewAllActivity = { navigateToDestination(AppDestination.Activity) },
                                 onAssetClick = { assetId ->
@@ -310,6 +314,7 @@ fun OpenFolioApp() {
                             val reviewUiState by reviewViewModel.uiState.collectAsStateWithLifecycle()
                             val reviewDrafts by reviewViewModel.drafts.collectAsStateWithLifecycle()
                             val reviewDraftReviewItems by reviewViewModel.draftReviewItems.collectAsStateWithLifecycle()
+                            val committedTransactions by reviewViewModel.committedTransactions.collectAsStateWithLifecycle()
                             val structuredHeaders by reviewViewModel.structuredHeaders.collectAsStateWithLifecycle()
                             val reviewActionState by reviewViewModel.actionState.collectAsStateWithLifecycle()
                             val reviewErrorMessage by reviewViewModel.errorMessage.collectAsStateWithLifecycle()
@@ -382,11 +387,25 @@ fun OpenFolioApp() {
                                 previewTargetPage = focusedPreviewPage,
                                 previewHighlightBox = focusedHighlightBox,
                                 aiProviderLabel = activeAiProviderLabel,
+                                committedTransactions = committedTransactions,
+                                onFocusTransactionOnPreview = reviewViewModel::focusTransactionOnPreview,
+                                onUndoCompletedImport = reviewViewModel::rollbackCompletedImport,
+                                onRolledBackConsumed = reviewViewModel::clearRolledBackState,
+                                onPreviewPasswordSubmitted = reviewViewModel::onPreviewPasswordSubmitted,
+                                onPreviewUnlocked = reviewViewModel::onPreviewUnlocked,
                             )
                         }
                         composable(AppDestination.Settings.route) {
                             val settingsViewModel: SettingsViewModel = hiltViewModel()
                             SettingsScreen(viewModel = settingsViewModel)
+                        }
+                        composable(OpenFolioRoutes.HELP_ROUTE) {
+                            HelpScreen(
+                                onBack = { navController.popBackStack() },
+                                onNavigateToInbox = { navigateToDestination(AppDestination.Inbox) },
+                                onNavigateToAssets = { navigateToDestination(AppDestination.Assets) },
+                                onNavigateToSettings = { navigateToDestination(AppDestination.Settings) },
+                            )
                         }
                     }
                 }

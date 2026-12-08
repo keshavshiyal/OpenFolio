@@ -68,6 +68,9 @@ interface TransactionDao {
     @Query("SELECT * FROM txn WHERE documentId = :documentId")
     suspend fun getByDocumentIdOnce(documentId: String): List<TransactionEntity>
 
+    @Query("SELECT * FROM txn WHERE documentId = :documentId ORDER BY tradeDate DESC, createdAt DESC")
+    fun getByDocumentId(documentId: String): Flow<List<TransactionEntity>>
+
     @Query("DELETE FROM txn WHERE documentId = :documentId")
     suspend fun deleteByDocumentId(documentId: String): Int
 

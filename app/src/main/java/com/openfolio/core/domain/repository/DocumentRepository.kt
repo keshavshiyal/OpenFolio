@@ -3,11 +3,14 @@ package com.openfolio.core.domain.repository
 import android.content.Context
 import android.net.Uri
 import com.openfolio.core.data.local.entity.AssetClass
+import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.DocumentEntity
 import com.openfolio.core.data.local.entity.ColumnMappingEntity
 import com.openfolio.core.data.local.entity.DraftTransactionEntity
+import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.remote.ai.AiCarryOverContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 
 interface DocumentRepository {
     fun getAllDocuments(): Flow<List<DocumentEntity>>
@@ -17,6 +20,14 @@ interface DocumentRepository {
     fun observeDocumentById(id: String): Flow<DocumentEntity?>
 
     fun getDraftTransactions(documentId: String): Flow<List<DraftTransactionEntity>>
+
+    fun getTransactionsForDocument(documentId: String): Flow<List<TransactionEntity>> = flowOf(emptyList())
+
+    fun getAllAssetsFlow(): Flow<List<AssetEntity>> = flowOf(emptyList())
+
+    fun getCachedPdfPassword(documentId: String): String? = null
+
+    fun cachePdfPassword(documentId: String, password: String) {}
 
     suspend fun insertDraftTransactionsIfEmpty(
         documentId: String,
@@ -112,6 +123,15 @@ interface DocumentRepository {
         documentId: String,
         assetClass: AssetClass,
     ) {}
+
+    suspend fun rollbackDocumentImport(
+        documentId: String,
+        removeDocument: Boolean = false,
+    ): RollbackImportResult = if (!removeDocument) {
+        rollbackDocumentImport(documentId)
+    } else {
+        rollbackDocumentImport(documentId).also { deleteDocument(documentId) }
+    }
 
     suspend fun rollbackDocumentImport(
         documentId: String,

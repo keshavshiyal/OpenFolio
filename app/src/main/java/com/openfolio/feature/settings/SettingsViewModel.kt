@@ -79,6 +79,7 @@ data class SettingsUiState(
     val ollamaModelName: String = OllamaAiProvider.DEFAULT_MODEL_NAME,
     val localOnlyMode: Boolean = false,
     val appLockEnabled: Boolean = false,
+    val allowScreenshots: Boolean = false,
     val hasVaultPin: Boolean = false,
     val baseCurrency: String = SettingsRepository.DEFAULT_BASE_CURRENCY,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -276,6 +277,10 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             val f: StateFlow<Boolean>? = settingsRepository.appLockEnabledFlow
             f?.collect { v -> _uiState.update { it.copy(appLockEnabled = v) } }
+        }
+        viewModelScope.launch {
+            val f: StateFlow<Boolean>? = settingsRepository.allowScreenshotsFlow
+            f?.collect { v -> _uiState.update { it.copy(allowScreenshots = v) } }
         }
         viewModelScope.launch {
             val f: StateFlow<Boolean>? = settingsRepository.hasVaultPinFlow
@@ -586,6 +591,19 @@ class SettingsViewModel @Inject constructor(
                 "App Lock enabled."
             } else {
                 "App Lock disabled."
+            }
+            _events.emit(SettingsEvent.ShowSnackbar(msg))
+        }
+    }
+
+    fun onAllowScreenshotsChanged(allow: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAllowScreenshots(allow)
+            _uiState.update { it.copy(allowScreenshots = allow) }
+            val msg = if (allow) {
+                "Screenshots permitted while App Lock is active."
+            } else {
+                "Screen capture guard active (screenshots blocked by App Lock)."
             }
             _events.emit(SettingsEvent.ShowSnackbar(msg))
         }

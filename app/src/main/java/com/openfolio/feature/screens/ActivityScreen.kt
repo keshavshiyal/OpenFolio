@@ -461,8 +461,7 @@ private fun ActivityBuysTile(
                 style = MoneyTextStyle.Body,
                 textStyleOverride = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 showValues = showValues,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                fitToWidth = true,
             )
         },
         icon = Icons.Filled.ArrowDownward,
@@ -487,8 +486,7 @@ private fun ActivitySellsTile(
                 style = MoneyTextStyle.Body,
                 textStyleOverride = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 showValues = showValues,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                fitToWidth = true,
             )
         },
         icon = Icons.Filled.ArrowUpward,

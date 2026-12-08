@@ -3,10 +3,16 @@ package com.openfolio.core.ui.components
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.sp
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -27,21 +33,34 @@ fun MoneyText(
     textStyleOverride: TextStyle? = null,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
+    fitToWidth: Boolean = false,
 ) {
     val typography = MaterialTheme.typography
-    val textStyle = textStyleOverride ?: when (style) {
+    val textStyle = (textStyleOverride ?: when (style) {
         MoneyTextStyle.Display -> typography.displaySmall
         MoneyTextStyle.Title -> typography.titleLarge
         MoneyTextStyle.Body -> typography.bodyLarge
+    }).withTabularFigures()
+
+    val displayText = if (showValues) formatCurrency(amount, currencyCode) else "— — —"
+    val initialSize = if (textStyle.fontSize != TextUnit.Unspecified) textStyle.fontSize else 16.sp
+    var resolvedFontSize by remember(displayText, initialSize, fitToWidth) {
+        mutableStateOf(initialSize)
     }
 
     Text(
-        text = if (showValues) formatCurrency(amount, currencyCode) else "— — —",
+        text = displayText,
         modifier = modifier,
         color = color,
-        style = textStyle.withTabularFigures(),
-        maxLines = maxLines,
-        overflow = overflow,
+        style = if (fitToWidth) textStyle.copy(fontSize = resolvedFontSize) else textStyle,
+        maxLines = if (fitToWidth) 1 else maxLines,
+        softWrap = !fitToWidth,
+        overflow = if (fitToWidth) TextOverflow.Clip else overflow,
+        onTextLayout = { layoutResult ->
+            if (fitToWidth && layoutResult.didOverflowWidth && resolvedFontSize.value > 10.5f) {
+                resolvedFontSize = (resolvedFontSize.value * 0.9f).coerceAtLeast(10.5f).sp
+            }
+        },
     )
 }
 

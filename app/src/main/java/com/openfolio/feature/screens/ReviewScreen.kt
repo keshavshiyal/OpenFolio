@@ -27,12 +27,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -79,7 +84,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -90,13 +97,17 @@ import androidx.compose.ui.window.DialogProperties
 import com.openfolio.core.data.local.NormalizedBoundingBox
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.DocumentStatus
+import com.openfolio.core.data.local.entity.TransactionEntity
+import com.openfolio.core.data.local.entity.TransactionStatus
 import com.openfolio.core.data.repository.DocumentRepositoryImpl
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.ui.components.currencySymbolFor
+import com.openfolio.core.ui.components.formatCurrency
 import com.openfolio.feature.assets.toDisplayTitle
 import com.openfolio.core.data.local.entity.DraftTransactionEntity
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.core.utils.DateParser
+import com.openfolio.feature.review.CommittedDocumentTransactionItem
 import com.openfolio.feature.review.DocumentPreview
 import com.openfolio.feature.review.DraftReviewItem
 import com.openfolio.feature.review.ReviewActionState
@@ -151,6 +162,12 @@ fun ReviewScreen(
     previewTargetPage: Int? = null,
     previewHighlightBox: NormalizedBoundingBox? = null,
     aiProviderLabel: String = "AI",
+    committedTransactions: List<CommittedDocumentTransactionItem> = emptyList(),
+    onFocusTransactionOnPreview: ((TransactionEntity) -> Unit)? = null,
+    onUndoCompletedImport: ((Boolean) -> Unit)? = null,
+    onRolledBackConsumed: () -> Unit = {},
+    onPreviewPasswordSubmitted: ((String) -> Unit)? = null,
+    onPreviewUnlocked: ((String) -> Unit)? = null,
 ) {
     val colors = LocalOpenFolioColors.current
     val document = (uiState as? ReviewUiState.Loaded)?.document
@@ -162,7 +179,10 @@ fun ReviewScreen(
     val headerRowNumber = headerRowText.toIntOrNull() ?: 1
     var passwordInput by remember { mutableStateOf("") }
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
+    var showUndoConfirmDialog by rememberSaveable { mutableStateOf(false) }
+    var removeFileOnUndo by rememberSaveable { mutableStateOf(false) }
 
+    val isCompletedDoc = document?.status == DocumentStatus.COMPLETED.name
     val isAiRunning = actionState == ReviewActionState.ProcessingAi ||
         document?.status == DocumentStatus.PROCESSING.name
 
@@ -178,6 +198,14 @@ fun ReviewScreen(
             is ReviewActionState.Saved -> {
                 onSaveComplete()
             }
+            is ReviewActionState.RolledBack -> {
+                onRolledBackConsumed()
+                if (actionState.removedDocument) {
+                    onBack()
+                } else {
+                    snackbarHostState.showSnackbar(actionState.message)
+                }
+            }
             is ReviewActionState.NoFinancialData -> {
                 onNavigateToInbox()
             }
@@ -188,6 +216,80 @@ fun ReviewScreen(
             }
             else -> Unit
         }
+    }
+
+    if (showUndoConfirmDialog && document != null && onUndoCompletedImport != null) {
+        val isManualDoc = document.id.startsWith("manual_") ||
+            document.fileHash.startsWith("manual_") ||
+            document.localPath.isBlank()
+        AlertDialog(
+            onDismissRequest = { showUndoConfirmDialog = false },
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Text(
+                    text = "Undo Import?",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.content,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Remove all transactions imported from ${document.fileName}, delete any newly created empty assets, and recalculate FIFO cost basis for remaining holdings?",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.muted,
+                    )
+                    if (!isManualDoc) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.surfaceSubtle)
+                                .clickable { removeFileOnUndo = !removeFileOnUndo }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = removeFileOnUndo,
+                                onCheckedChange = { removeFileOnUndo = it },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = colors.brand,
+                                    uncheckedColor = colors.muted,
+                                    checkmarkColor = colors.onAccent,
+                                ),
+                            )
+                            Text(
+                                text = "Also remove file from Inbox",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.content,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showUndoConfirmDialog = false
+                        onUndoCompletedImport(!isManualDoc && removeFileOnUndo)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.lossGlyph,
+                        contentColor = colors.onAccent,
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Undo Import")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUndoConfirmDialog = false }) {
+                    Text("Cancel", color = colors.muted)
+                }
+            },
+        )
     }
 
     if (actionState == ReviewActionState.MissingApiKey) {
@@ -276,8 +378,9 @@ fun ReviewScreen(
         topBar = {
             TopAppBar(
                 title = {
+                    val headerCount = if (isCompletedDoc) committedTransactions.size else drafts.size
                     Text(
-                        text = "Review (${drafts.size} items)",
+                        text = if (isCompletedDoc) "Preview ($headerCount items)" else "Review ($headerCount items)",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleLarge,
@@ -289,8 +392,20 @@ fun ReviewScreen(
                     }
                 },
                 actions = {
-                    TextButton(onClick = onSkip) {
-                        Text("Skip", color = colors.brand)
+                    if (isCompletedDoc && onUndoCompletedImport != null) {
+                        TextButton(
+                            onClick = {
+                                removeFileOnUndo = false
+                                showUndoConfirmDialog = true
+                            },
+                            enabled = actionState != ReviewActionState.Saving,
+                        ) {
+                            Text("Undo", color = colors.lossGlyph)
+                        }
+                    } else {
+                        TextButton(onClick = onSkip) {
+                            Text("Skip", color = colors.brand)
+                        }
                     }
                 },
                 windowInsets = TopAppBarDefaults.windowInsets,
@@ -344,6 +459,8 @@ fun ReviewScreen(
                                 password = unlockedPassword,
                                 targetPage = previewTargetPage,
                                 highlightBox = previewHighlightBox,
+                                onPasswordSubmitted = onPreviewPasswordSubmitted,
+                                onPreviewUnlocked = onPreviewUnlocked,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
@@ -391,26 +508,20 @@ fun ReviewScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = if (
-                            document?.status == DocumentStatus.READY_FOR_MAPPING.name &&
-                            drafts.isEmpty()
-                        ) {
-                            "Map File Columns"
-                        } else {
-                            "${drafts.size} Extracted Transactions"
+                        text = when {
+                            isMapping -> "Map File Columns"
+                            isCompletedDoc -> "${committedTransactions.size} Inserted Transactions"
+                            else -> "${drafts.size} Extracted Transactions"
                         },
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = colors.content,
                     )
 
-                    if (
-                        document?.status == DocumentStatus.READY_FOR_MAPPING.name &&
-                        drafts.isEmpty()
-                    ) {
+                    if (isMapping) {
                         ColumnMappingForm(
                             headers = structuredHeaders,
                             headerRowText = headerRowText,
@@ -421,6 +532,95 @@ fun ReviewScreen(
                             onProcess = onProcessMappedData,
                             modifier = Modifier.weight(1f),
                         )
+                    } else if (isCompletedDoc && drafts.isEmpty()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.gainSubtle,
+                            border = BorderStroke(1.dp, colors.gainGlyph.copy(alpha = 0.25f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = colors.gainGlyph,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Imported to portfolio. Tap a record to highlight its source page, or undo to revert.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.content,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+
+                        if (committedTransactions.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "No inserted transactions remain for this document.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.muted,
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(vertical = 2.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                items(committedTransactions, key = { it.transaction.id }) { item ->
+                                    CommittedTransactionRow(
+                                        item = item,
+                                        onLocateOnPreview = {
+                                            onFocusTransactionOnPreview?.invoke(item.transaction)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (onUndoCompletedImport != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    removeFileOnUndo = false
+                                    showUndoConfirmDialog = true
+                                },
+                                enabled = actionState != ReviewActionState.Saving,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colors.lossGlyph.copy(alpha = 0.5f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.lossGlyph),
+                            ) {
+                                if (actionState == ReviewActionState.Saving) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        color = colors.lossGlyph,
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Text("  Undoing…")
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Undo,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Undo Import", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
                     } else if (drafts.isEmpty()) {
                         val isLocked = isPasswordProtected || document?.extractedText == "[PASSWORD_PROTECTED]"
                         if (isLocked) {
@@ -780,14 +980,27 @@ fun ReviewScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = "Category: ${document?.getAssetClassEnum()?.toDisplayTitle() ?: "Mixed"}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.muted,
-                            )
                             Box {
-                                TextButton(onClick = { batchClassExpanded = true }) {
-                                    Text("Change Category (All)", color = colors.brand)
+                                OutlinedButton(
+                                    onClick = { batchClassExpanded = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.defaultMinSize(minHeight = 32.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, colors.border),
+                                ) {
+                                    Text(
+                                        text = "Category: ${document?.getAssetClassEnum()?.toDisplayTitle() ?: "Mixed"}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.content,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Filled.ExpandMore,
+                                        contentDescription = "Change category for all",
+                                        tint = colors.muted,
+                                        modifier = Modifier.size(16.dp),
+                                    )
                                 }
                                 DropdownMenu(
                                     expanded = batchClassExpanded,
@@ -805,21 +1018,34 @@ fun ReviewScreen(
                                     }
                                 }
                             }
-                        }
-
-                        Button(
-                            onClick = {
-                                editingDraftId = null
-                                showManualForm = true
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Add Missing Record")
+                            OutlinedButton(
+                                onClick = {
+                                    editingDraftId = null
+                                    showManualForm = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 32.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, colors.brand.copy(alpha = 0.45f)),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = null,
+                                    tint = colors.brand,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Add Record",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.brand,
+                                )
+                            }
                         }
                         LazyColumn(
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(vertical = 2.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             items(itemsToDisplay, key = { it.draft.id }) { item ->
                                 DraftTransactionRow(
@@ -1285,6 +1511,7 @@ private fun matchesKeyword(header: String, keywords: List<String>): Boolean {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DraftTransactionRow(
     item: DraftReviewItem,
@@ -1315,7 +1542,7 @@ private fun DraftTransactionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onLocateOnPreview() },
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = when {
             item.isRejectedAsDraft -> colors.warningSubtle.copy(alpha = 0.55f)
             draft.isManual -> colors.brandSubtle
@@ -1329,179 +1556,166 @@ private fun DraftTransactionRow(
         },
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Checkbox(
-                    checked = item.isSelected,
-                    onCheckedChange = { onToggleSelection() },
-                    colors = CheckboxDefaults.colors(
-                        checkedColor = colors.brand,
-                        checkmarkColor = colors.onAccent,
-                    ),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onToggleSelection() },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = draft.assetName,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.content,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
                         Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = colors.brand.copy(alpha = 0.12f),
+                            modifier = Modifier.size(18.dp),
+                            shape = RoundedCornerShape(5.dp),
+                            color = if (item.isSelected) colors.brand else colors.surface,
+                            border = BorderStroke(
+                                width = 1.5.dp,
+                                color = if (item.isSelected) colors.brand else colors.muted,
+                            ),
                         ) {
-                            Text(
-                                text = draft.assetClass,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.brand,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                        }
-                        if (!draft.broker.isNullOrBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = colors.muted.copy(alpha = 0.12f),
-                            ) {
-                                Text(
-                                    text = draft.broker!!,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.muted,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
-                            }
-                        }
-                        val identifier = draft.isin ?: draft.ticker
-                        if (!identifier.isNullOrBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = colors.brand.copy(alpha = 0.08f),
-                            ) {
-                                Text(
-                                    text = identifier,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.brand,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
-                            }
-                        }
-                        if (draft.sourcePage != null && draft.sourcePage > 0) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = colors.infoSubtle,
-                            ) {
-                                Text(
-                                    text = "P.${draft.sourcePage}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = colors.infoGlyph,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
-                            }
-                        }
-                        if (item.isRejectedAsDraft) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = colors.warningSubtle,
-                            ) {
-                                Text(
-                                    text = "DRAFT",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.warningGlyph,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
-                            }
-                        } else if (item.isDuplicate) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = colors.lossGlyph.copy(alpha = 0.12f),
-                            ) {
-                                Text(
-                                    text = "DUPLICATE",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.lossGlyph,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
-                            }
-                        } else if (item.isFlagged) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = colors.lossGlyph.copy(alpha = 0.12f),
-                            ) {
-                                Text(
-                                    text = "REVIEW",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.lossGlyph,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
+                            if (item.isSelected) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = "Selected",
+                                        tint = colors.onAccent,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
                             }
                         }
                     }
+
+                    Text(
+                        text = draft.assetName,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.content,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    ConfidenceBadge(draft.confidence)
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (onToggleRejectAsDraft != null) {
+                            CompactRowActionIcon(
+                                icon = Icons.Filled.Close,
+                                contentDescription = if (item.isRejectedAsDraft) "Undo reject draft" else "Reject (Keep as DRAFT)",
+                                tint = if (item.isRejectedAsDraft) colors.warningGlyph else colors.muted,
+                                onClick = onToggleRejectAsDraft,
+                            )
+                        }
+                        CompactRowActionIcon(
+                            icon = if (isInlineExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = "Quick inline edit",
+                            tint = colors.muted,
+                            onClick = { isInlineExpanded = !isInlineExpanded },
+                        )
+                        CompactRowActionIcon(
+                            icon = Icons.Filled.Edit,
+                            contentDescription = "Edit full transaction details",
+                            tint = colors.muted,
+                            onClick = onEdit,
+                        )
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    CompactDraftBadge(
+                        text = draft.assetClass,
+                        foreground = colors.brand,
+                        background = colors.brand.copy(alpha = 0.12f),
+                    )
+                    if (!draft.broker.isNullOrBlank()) {
+                        CompactDraftBadge(
+                            text = draft.broker!!,
+                            foreground = colors.muted,
+                            background = colors.muted.copy(alpha = 0.12f),
+                        )
+                    }
+                    val identifier = draft.isin ?: draft.ticker
+                    if (!identifier.isNullOrBlank()) {
+                        CompactDraftBadge(
+                            text = identifier,
+                            foreground = colors.brand,
+                            background = colors.brand.copy(alpha = 0.08f),
+                        )
+                    }
+                    if (draft.sourcePage != null && draft.sourcePage > 0) {
+                        CompactDraftBadge(
+                            text = "P.${draft.sourcePage}",
+                            foreground = colors.infoGlyph,
+                            background = colors.infoSubtle,
+                            tabular = true,
+                        )
+                    }
+                    if (item.isRejectedAsDraft) {
+                        CompactDraftBadge(
+                            text = "DRAFT",
+                            foreground = colors.warningGlyph,
+                            background = colors.warningSubtle,
+                        )
+                    } else if (item.isDuplicate) {
+                        CompactDraftBadge(
+                            text = "DUPLICATE",
+                            foreground = colors.lossGlyph,
+                            background = colors.lossGlyph.copy(alpha = 0.12f),
+                        )
+                    } else if (item.isFlagged) {
+                        CompactDraftBadge(
+                            text = "REVIEW",
+                            foreground = colors.lossGlyph,
+                            background = colors.lossGlyph.copy(alpha = 0.12f),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         text = "${draft.transactionType} · Qty ${draft.quantity} · $currencyPrefix ${draft.price}",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFeatureSettings = "tnum",
-                        ),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Date: $dateText",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFeatureSettings = "tnum",
-                        ),
-                        color = if (isDateMissing) colors.loss else colors.muted,
+                        text = dateText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (isDateMissing) colors.lossGlyph else colors.muted,
+                        maxLines = 1,
+                    )
+                }
+
+                if (item.isDuplicate && !item.duplicateReason.isNullOrBlank()) {
+                    Text(
+                        text = item.duplicateReason,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = colors.lossGlyph,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                    )
-                    if (item.isDuplicate && !item.duplicateReason.isNullOrBlank()) {
-                        Text(
-                            text = item.duplicateReason,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = colors.lossGlyph,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                ConfidenceBadge(draft.confidence)
-                if (onToggleRejectAsDraft != null) {
-                    IconButton(onClick = onToggleRejectAsDraft) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = if (item.isRejectedAsDraft) "Undo reject draft" else "Reject (Keep as DRAFT)",
-                            tint = if (item.isRejectedAsDraft) colors.warningGlyph else colors.muted,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-                IconButton(onClick = { isInlineExpanded = !isInlineExpanded }) {
-                    Icon(
-                        imageVector = if (isInlineExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                        contentDescription = "Quick inline edit",
-                        tint = colors.muted,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                IconButton(onClick = onEdit) {
-                    Icon(
-                        imageVector = Icons.Filled.Edit,
-                        contentDescription = "Edit full transaction details",
-                        tint = colors.muted,
-                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -1593,8 +1807,164 @@ private fun ConfidenceBadge(confidence: Int) {
             text = "$confidence%",
             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
             color = foreground,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
         )
+    }
+}
+
+@Composable
+private fun CompactDraftBadge(
+    text: String,
+    foreground: androidx.compose.ui.graphics.Color,
+    background: androidx.compose.ui.graphics.Color,
+    tabular: Boolean = false,
+) {
+    Surface(
+        shape = RoundedCornerShape(4.dp),
+        color = background,
+    ) {
+        Text(
+            text = text,
+            style = if (tabular) {
+                MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+            } else {
+                MaterialTheme.typography.labelSmall
+            },
+            color = foreground,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+        )
+    }
+}
+
+@Composable
+private fun CompactRowActionIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    tint: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CommittedTransactionRow(
+    item: CommittedDocumentTransactionItem,
+    onLocateOnPreview: () -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+    val tx = item.transaction
+    val currencyPrefix = currencySymbolFor(tx.currency)
+    val qtyText = tx.quantity?.stripTrailingZeros()?.toPlainString() ?: "0"
+    val priceText = tx.unitPrice?.stripTrailingZeros()?.toPlainString() ?: "0"
+    val isDraft = tx.status == TransactionStatus.DRAFT
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onLocateOnPreview),
+        shape = RoundedCornerShape(12.dp),
+        color = if (isDraft) colors.warningSubtle.copy(alpha = 0.45f) else colors.surfaceSubtle,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isDraft) colors.warningGlyph.copy(alpha = 0.4f) else colors.border,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = item.assetDisplayName,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.content,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = formatCurrency(tx.netAmount, tx.currency),
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = colors.content,
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                CompactDraftBadge(
+                    text = item.assetClass.toDisplayTitle(),
+                    foreground = colors.brand,
+                    background = colors.brand.copy(alpha = 0.12f),
+                )
+                if (!tx.broker.isNullOrBlank()) {
+                    CompactDraftBadge(
+                        text = tx.broker,
+                        foreground = colors.muted,
+                        background = colors.muted.copy(alpha = 0.12f),
+                    )
+                }
+                if (tx.sourcePage != null && tx.sourcePage > 0) {
+                    CompactDraftBadge(
+                        text = "P.${tx.sourcePage}",
+                        foreground = colors.infoGlyph,
+                        background = colors.infoSubtle,
+                        tabular = true,
+                    )
+                }
+                CompactDraftBadge(
+                    text = if (isDraft) "DRAFT" else "INSERTED",
+                    foreground = if (isDraft) colors.warningGlyph else colors.gainGlyph,
+                    background = if (isDraft) colors.warningSubtle else colors.gainSubtle,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${tx.type.name} · Qty $qtyText · $currencyPrefix $priceText",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = tx.tradeDate.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.muted,
+                )
+            }
+        }
     }
 }
 

@@ -171,6 +171,8 @@ class GetDashboardDataUseCaseTest {
             allTransactions.filter { it.assetId in assetIds }
         override suspend fun getByDocumentIdOnce(documentId: String): List<TransactionEntity> =
             allTransactions.filter { it.documentId == documentId }
+        override fun getByDocumentId(documentId: String): Flow<List<TransactionEntity>> =
+            flowOf(allTransactions.filter { it.documentId == documentId })
         override suspend fun deleteByDocumentId(documentId: String): Int = 0
         override suspend fun getById(id: String): TransactionEntity? = null
         override fun getAll(): Flow<List<TransactionEntity>> = flowOf(allTransactions)

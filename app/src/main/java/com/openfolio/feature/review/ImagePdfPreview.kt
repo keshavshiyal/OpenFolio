@@ -12,18 +12,28 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,7 +44,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -242,17 +255,26 @@ fun PdfPreview(
     password: String? = null,
     targetPage: Int? = null,
     highlightBox: NormalizedBoundingBox? = null,
+    onPasswordSubmitted: ((String) -> Unit)? = null,
+    onPreviewUnlocked: ((String) -> Unit)? = null,
 ) {
     val colors = LocalOpenFolioColors.current
     val appContext = LocalContext.current.applicationContext
     val fileCrypto = remember(appContext) { LocalFileCrypto(appContext) }
     val scratchDir = remember(appContext) { File(appContext.cacheDir, LocalFileCrypto.DEC_TEMP_DIR_NAME) }
 
-    var currentPage by remember(filePath, password) { mutableIntStateOf(targetPage?.coerceAtLeast(1) ?: 1) }
-    var pageCount by remember(filePath, password) { mutableIntStateOf(1) }
-    var resourceHolder by remember(filePath, password) { mutableStateOf<PdfResourceHolder?>(null) }
-    var isLoading by remember(filePath, password, currentPage) { mutableStateOf(true) }
-    var errorMessage by remember(filePath, password, currentPage) { mutableStateOf<String?>(null) }
+    var localPassword by rememberSaveable(filePath) { mutableStateOf<String?>(null) }
+    val effectivePassword = password?.takeIf { it.isNotBlank() } ?: localPassword
+
+    var currentPage by remember(filePath, effectivePassword) { mutableIntStateOf(targetPage?.coerceAtLeast(1) ?: 1) }
+    var pageCount by remember(filePath, effectivePassword) { mutableIntStateOf(1) }
+    var resourceHolder by remember(filePath, effectivePassword) { mutableStateOf<PdfResourceHolder?>(null) }
+    var isLoading by remember(filePath, effectivePassword, currentPage) { mutableStateOf(true) }
+    var errorMessage by remember(filePath, effectivePassword, currentPage) { mutableStateOf<String?>(null) }
+    var requiresPassword by remember(filePath, effectivePassword, currentPage) { mutableStateOf(false) }
+    var inlinePasswordInput by remember(filePath) { mutableStateOf("") }
+    var inlinePasswordVisible by rememberSaveable(filePath) { mutableStateOf(false) }
+    var inlinePasswordError by remember(filePath, effectivePassword) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(targetPage) {
         if (targetPage != null && targetPage >= 1 && targetPage != currentPage) {
@@ -260,16 +282,17 @@ fun PdfPreview(
         }
     }
 
-    DisposableEffect(filePath, password) {
+    DisposableEffect(filePath, effectivePassword) {
         onDispose {
             resourceHolder?.close()
             resourceHolder = null
         }
     }
 
-    LaunchedEffect(filePath, password, currentPage) {
+    LaunchedEffect(filePath, effectivePassword, currentPage) {
         isLoading = true
         errorMessage = null
+        requiresPassword = false
         var pendingHolder: PdfResourceHolder? = null
         try {
             withContext(Dispatchers.IO) {
@@ -277,7 +300,7 @@ fun PdfPreview(
                 val result = renderPdfPage(
                     filePath = filePath,
                     pageNumber = currentPage,
-                    password = password,
+                    password = effectivePassword,
                     fileCrypto = fileCrypto,
                     scratchDir = scratchDir,
                 )
@@ -295,12 +318,27 @@ fun PdfPreview(
                 pageCount = completed.pageCount.coerceAtLeast(1)
                 if (currentPage > pageCount) currentPage = pageCount
             }
+            inlinePasswordError = null
+            val acceptedPassword = effectivePassword
+            if (!acceptedPassword.isNullOrBlank()) {
+                onPreviewUnlocked?.invoke(acceptedPassword)
+            }
         } catch (ce: CancellationException) {
             pendingHolder?.close()
             throw ce
-        } catch (_: Exception) {
+        } catch (ex: Exception) {
             pendingHolder?.close()
-            errorMessage = "Preview unavailable"
+            val isPasswordError = ex is com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException ||
+                ex.cause is com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException ||
+                ex.message?.contains("password", ignoreCase = true) == true
+            if (isPasswordError) {
+                requiresPassword = true
+                if (!effectivePassword.isNullOrBlank()) {
+                    inlinePasswordError = "Incorrect password. Please try again."
+                }
+            } else {
+                errorMessage = "Preview unavailable"
+            }
         } finally {
             isLoading = false
         }
@@ -318,6 +356,81 @@ fun PdfPreview(
                         color = colors.brand,
                         strokeWidth = 2.dp,
                     )
+                }
+            }
+            requiresPassword -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surface,
+                        shadowElevation = 1.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = colors.brand,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Password Required to Preview",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.content,
+                                )
+                            }
+                            OutlinedTextField(
+                                value = inlinePasswordInput,
+                                onValueChange = {
+                                    inlinePasswordInput = it
+                                    inlinePasswordError = null
+                                },
+                                label = { Text("PDF Password") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                visualTransformation = if (inlinePasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    val icon = if (inlinePasswordVisible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff
+                                    IconButton(onClick = { inlinePasswordVisible = !inlinePasswordVisible }) {
+                                        Icon(icon, contentDescription = if (inlinePasswordVisible) "Hide password" else "Show password")
+                                    }
+                                },
+                                isError = !inlinePasswordError.isNullOrBlank(),
+                                supportingText = if (!inlinePasswordError.isNullOrBlank()) {
+                                    { Text(inlinePasswordError!!, color = colors.lossGlyph) }
+                                } else null,
+                            )
+                            Button(
+                                onClick = {
+                                    val trimmed = inlinePasswordInput.trim()
+                                    if (trimmed.isNotEmpty()) {
+                                        localPassword = trimmed
+                                        onPasswordSubmitted?.invoke(trimmed)
+                                    }
+                                },
+                                enabled = inlinePasswordInput.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.brand,
+                                    contentColor = colors.onAccent,
+                                ),
+                            ) {
+                                Text("Unlock Preview")
+                            }
+                        }
+                    }
                 }
             }
             errorMessage != null || resourceHolder == null -> {

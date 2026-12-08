@@ -38,5 +38,6 @@ class OpenFolioRoutesTest {
         assertEquals("review/doc-1", OpenFolioRoutes.review("doc-1"))
         assertEquals("review/doc-1", OpenFolioRoutes.review("doc-1", page = 0))
         assertEquals("review/doc-1?page=4", OpenFolioRoutes.review("doc-1", page = 4))
+        assertEquals("help", OpenFolioRoutes.HELP_ROUTE)
     }
 }

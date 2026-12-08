@@ -76,6 +76,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -123,6 +124,21 @@ class DocumentRepositoryImpl @Inject constructor(
 
     override fun getDraftTransactions(documentId: String): Flow<List<DraftTransactionEntity>> =
         draftTransactionDao.getByDocumentId(documentId).flowOn(Dispatchers.IO)
+
+    override fun getTransactionsForDocument(documentId: String): Flow<List<TransactionEntity>> =
+        transactionDao.getByDocumentId(documentId).flowOn(Dispatchers.IO)
+
+    override fun getAllAssetsFlow(): Flow<List<AssetEntity>> =
+        runCatching { database.assetDao().getAll() }
+            .getOrElse { flowOf(emptyList()) }
+            .flowOn(Dispatchers.IO)
+
+    override fun getCachedPdfPassword(documentId: String): String? =
+        pdfPasswordStore?.getPreviewPassword(documentId)
+
+    override fun cachePdfPassword(documentId: String, password: String) {
+        pdfPasswordStore?.putPreviewPassword(documentId, password)
+    }
 
     override suspend fun insertDraftTransactionsIfEmpty(
         documentId: String,
@@ -655,8 +671,16 @@ class DocumentRepositoryImpl @Inject constructor(
 
     override suspend fun rollbackDocumentImport(
         documentId: String,
+    ): RollbackImportResult = rollbackDocumentImport(documentId, removeDocument = false)
+
+    override suspend fun rollbackDocumentImport(
+        documentId: String,
+        removeDocument: Boolean,
     ): RollbackImportResult = withContext(Dispatchers.IO) {
+        importScheduler?.cancelImportWork(documentId)
         var needsReExtract = false
+        var localPathToDelete: String? = null
+        var shouldDeleteArtifacts = false
         val result = inDbTransaction {
             val document = requireNotNull(documentDao.getDocumentById(documentId)) {
                 "Document not found: $documentId"
@@ -693,7 +717,9 @@ class DocumentRepositoryImpl @Inject constructor(
 
             draftTransactionDao.deleteByDocumentId(documentId)
 
-            if (isManualDocument) {
+            if (isManualDocument || removeDocument) {
+                shouldDeleteArtifacts = true
+                localPathToDelete = document.localPath
                 documentDao.deleteById(documentId)
             } else {
                 val extension = document.fileName.substringAfterLast('.', "").lowercase()
@@ -727,7 +753,13 @@ class DocumentRepositoryImpl @Inject constructor(
                 recalculatedAssetCount = affectedAssetIds.size,
             )
         }
-        if (needsReExtract) {
+        if (shouldDeleteArtifacts) {
+            pdfPasswordStore?.clear(documentId)
+            extractedTextStore?.delete(documentId)
+            localPathToDelete?.takeIf(String::isNotBlank)?.let { path ->
+                runCatching { File(path).delete() }
+            }
+        } else if (needsReExtract) {
             retryLocalExtraction(documentId)
         }
         result
@@ -1544,7 +1576,12 @@ class DocumentRepositoryImpl @Inject constructor(
             return@withContext Result.failure(IllegalArgumentException("File does not exist: ${document.localPath}"))
         }
 
-        processFileLocally(document, file, password.trim())
+        val trimmed = password.trim()
+        val result = processFileLocally(document, file, trimmed)
+        if (result.isSuccess) {
+            pdfPasswordStore?.putPreviewPassword(documentId, trimmed)
+        }
+        result
     }
 
     override suspend fun runLocalExtraction(
@@ -1707,6 +1744,7 @@ class DocumentRepositoryImpl @Inject constructor(
     }
 
     override suspend fun deleteDocument(documentId: String) = withContext(Dispatchers.IO) {
+        importScheduler?.cancelImportWork(documentId)
         val document = documentDao.getDocumentById(documentId)
         pdfPasswordStore?.clear(documentId)
         extractedTextStore?.delete(documentId)

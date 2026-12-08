@@ -109,6 +109,9 @@ class SettingsRepository internal constructor(
     private val _appLockEnabled = MutableStateFlow(false)
     val appLockEnabledFlow: StateFlow<Boolean> = _appLockEnabled.asStateFlow()
 
+    private val _allowScreenshots = MutableStateFlow(false)
+    val allowScreenshotsFlow: StateFlow<Boolean> = _allowScreenshots.asStateFlow()
+
     private val _hasVaultPin = MutableStateFlow(false)
     val hasVaultPinFlow: StateFlow<Boolean> = _hasVaultPin.asStateFlow()
 
@@ -213,6 +216,7 @@ class SettingsRepository internal constructor(
             _ollamaModelName.value = readOllamaModelNameLocked()
             _localOnlyMode.value = readLocalOnlyModeLocked()
             _appLockEnabled.value = readAppLockEnabledLocked()
+            _allowScreenshots.value = readAllowScreenshotsLocked()
             _hasVaultPin.value = readHasVaultPinLocked()
             _onboardingCompleted.value = readOnboardingCompletedLocked()
             _showValues.value = readShowValuesLocked()
@@ -575,6 +579,23 @@ class SettingsRepository internal constructor(
         }
     }
 
+    fun getAllowScreenshots(): Boolean {
+        ensureInitialized()
+        return synchronized(lock) {
+            val resolved = readAllowScreenshotsLocked()
+            _allowScreenshots.value = resolved
+            resolved
+        }
+    }
+
+    suspend fun setAllowScreenshots(allow: Boolean) = withContext(ioDispatcher) {
+        ensureInitialized()
+        synchronized(lock) {
+            uiPrefs.edit().putBoolean(KEY_ALLOW_SCREENSHOTS, allow).commit()
+            _allowScreenshots.value = allow
+        }
+    }
+
     fun hasVaultPin(): Boolean {
         ensureInitialized()
         return synchronized(lock) {
@@ -663,6 +684,7 @@ class SettingsRepository internal constructor(
             _ollamaModelName.value = OllamaAiProvider.DEFAULT_MODEL_NAME
             _localOnlyMode.value = false
             _appLockEnabled.value = false
+            _allowScreenshots.value = false
             _hasVaultPin.value = false
             _onboardingCompleted.value = false
             _showValues.value = true
@@ -999,6 +1021,9 @@ class SettingsRepository internal constructor(
     private fun readAppLockEnabledLocked(): Boolean =
         uiPrefs.getBoolean(KEY_APP_LOCK_ENABLED, false)
 
+    private fun readAllowScreenshotsLocked(): Boolean =
+        uiPrefs.getBoolean(KEY_ALLOW_SCREENSHOTS, false)
+
     private fun readHasVaultPinLocked(): Boolean =
         !securePrefs.getString(KEY_VAULT_PIN_SALT, null).isNullOrBlank() &&
             !securePrefs.getString(KEY_VAULT_PIN_HASH, null).isNullOrBlank()
@@ -1119,6 +1144,7 @@ class SettingsRepository internal constructor(
         const val KEY_OLLAMA_MODEL_NAME = "ollama_model_name"
         const val KEY_LOCAL_ONLY_MODE = "local_only_mode"
         const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"
+        const val KEY_ALLOW_SCREENSHOTS = "allow_screenshots"
         private const val KEY_VAULT_PIN_SALT = "vault_pin_salt_v1"
         private const val KEY_VAULT_PIN_HASH = "vault_pin_hash_v1"
         const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"

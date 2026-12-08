@@ -714,4 +714,20 @@ class SettingsViewModelTest {
         assertTrue(events.any { it is SettingsEvent.ShowSnackbar && it.message.contains("2 pages") })
         assertEquals(null, viewModel.uiState.value.activePdfReportType)
     }
+
+    @Test
+    fun allowScreenshotsTogglePersistsAndUpdatesUiState() = runTest {
+        val allowFlow = MutableStateFlow(false)
+        whenever(repository.allowScreenshotsFlow).thenReturn(allowFlow)
+
+        val viewModel = SettingsViewModel(repository, databaseExporter, context, testDispatcher)
+        advanceUntilIdle()
+
+        assertFalse(viewModel.uiState.value.allowScreenshots)
+        viewModel.onAllowScreenshotsChanged(true)
+        advanceUntilIdle()
+
+        verify(repository).setAllowScreenshots(true)
+        assertTrue(viewModel.uiState.value.allowScreenshots)
+    }
 }

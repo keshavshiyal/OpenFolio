@@ -614,6 +614,23 @@ fun SettingsScreen(
 
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
 
+                SettingsToggleRow(
+                    icon = Icons.Filled.Visibility,
+                    iconTint = if (!uiState.appLockEnabled || uiState.allowScreenshots) colors.brand else colors.muted,
+                    iconBg = if (!uiState.appLockEnabled || uiState.allowScreenshots) colors.brandSubtle else colors.surfaceSubtle,
+                    title = "Allow Screenshots",
+                    subtitle = when {
+                        !uiState.appLockEnabled -> "Allowed automatically while App Lock is off"
+                        uiState.allowScreenshots -> "Screenshots & screen capture permitted while App Lock is active"
+                        else -> "Blocked by App Lock (FLAG_SECURE) to protect sensitive data"
+                    },
+                    checked = !uiState.appLockEnabled || uiState.allowScreenshots,
+                    enabled = uiState.appLockEnabled,
+                    onCheckedChange = viewModel::onAllowScreenshotsChanged,
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
                 SettingsNavigationRow(
                     icon = Icons.Filled.Pin,
                     iconTint = colors.infoGlyph,
@@ -2518,13 +2535,14 @@ private fun SettingsToggleRow(
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
 ) {
     val colors = LocalOpenFolioColors.current
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2534,7 +2552,7 @@ private fun SettingsToggleRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.content,
+                color = if (enabled) colors.content else colors.muted,
             )
             Text(
                 text = subtitle,
@@ -2545,6 +2563,7 @@ private fun SettingsToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = colors.onAccent,
                 checkedTrackColor = colors.brand,
@@ -3585,7 +3604,7 @@ private fun ThreatModelSheetContent(appVersion: String) {
         )
         val sections = listOf(
             "Database & Files at Rest" to "SQLCipher AES-256 database encrypted with a random 256-bit passphrase wrapped in Android Keystore. Documents and extracted text sidecars are stored in private app storage with chunked AES-256-GCM (.enc). Cloud backups and device-to-device extraction are disabled.",
-            "App Lock & Screen Capture Guard" to "When enabled, BiometricPrompt / Vault PIN gates app entry and background resume, and FLAG_SECURE blocks OS Recents thumbnails & screenshots.",
+            "App Lock & Screen Capture Guard" to "When enabled, BiometricPrompt / Vault PIN gates app entry and background resume, and FLAG_SECURE blocks OS Recents thumbnails & screenshots unless Allow Screenshots is toggled on in Security & Privacy.",
             "Outbound Network Surface" to "No developer servers, telemetry, or ads. Network traffic only leaves the device when you invoke Market Price Sync / Identifier Lookup (public symbols only) or AI statement parsing (Gemini/Grok/OpenAI). Enable Local-Only Mode + Ollama for air-gapped operation.",
             "PII Redaction Boundaries" to "PiiRedactor masks PAN, Aadhaar, Indian phone numbers, IFSC codes, and labeled folio/account IDs via regex before AI requests, though free-form unstructured text should always be reviewed before upload or parsed via local Ollama.",
         )

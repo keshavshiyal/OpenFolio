@@ -8,10 +8,14 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import com.openfolio.core.data.local.NormalizedBoundingBox
 import com.openfolio.core.data.local.entity.AssetClass
+import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.DocumentEntity
 import com.openfolio.core.data.local.entity.DocumentStatus
 import com.openfolio.core.data.local.entity.DraftTransactionEntity
 import com.openfolio.core.data.local.entity.ColumnMappingEntity
+import com.openfolio.core.data.local.entity.TransactionEntity
+import com.openfolio.core.data.local.entity.TransactionStatus
+import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.data.remote.ai.AiCarryOverContext
 import com.openfolio.core.domain.repository.AiBatchProcessResult
 import com.openfolio.core.domain.repository.AiBatchStopReason
@@ -21,9 +25,12 @@ import com.openfolio.core.domain.repository.EmptyExtractedTextException
 import com.openfolio.core.domain.repository.MissingApiKeyException
 import com.openfolio.core.domain.repository.NoFinancialDataException
 import com.openfolio.core.domain.repository.DuplicateMatchInfo
+import com.openfolio.core.domain.repository.RollbackImportResult
 import com.openfolio.core.domain.repository.SaveDraftTransactionsResult
 import com.openfolio.feature.screens.autoMapHeaders
 import com.openfolio.feature.screens.formatEpochMillisToDate
+import java.math.BigDecimal
+import java.time.LocalDate
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -411,6 +418,11 @@ class ReviewViewModelTest {
             lastUpdatedStatus = Pair(documentId, status)
         }
         private val drafts = MutableStateFlow<List<DraftTransactionEntity>>(emptyList())
+        val committedTxnsFlow = MutableStateFlow<List<TransactionEntity>>(emptyList())
+        val assetsFlow = MutableStateFlow<List<AssetEntity>>(emptyList())
+        val cachedPasswords = mutableMapOf<String, String>()
+        var lastRollbackCall: Pair<String, Boolean>? = null
+        var rollbackResultToReturn = RollbackImportResult(deletedTransactionCount = 2, recalculatedAssetCount = 1)
         var aiProcessCallCount = 0
             private set
         var structuredProcessCallCount = 0
@@ -436,6 +448,31 @@ class ReviewViewModelTest {
         override fun getDraftTransactions(
             documentId: String,
         ): Flow<List<DraftTransactionEntity>> = drafts
+
+        override fun getTransactionsForDocument(documentId: String): Flow<List<TransactionEntity>> =
+            committedTxnsFlow
+
+        override fun getAllAssetsFlow(): Flow<List<AssetEntity>> = assetsFlow
+
+        override fun getCachedPdfPassword(documentId: String): String? = cachedPasswords[documentId]
+
+        override fun cachePdfPassword(documentId: String, password: String) {
+            cachedPasswords[documentId] = password
+        }
+
+        override suspend fun rollbackDocumentImport(
+            documentId: String,
+            removeDocument: Boolean,
+        ): RollbackImportResult {
+            lastRollbackCall = documentId to removeDocument
+            committedTxnsFlow.value = emptyList()
+            if (removeDocument) {
+                document = null
+            } else {
+                document = document?.copy(status = DocumentStatus.OCR_COMPLETE.name)
+            }
+            return rollbackResultToReturn
+        }
 
         override suspend fun insertDraftTransactionsIfEmpty(
             documentId: String,
@@ -882,11 +919,15 @@ class ReviewViewModelTest {
         assertEquals("secret123", firstVm.unlockedPassword.value)
         assertEquals(setOf("d1"), firstVm.selectedDraftIds.value)
 
-        // Simulated process death recreation using same SavedStateHandle
-        val recreatedVm = ReviewViewModel(repository, handle)
+        // Simulated process death recreation using same SavedStateHandle and fresh repository (in-memory password store cleared)
+        val freshRepoAfterProcessDeath = FakeDocumentRepository(document).apply {
+            insertDraftTransactionsIfEmpty(this@ReviewViewModelTest.document.id, listOf(draft1, draft2))
+        }
+        val recreatedVm = ReviewViewModel(freshRepoAfterProcessDeath, handle)
         testScheduler.advanceUntilIdle()
         assertEquals(setOf("d1"), recreatedVm.selectedDraftIds.value)
         assertNull(recreatedVm.unlockedPassword.value)
+        assertFalse(handle.keys().any { it.contains("password", ignoreCase = true) })
     }
 
     @Test
@@ -1049,5 +1090,74 @@ class ReviewViewModelTest {
         assertEquals("USD", saved.currency)
         assertEquals(targetMillis, saved.tradeDate)
         assertEquals("IBKR", saved.broker)
+    }
+
+    @Test
+    fun reopeningPasswordProtectedDocumentRestoresCachedPreviewPassword() = runTest {
+        val doc = document.copy(extractedText = "[PASSWORD_PROTECTED]", status = DocumentStatus.OCR_FAILED.name)
+        repository.document = doc
+
+        val firstVm = ReviewViewModel(repository)
+        firstVm.loadDocument(doc.id)
+        testScheduler.advanceUntilIdle()
+
+        firstVm.unlockPdf("ABCDE1234F")
+        testScheduler.advanceUntilIdle()
+        assertEquals("ABCDE1234F", firstVm.unlockedPassword.value)
+        assertEquals("ABCDE1234F", repository.getCachedPdfPassword(doc.id))
+
+        val reopenedVm = ReviewViewModel(repository)
+        reopenedVm.loadDocument(doc.id)
+        testScheduler.advanceUntilIdle()
+        assertEquals("ABCDE1234F", reopenedVm.unlockedPassword.value)
+    }
+
+    @Test
+    fun completedDocumentListsInsertedTransactionsAndUndoCascadesRollback() = runTest {
+        val completedDoc = document.copy(status = DocumentStatus.COMPLETED.name)
+        repository.document = completedDoc
+        val asset = AssetEntity(
+            id = "asset-infy",
+            assetClass = AssetClass.STOCK,
+            displayName = "Infosys Ltd",
+        )
+        val committedTx = TransactionEntity(
+            id = "tx-1",
+            accountId = "default-broker",
+            assetId = asset.id,
+            type = TransactionType.BUY,
+            tradeDate = LocalDate.of(2026, 1, 15),
+            quantity = BigDecimal("10"),
+            unitPrice = BigDecimal("1500"),
+            grossAmount = BigDecimal("15000"),
+            netAmount = BigDecimal("15000"),
+            currency = "INR",
+            fingerprint = "fp-1",
+            status = TransactionStatus.CONFIRMED,
+            documentId = completedDoc.id,
+            sourcePage = 4,
+            broker = "Zerodha",
+        )
+        repository.assetsFlow.value = listOf(asset)
+        repository.committedTxnsFlow.value = listOf(committedTx)
+
+        val vm = ReviewViewModel(repository)
+        vm.loadDocument(completedDoc.id)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, vm.committedTransactions.value.size)
+        assertEquals("Infosys Ltd", vm.committedTransactions.value.single().assetDisplayName)
+        assertEquals(AssetClass.STOCK, vm.committedTransactions.value.single().assetClass)
+
+        vm.focusTransactionOnPreview(committedTx)
+        assertEquals(4, vm.focusedPreviewPage.value)
+
+        vm.rollbackCompletedImport(removeFile = true)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(completedDoc.id to true, repository.lastRollbackCall)
+        val actionState = vm.actionState.value as ReviewActionState.RolledBack
+        assertTrue(actionState.removedDocument)
+        assertTrue(actionState.message.contains("2 transaction(s) removed"))
     }
 }

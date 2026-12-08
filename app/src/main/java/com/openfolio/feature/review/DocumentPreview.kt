@@ -20,6 +20,8 @@ fun DocumentPreview(
     password: String? = null,
     targetPage: Int? = null,
     highlightBox: NormalizedBoundingBox? = null,
+    onPasswordSubmitted: ((String) -> Unit)? = null,
+    onPreviewUnlocked: ((String) -> Unit)? = null,
 ) {
     val colors = LocalOpenFolioColors.current
     if (filePath.isBlank()) {
@@ -47,6 +49,8 @@ fun DocumentPreview(
                 password = password,
                 targetPage = targetPage,
                 highlightBox = highlightBox,
+                onPasswordSubmitted = onPasswordSubmitted,
+                onPreviewUnlocked = onPreviewUnlocked,
                 modifier = modifier,
             )
         }

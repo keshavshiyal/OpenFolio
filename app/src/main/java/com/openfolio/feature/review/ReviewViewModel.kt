@@ -9,6 +9,7 @@ import com.openfolio.core.data.local.entity.ColumnMappingEntity
 import com.openfolio.core.data.local.entity.DocumentEntity
 import com.openfolio.core.data.local.entity.DocumentStatus
 import com.openfolio.core.data.local.entity.DraftTransactionEntity
+import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.data.remote.ai.AiCarryOverContext
 import com.openfolio.core.domain.calculator.toEngineAssetClass
@@ -32,6 +33,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 
 @HiltViewModel
@@ -47,6 +50,9 @@ class ReviewViewModel @Inject constructor(
 
     private val _draftReviewItems = MutableStateFlow<List<DraftReviewItem>>(emptyList())
     val draftReviewItems: StateFlow<List<DraftReviewItem>> = _draftReviewItems.asStateFlow()
+
+    private val _committedTransactions = MutableStateFlow<List<CommittedDocumentTransactionItem>>(emptyList())
+    val committedTransactions: StateFlow<List<CommittedDocumentTransactionItem>> = _committedTransactions.asStateFlow()
 
     private val _selectedDraftIds = MutableStateFlow(
         savedStateHandle.get<ArrayList<String>>(KEY_SELECTED_DRAFT_IDS)?.toSet() ?: emptySet(),
@@ -94,6 +100,7 @@ class ReviewViewModel @Inject constructor(
 
     private var loadJob: Job? = null
     private var draftsJob: Job? = null
+    private var committedTxnsJob: Job? = null
     private var documentJob: Job? = null
     private var aiActionJob: Job? = null
     private var currentDocumentId: String? = savedStateHandle.get<String>(KEY_DOCUMENT_ID)
@@ -134,6 +141,30 @@ class ReviewViewModel @Inject constructor(
         _focusedHighlightBox.value = box
     }
 
+    fun focusTransactionOnPreview(transaction: TransactionEntity) {
+        val page = transaction.sourcePage
+        if (page != null && page > 0) {
+            _focusedPreviewPage.value = page
+        }
+        _focusedHighlightBox.value = null
+    }
+
+    fun onPreviewPasswordSubmitted(password: String) {
+        val trimmed = password.trim()
+        if (trimmed.isNotEmpty()) {
+            _unlockedPassword.value = trimmed
+        }
+    }
+
+    fun onPreviewUnlocked(password: String) {
+        val docId = currentDocumentId ?: return
+        val trimmed = password.trim()
+        if (trimmed.isNotEmpty()) {
+            _unlockedPassword.value = trimmed
+            documentRepository.cachePdfPassword(docId, trimmed)
+        }
+    }
+
     fun loadDocument(documentId: String, forceReload: Boolean = true) {
         val decodedId = documentId
         if (!forceReload &&
@@ -149,12 +180,14 @@ class ReviewViewModel @Inject constructor(
 
         loadJob?.cancel()
         draftsJob?.cancel()
+        committedTxnsJob?.cancel()
         documentJob?.cancel()
         aiActionJob?.cancel()
         _isStartingAiAction.value = false
         _uiState.value = ReviewUiState.Loading
         _drafts.value = emptyList()
         _draftReviewItems.value = emptyList()
+        _committedTransactions.value = emptyList()
         if (switchingDocument) {
             _selectedDraftIds.value = emptySet()
             _rejectedDraftIds.value = emptySet()
@@ -166,7 +199,7 @@ class ReviewViewModel @Inject constructor(
         }
         _structuredHeaders.value = emptyList()
         _isPasswordProtected.value = false
-        _unlockedPassword.value = null
+        _unlockedPassword.value = runCatching { documentRepository.getCachedPdfPassword(decodedId) }.getOrNull()
         _passwordError.value = null
         _actionState.value = ReviewActionState.Idle
         _errorMessage.value = null
@@ -241,6 +274,23 @@ class ReviewViewModel @Inject constructor(
                             savedStateHandle[KEY_SELECTED_DRAFT_IDS] = ArrayList(defaultSelected)
                         }
                         _draftReviewItems.value = reviewItems
+                    }
+                }
+                committedTxnsJob = viewModelScope.launch {
+                    val txnsFlow = documentRepository.getTransactionsForDocument(decodedId) ?: emptyFlow()
+                    val assetsFlow = documentRepository.getAllAssetsFlow() ?: emptyFlow()
+                    combine(txnsFlow, assetsFlow) { txns, assets ->
+                        val assetMap = assets.associateBy { it.id }
+                        txns.map { tx ->
+                            val asset = assetMap[tx.assetId]
+                            CommittedDocumentTransactionItem(
+                                transaction = tx,
+                                assetDisplayName = asset?.displayName ?: tx.assetId,
+                                assetClass = asset?.assetClass ?: AssetClass.STOCK,
+                            )
+                        }
+                    }.collect { committed ->
+                        _committedTransactions.value = committed
                     }
                 }
                 if (document.status == DocumentStatus.READY_FOR_MAPPING.name) {
@@ -430,9 +480,11 @@ class ReviewViewModel @Inject constructor(
         viewModelScope.launch {
             _passwordError.value = null
             try {
-                val result = documentRepository.unlockAndProcessPdf(document.id, password.trim())
+                val trimmed = password.trim()
+                val result = documentRepository.unlockAndProcessPdf(document.id, trimmed)
                 if (result.isSuccess) {
-                    _unlockedPassword.value = password.trim()
+                    _unlockedPassword.value = trimmed
+                    documentRepository.cachePdfPassword(document.id, trimmed)
                     _isPasswordProtected.value = false
                     _actionState.value = ReviewActionState.Idle
                     if (documentRepository.hasBackgroundScheduler() && documentRepository.hasGeminiApiKey()) {
@@ -795,6 +847,46 @@ class ReviewViewModel @Inject constructor(
         }
     }
 
+    fun rollbackCompletedImport(removeFile: Boolean = false) {
+        val document = (uiState.value as? ReviewUiState.Loaded)?.document ?: return
+        if (document.status != DocumentStatus.COMPLETED.name) return
+        if (!tryEnterActionState(ReviewActionState.Saving)) return
+        viewModelScope.launch {
+            try {
+                val isManualDoc = document.id.startsWith("manual_") ||
+                    document.fileHash.startsWith("manual_") ||
+                    document.localPath.isBlank()
+                val shouldRemoveDoc = removeFile || isManualDoc
+                val result = documentRepository.rollbackDocumentImport(
+                    documentId = document.id,
+                    removeDocument = removeFile,
+                )
+                val message = if (shouldRemoveDoc) {
+                    "Undid import and removed file: ${result.deletedTransactionCount} transaction(s) removed and ${result.recalculatedAssetCount} asset(s) updated."
+                } else {
+                    "Undid import: removed ${result.deletedTransactionCount} transaction(s) and recalculated ${result.recalculatedAssetCount} asset(s)."
+                }
+                _actionState.value = ReviewActionState.RolledBack(
+                    message = message,
+                    removedDocument = shouldRemoveDoc,
+                )
+            } catch (ce: CancellationException) {
+                _actionState.value = ReviewActionState.Idle
+                throw ce
+            } catch (t: Throwable) {
+                val msg = t.message ?: "Unable to undo import."
+                _errorMessage.value = msg
+                _actionState.value = ReviewActionState.Error(msg)
+            }
+        }
+    }
+
+    fun clearRolledBackState() {
+        if (_actionState.value is ReviewActionState.RolledBack) {
+            _actionState.value = ReviewActionState.Idle
+        }
+    }
+
     private suspend fun runAction(
         runningState: ReviewActionState,
         action: suspend () -> Unit,
@@ -893,6 +985,7 @@ sealed interface ReviewActionState {
     data object ProcessingMapping : ReviewActionState
     data object Saving : ReviewActionState
     data class Saved(val result: SaveDraftTransactionsResult) : ReviewActionState
+    data class RolledBack(val message: String, val removedDocument: Boolean) : ReviewActionState
     data class PromptDuplicateReview(val duplicateCount: Int, val totalSelectedCount: Int) : ReviewActionState
     data class NoFinancialData(val message: String = "No financial transactions found in this document.") : ReviewActionState
     data class Error(val message: String) : ReviewActionState
@@ -905,4 +998,10 @@ data class DraftReviewItem(
     val isSelected: Boolean = !isDuplicate,
     val isFlagged: Boolean = false,
     val isRejectedAsDraft: Boolean = false,
+)
+
+data class CommittedDocumentTransactionItem(
+    val transaction: TransactionEntity,
+    val assetDisplayName: String,
+    val assetClass: AssetClass,
 )

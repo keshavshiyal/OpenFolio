@@ -92,6 +92,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             val themeMode by settingsRepository.themeModeFlow.collectAsStateWithLifecycle()
             val appLockEnabled by settingsRepository.appLockEnabledFlow.collectAsStateWithLifecycle()
+            val allowScreenshots by settingsRepository.allowScreenshotsFlow.collectAsStateWithLifecycle()
             val hasVaultPin by settingsRepository.hasVaultPinFlow.collectAsStateWithLifecycle()
             val onboardingCompleted by settingsRepository.onboardingCompletedFlow.collectAsStateWithLifecycle()
             val baseCurrency by settingsRepository.baseCurrencyFlow.collectAsStateWithLifecycle()
@@ -105,8 +106,8 @@ class MainActivity : FragmentActivity() {
                 ThemeMode.DARK -> true
             }
 
-            LaunchedEffect(appLockEnabled) {
-                if (appLockEnabled) {
+            LaunchedEffect(appLockEnabled, allowScreenshots) {
+                if (appLockEnabled && !allowScreenshots) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)

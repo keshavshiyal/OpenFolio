@@ -57,6 +57,7 @@ class SettingsRepositoryV1Test {
         repo.setOllamaModelName("llama3.2:latest")
         repo.setLocalOnlyMode(true)
         repo.setAppLockEnabled(true)
+        repo.setAllowScreenshots(true)
         repo.setOnboardingCompleted(true)
         repo.setVaultPin("1357")
 
@@ -68,6 +69,8 @@ class SettingsRepositoryV1Test {
         assertEquals("llama3.2:latest", repo.getOllamaModelName())
         assertTrue(repo.getLocalOnlyMode())
         assertTrue(repo.appLockEnabledFlow.value)
+        assertTrue(repo.allowScreenshotsFlow.value)
+        assertTrue(repo.getAllowScreenshots())
         assertTrue(repo.getOnboardingCompleted())
         assertFalse(repo.isActiveAiProviderConfigured()) // Blocked when localOnlyMode = true with remote OpenAI!
 
@@ -78,6 +81,7 @@ class SettingsRepositoryV1Test {
         assertEquals(AiProviderType.GEMINI, repo.getAiProviderType())
         assertFalse(repo.getLocalOnlyMode())
         assertFalse(repo.appLockEnabledFlow.value)
+        assertFalse(repo.allowScreenshotsFlow.value)
         assertFalse(repo.hasVaultPin())
         assertFalse(repo.getOnboardingCompleted())
         assertEquals("", repo.getOpenAiApiKey())

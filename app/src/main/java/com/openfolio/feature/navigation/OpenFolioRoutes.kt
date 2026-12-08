@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets
 object OpenFolioRoutes {
     const val REVIEW_ROUTE = "review/{documentId}?page={page}"
     const val ASSET_DETAIL_ROUTE = "asset_detail/{assetId}"
+    const val HELP_ROUTE = "help"
 
     fun encodeSegment(raw: String): String =
         URLEncoder.encode(raw, StandardCharsets.UTF_8.name()).replace("+", "%20")
