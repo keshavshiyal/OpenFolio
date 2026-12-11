@@ -5,12 +5,17 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -24,6 +29,7 @@ import com.openfolio.core.ui.theme.LocalOpenFolioColors
 
 /**
  * Calm pill-shaped search input field with optional animated reveal.
+ * Padding is applied inside AnimatedVisibility so hidden state occupies zero vertical space.
  */
 @Composable
 fun AnimatedSearchField(
@@ -32,19 +38,33 @@ fun AnimatedSearchField(
     onQueryChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    showBottomDivider: Boolean = false,
 ) {
+    val colors = LocalOpenFolioColors.current
     AnimatedVisibility(
         visible = visible,
         enter = expandVertically() + fadeIn(),
         exit = shrinkVertically() + fadeOut(),
         modifier = modifier,
     ) {
-        OpenFolioSearchField(
-            query = query,
-            onQueryChange = onQueryChange,
-            placeholder = placeholder,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.background),
+        ) {
+            OpenFolioSearchField(
+                query = query,
+                onQueryChange = onQueryChange,
+                placeholder = placeholder,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(contentPadding),
+            )
+            if (showBottomDivider) {
+                HorizontalDivider(thickness = 1.dp, color = colors.divider)
+            }
+        }
     }
 }
 

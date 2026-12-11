@@ -223,7 +223,6 @@ fun OpenFolioApp() {
                                 viewModel = homeViewModel,
                                 onImportSuccess = { navigateToDestination(AppDestination.Inbox) },
                                 onSettings = { navigateToDestination(AppDestination.Settings) },
-                                onOpenHelp = { navController.navigate(OpenFolioRoutes.HELP_ROUTE) },
                                 onOpenInbox = { navigateToDestination(AppDestination.Inbox) },
                                 onViewAllAssets = { navigateToDestination(AppDestination.Assets) },
                                 onViewAllActivity = { navigateToDestination(AppDestination.Activity) },
@@ -397,7 +396,10 @@ fun OpenFolioApp() {
                         }
                         composable(AppDestination.Settings.route) {
                             val settingsViewModel: SettingsViewModel = hiltViewModel()
-                            SettingsScreen(viewModel = settingsViewModel)
+                            SettingsScreen(
+                                viewModel = settingsViewModel,
+                                onOpenHelp = { navController.navigate(OpenFolioRoutes.HELP_ROUTE) },
+                            )
                         }
                         composable(OpenFolioRoutes.HELP_ROUTE) {
                             HelpScreen(

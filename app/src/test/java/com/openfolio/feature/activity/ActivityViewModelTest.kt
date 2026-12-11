@@ -563,4 +563,95 @@ class ActivityViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf(buyNmdc.id, parsedTx.id), vm.uiState.value.filteredTransactions.map { it.transaction.id })
     }
+
+    @Test
+    fun incrementalScrollPaginationLoadsInPagesAndResetsOnFilterChange() = runTest {
+        val total = 60
+        val baseDate = LocalDate.of(2026, 12, 1)
+        transactionsFlow.value = (0 until total).map { index ->
+            buyNmdc.copy(
+                id = "tx-page-$index",
+                tradeDate = baseDate.minusDays(index.toLong()),
+                fingerprint = "fp-page-$index",
+                createdAt = 10_000L - index,
+            )
+        }
+
+        val vm = createViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect {}
+        }
+        advanceUntilIdle()
+
+        val initial = vm.uiState.value
+        assertEquals(total, initial.totalFilteredCount)
+        assertEquals(ActivityViewModel.PAGE_SIZE, initial.visibleTransactions.size)
+        assertFalse(initial.hasMoreAbove)
+        assertTrue(initial.hasMoreBelow)
+        assertEquals(
+            ActivityViewModel.PAGE_SIZE,
+            initial.dayGroupedTransactions.values.sumOf { it.size },
+        )
+
+        vm.loadMoreBelow()
+        advanceUntilIdle()
+        val afterFirstLoad = vm.uiState.value
+        assertEquals(ActivityViewModel.PAGE_SIZE * 2, afterFirstLoad.visibleTransactions.size)
+        assertTrue(afterFirstLoad.hasMoreBelow)
+
+        vm.loadMoreBelow()
+        advanceUntilIdle()
+        val afterSecondLoad = vm.uiState.value
+        assertEquals(total, afterSecondLoad.visibleTransactions.size)
+        assertFalse(afterSecondLoad.hasMoreBelow)
+
+        // Changing a filter resets the window back to PAGE_SIZE
+        vm.onSelectTypeFilter(TransactionType.BUY)
+        advanceUntilIdle()
+        val afterFilter = vm.uiState.value
+        assertEquals(ActivityViewModel.PAGE_SIZE, afterFilter.visibleTransactions.size)
+        assertTrue(afterFilter.hasMoreBelow)
+    }
+
+    @Test
+    fun loadMoreAbovePrependsEarlierTransactionsWhenAnchoredBelowTop() = runTest {
+        val total = 60
+        val baseDate = LocalDate.of(2026, 12, 1)
+        transactionsFlow.value = (0 until total).map { index ->
+            buyNmdc.copy(
+                id = "tx-up-$index",
+                tradeDate = baseDate.minusDays(index.toLong()),
+                fingerprint = "fp-up-$index",
+                createdAt = 10_000L - index,
+            )
+        }
+
+        val vm = createViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect {}
+        }
+        advanceUntilIdle()
+
+        vm.setWindowAnchorForTesting(start = 30, end = 55)
+        advanceUntilIdle()
+        val anchored = vm.uiState.value
+        assertEquals(30, anchored.visibleStartIndex)
+        assertTrue(anchored.hasMoreAbove)
+        assertTrue(anchored.hasMoreBelow)
+        assertEquals("tx-up-30", anchored.visibleTransactions.first().transaction.id)
+
+        vm.loadMoreAbove()
+        advanceUntilIdle()
+        val afterScrollUp = vm.uiState.value
+        assertEquals(30 - ActivityViewModel.PAGE_SIZE, afterScrollUp.visibleStartIndex)
+        assertTrue(afterScrollUp.hasMoreAbove)
+        assertEquals("tx-up-5", afterScrollUp.visibleTransactions.first().transaction.id)
+
+        vm.loadMoreAbove()
+        advanceUntilIdle()
+        val atTop = vm.uiState.value
+        assertEquals(0, atTop.visibleStartIndex)
+        assertFalse(atTop.hasMoreAbove)
+        assertEquals("tx-up-0", atTop.visibleTransactions.first().transaction.id)
+    }
 }

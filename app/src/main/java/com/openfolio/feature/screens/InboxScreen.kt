@@ -106,6 +106,7 @@ import com.openfolio.core.ui.components.ManualTransactionInput
 import com.openfolio.core.ui.components.OpenFolioScreenHeader
 import com.openfolio.core.ui.components.SectionSurfaceCard
 import com.openfolio.core.ui.components.StatusPill
+import com.openfolio.core.ui.components.responsiveHorizontalPadding
 import com.openfolio.core.ui.components.withTabularFigures
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.assets.toDisplayTitle
@@ -388,26 +389,38 @@ fun InboxScreen(
             }
         },
     ) { innerPadding ->
-        LazyColumn(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(
-                start = 20.dp,
-                top = 4.dp,
-                end = 20.dp,
-                bottom = 104.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(if (compactMode) 10.dp else 14.dp),
         ) {
-            item(key = "inbox_search") {
+            val horizontalPadding = responsiveHorizontalPadding(maxWidth)
+            Column(modifier = Modifier.fillMaxSize()) {
                 AnimatedSearchField(
                     visible = searchVisible || searchQuery.isNotEmpty(),
                     query = searchQuery,
                     onQueryChange = { searchQuery = it },
                     placeholder = "Search documents by file name or asset class...",
+                    contentPadding = PaddingValues(
+                        start = horizontalPadding,
+                        top = 4.dp,
+                        end = horizontalPadding,
+                        bottom = 10.dp,
+                    ),
+                    showBottomDivider = true,
                 )
-            }
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(
+                        start = horizontalPadding,
+                        top = 6.dp,
+                        end = horizontalPadding,
+                        bottom = 104.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(if (compactMode) 10.dp else 14.dp),
+                ) {
 
             if (valuationReminders.isNotEmpty()) {
                 item(key = "inbox_valuation_reminders") {
@@ -591,6 +604,8 @@ fun InboxScreen(
                             null
                         },
                     )
+                }
+            }
                 }
             }
         }

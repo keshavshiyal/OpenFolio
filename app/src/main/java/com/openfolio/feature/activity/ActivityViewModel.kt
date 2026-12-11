@@ -27,10 +27,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import com.openfolio.core.domain.model.SourceTrailUiState
 import com.openfolio.core.domain.usecase.SourceTrailUseCase
 import com.openfolio.core.ui.components.SourceTrailStateHolder
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -93,28 +95,14 @@ class ActivityViewModel @Inject constructor(
     private val _userMessage = MutableStateFlow<String?>(null)
     val userMessage: StateFlow<String?> = _userMessage.asStateFlow()
 
-    val uiState: StateFlow<ActivityUiState> = combine(
+    private val _windowBounds = MutableStateFlow(WindowBounds(start = 0, end = PAGE_SIZE))
+    @Volatile
+    private var latestFilteredCount: Int = 0
+
+    private val mappedBaseFlow = combine(
         transactionDao.getAll(),
         assetDao.getAll(),
-        settingsRepository?.showValuesFlow ?: _localShowValues,
-        combine(
-            searchQuery,
-            _selectedTypeFilter,
-            _selectedAssetClassFilter,
-            _selectedDateRange,
-            _selectedStatusFilter,
-        ) { query, typeFilter, classFilter, dateRange, statusFilter ->
-            FilterParams(query, typeFilter, classFilter, dateRange, statusFilter)
-        },
-        combine(
-            _selectedTransactionForDetails,
-            _transactionToDelete,
-            _isDeleting,
-            _userMessage,
-        ) { details, toDelete, deleting, message ->
-            UiDialogParams(details, toDelete, deleting, message)
-        },
-    ) { rawTxns, allAssets, showValues, filters, dialogs ->
+    ) { rawTxns, allAssets ->
         val assetsById = allAssets.associateBy { it.id }
 
         // Compute realized gains and unmatched cost basis flags across confirmed transactions only
@@ -184,16 +172,67 @@ class ActivityViewModel @Inject constructor(
             }
         }
 
-        // Filter items
-        val filtered = allItems.filter { item ->
+        MappedActivityData(
+            allItems = allItems,
+            totalBuyVolume = totalBuyVolume,
+            totalSellVolume = totalSellVolume,
+            totalRealizedGain = totalRealizedGain,
+            draftCount = draftCount,
+            hasUnknownCostBasisWarning = allItems.any { it.hasUnknownCostBasis },
+        )
+    }.flowOn(defaultDispatcher)
+
+    private val filterParamsFlow = combine(
+        searchQuery,
+        _selectedTypeFilter,
+        _selectedAssetClassFilter,
+        _selectedDateRange,
+        _selectedStatusFilter,
+    ) { query, typeFilter, classFilter, dateRange, statusFilter ->
+        FilterParams(query, typeFilter, classFilter, dateRange, statusFilter)
+    }.distinctUntilChanged()
+
+    private val filteredActivityFlow = combine(
+        mappedBaseFlow,
+        filterParamsFlow,
+    ) { base, filters ->
+        val filtered = base.allItems.filter { item ->
             matchesQuery(item, filters.query) &&
                 matchesType(item, filters.typeFilter) &&
                 matchesAssetClass(item, filters.classFilter) &&
                 matchesDateRange(item, filters.dateRange) &&
                 matchesStatusFilter(item, filters.statusFilter)
         }
+        FilteredActivityData(base = base, filters = filters, filtered = filtered)
+    }.onEach { latestFilteredCount = it.filtered.size }
+        .flowOn(defaultDispatcher)
 
-        // Group filtered items by Month & Year and by Day in reverse chronological order
+    val uiState: StateFlow<ActivityUiState> = combine(
+        filteredActivityFlow,
+        _windowBounds,
+        settingsRepository?.showValuesFlow ?: _localShowValues,
+        combine(
+            _selectedTransactionForDetails,
+            _transactionToDelete,
+            _isDeleting,
+            _userMessage,
+        ) { details, toDelete, deleting, message ->
+            UiDialogParams(details, toDelete, deleting, message)
+        },
+    ) { filteredData, bounds, showValues, dialogs ->
+        val base = filteredData.base
+        val filters = filteredData.filters
+        val filtered = filteredData.filtered
+
+        val safeStart = bounds.start.coerceIn(0, filtered.size)
+        val safeEnd = bounds.end.coerceIn(safeStart, filtered.size)
+        val visibleItems = if (safeStart < safeEnd) {
+            filtered.subList(safeStart, safeEnd)
+        } else {
+            emptyList()
+        }
+
+        // Group only the visible window items by Month & Year and by Day in reverse chronological order
         val monthYearFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
         val dayFormatter = DateTimeFormatter.ofPattern("EEEE, dd MMM yyyy", Locale.getDefault())
         val shortDayFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.getDefault())
@@ -201,7 +240,7 @@ class ActivityViewModel @Inject constructor(
         val yesterday = today.minusDays(1)
         val grouped = linkedMapOf<String, MutableList<ActivityTransactionItem>>()
         val dayGrouped = linkedMapOf<String, MutableList<ActivityTransactionItem>>()
-        for (item in filtered) {
+        for (item in visibleItems) {
             val d = item.transaction.tradeDate
             val monthKey = d.format(monthYearFormatter)
             grouped.getOrPut(monthKey) { mutableListOf() }.add(item)
@@ -215,22 +254,27 @@ class ActivityViewModel @Inject constructor(
 
         ActivityUiState(
             isLoading = false,
-            transactions = allItems,
+            transactions = base.allItems,
             filteredTransactions = filtered,
+            visibleTransactions = visibleItems,
             groupedTransactions = grouped,
             dayGroupedTransactions = dayGrouped,
+            visibleStartIndex = safeStart,
+            hasMoreAbove = safeStart > 0,
+            hasMoreBelow = safeEnd < filtered.size,
+            totalFilteredCount = filtered.size,
             searchQuery = filters.query,
             selectedTypeFilter = filters.typeFilter,
             selectedAssetClassFilter = filters.classFilter,
             selectedDateRange = filters.dateRange,
             selectedStatusFilter = filters.statusFilter,
-            draftCount = draftCount,
+            draftCount = base.draftCount,
             showValues = showValues,
-            totalCount = allItems.size - draftCount,
-            totalBuyVolume = totalBuyVolume,
-            totalSellVolume = totalSellVolume,
-            totalRealizedGain = totalRealizedGain,
-            hasUnknownCostBasisWarning = allItems.any { it.hasUnknownCostBasis },
+            totalCount = base.allItems.size - base.draftCount,
+            totalBuyVolume = base.totalBuyVolume,
+            totalSellVolume = base.totalSellVolume,
+            totalRealizedGain = base.totalRealizedGain,
+            hasUnknownCostBasisWarning = base.hasUnknownCostBasisWarning,
             selectedTransactionForDetails = dialogs.details,
             transactionToDelete = dialogs.toDelete,
             isDeleting = dialogs.deleting,
@@ -243,28 +287,65 @@ class ActivityViewModel @Inject constructor(
             initialValue = ActivityUiState(isLoading = true),
         )
 
+    private fun resetWindow() {
+        _windowBounds.value = WindowBounds(start = 0, end = PAGE_SIZE)
+    }
+
+    fun loadMoreBelow() {
+        val total = maxOf(uiState.value.totalFilteredCount, latestFilteredCount)
+        _windowBounds.update { current ->
+            val currentEnd = current.end.coerceAtMost(total)
+            if (currentEnd >= total) {
+                current
+            } else {
+                val nextEnd = (currentEnd + PAGE_SIZE).coerceAtMost(total)
+                current.copy(end = nextEnd)
+            }
+        }
+    }
+
+    fun loadMoreAbove() {
+        _windowBounds.update { current ->
+            if (current.start <= 0) {
+                current
+            } else {
+                val nextStart = (current.start - PAGE_SIZE).coerceAtLeast(0)
+                current.copy(start = nextStart)
+            }
+        }
+    }
+
+    fun setWindowAnchorForTesting(start: Int, end: Int) {
+        _windowBounds.value = WindowBounds(start = start.coerceAtLeast(0), end = end.coerceAtLeast(start))
+    }
+
     fun onSearchQueryChange(query: String) {
         savedStateHandle[KEY_SEARCH_QUERY] = query
+        resetWindow()
     }
 
     fun onSelectTypeFilter(type: TransactionType?) {
         _selectedTypeFilter.value = type
         savedStateHandle[KEY_TYPE_FILTER] = type?.name
+        resetWindow()
     }
 
     fun onSelectAssetClassFilter(assetClass: AssetClass?) {
         _selectedAssetClassFilter.value = assetClass
         savedStateHandle[KEY_ASSET_CLASS_FILTER] = assetClass?.name
+        resetWindow()
     }
 
     fun onSelectDateRange(range: ActivityDateRange) {
         _selectedDateRange.value = range
         savedStateHandle[KEY_DATE_RANGE] = range.name
+        resetWindow()
     }
 
     fun onSelectStatusFilter(status: ActivityStatusFilter) {
         _selectedStatusFilter.value = status
         savedStateHandle[KEY_STATUS_FILTER] = status.name
+        resetWindow()
     }
 
     fun clearFilters() {
@@ -277,6 +358,7 @@ class ActivityViewModel @Inject constructor(
         savedStateHandle[KEY_DATE_RANGE] = ActivityDateRange.ALL.name
         _selectedStatusFilter.value = ActivityStatusFilter.ALL
         savedStateHandle[KEY_STATUS_FILTER] = ActivityStatusFilter.ALL.name
+        resetWindow()
     }
 
     fun toggleShowValues() {
@@ -412,6 +494,26 @@ class ActivityViewModel @Inject constructor(
             }
     }
 
+    private data class MappedActivityData(
+        val allItems: List<ActivityTransactionItem>,
+        val totalBuyVolume: BigDecimal,
+        val totalSellVolume: BigDecimal,
+        val totalRealizedGain: BigDecimal,
+        val draftCount: Int,
+        val hasUnknownCostBasisWarning: Boolean,
+    )
+
+    private data class FilteredActivityData(
+        val base: MappedActivityData,
+        val filters: FilterParams,
+        val filtered: List<ActivityTransactionItem>,
+    )
+
+    private data class WindowBounds(
+        val start: Int,
+        val end: Int,
+    )
+
     private data class FilterParams(
         val query: String,
         val typeFilter: TransactionType?,
@@ -427,11 +529,12 @@ class ActivityViewModel @Inject constructor(
         val message: String?,
     )
 
-    private companion object {
-        const val KEY_SEARCH_QUERY = "activity_search_query"
-        const val KEY_TYPE_FILTER = "activity_type_filter"
-        const val KEY_ASSET_CLASS_FILTER = "activity_asset_class_filter"
-        const val KEY_DATE_RANGE = "activity_date_range"
-        const val KEY_STATUS_FILTER = "activity_status_filter"
+    companion object {
+        const val PAGE_SIZE = 25
+        private const val KEY_SEARCH_QUERY = "activity_search_query"
+        private const val KEY_TYPE_FILTER = "activity_type_filter"
+        private const val KEY_ASSET_CLASS_FILTER = "activity_asset_class_filter"
+        private const val KEY_DATE_RANGE = "activity_date_range"
+        private const val KEY_STATUS_FILTER = "activity_status_filter"
     }
 }

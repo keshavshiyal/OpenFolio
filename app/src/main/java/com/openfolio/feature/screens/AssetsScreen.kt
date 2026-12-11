@@ -46,7 +46,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.PieChart
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
@@ -104,6 +103,7 @@ import com.openfolio.core.ui.components.CircleHeaderIconButton
 import com.openfolio.core.ui.components.DeltaIndicator
 import com.openfolio.core.ui.components.ManualEntryBottomSheet
 import com.openfolio.core.ui.components.ManualTransactionInput
+import com.openfolio.core.ui.components.MarketSyncHeaderButton
 import com.openfolio.core.ui.components.MoneyText
 import com.openfolio.core.ui.components.MoneyTextStyle
 import com.openfolio.core.ui.components.OpenFolioScreenHeader
@@ -111,6 +111,7 @@ import com.openfolio.core.ui.components.SectionSurfaceCard
 import com.openfolio.core.ui.components.SourceTrailBottomSheet
 import com.openfolio.core.ui.components.StatusPill
 import com.openfolio.core.ui.components.formatCurrency
+import com.openfolio.core.ui.components.responsiveHorizontalPadding
 import com.openfolio.core.ui.components.withTabularFigures
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.assets.AssetGroup
@@ -164,19 +165,15 @@ fun AssetsScreen(
                 },
             ) {
                 if (!uiState.isEmpty) {
-                    CircleHeaderIconButton(
-                        icon = Icons.Filled.Refresh,
-                        contentDescription = "Refresh market prices",
+                    MarketSyncHeaderButton(
+                        isSyncing = uiState.marketSyncState.isSyncing,
                         onClick = {
-                            if (!uiState.marketSyncState.isSyncing) {
-                                viewModel.refreshMarketPrices(forceRefresh = true) { summary ->
-                                    summary.statusMessage?.let { msg ->
-                                        coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
-                                    }
+                            viewModel.refreshMarketPrices(forceRefresh = true) { summary ->
+                                summary.statusMessage?.let { msg ->
+                                    coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                                 }
                             }
                         },
-                        isActive = uiState.marketSyncState.isSyncing,
                     )
                     CircleHeaderIconButton(
                         icon = Icons.Filled.Search,
@@ -329,27 +326,36 @@ private fun AssetsContent(
     BoxWithConstraints(modifier = modifier) {
         val isWide = maxWidth >= 600.dp
         val columns = if (isWide) 2 else 1
-        val horizontalPadding = if (isWide) 24.dp else 20.dp
+        val horizontalPadding = responsiveHorizontalPadding(maxWidth)
         val verticalGap = if (compactMode) 12.dp else 16.dp
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = horizontalPadding,
-                top = 4.dp,
-                end = horizontalPadding,
-                bottom = 96.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(verticalGap),
-        ) {
-            item(key = "assets_search") {
-                AnimatedSearchField(
-                    visible = searchVisible,
-                    query = uiState.searchQuery,
-                    onQueryChange = onSearchQueryChange,
-                    placeholder = "Search assets by name or class...",
-                )
-            }
+        Column(modifier = Modifier.fillMaxSize()) {
+            AnimatedSearchField(
+                visible = searchVisible,
+                query = uiState.searchQuery,
+                onQueryChange = onSearchQueryChange,
+                placeholder = "Search assets by name or class...",
+                contentPadding = PaddingValues(
+                    start = horizontalPadding,
+                    top = 4.dp,
+                    end = horizontalPadding,
+                    bottom = 10.dp,
+                ),
+                showBottomDivider = true,
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(
+                    start = horizontalPadding,
+                    top = 6.dp,
+                    end = horizontalPadding,
+                    bottom = 96.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(verticalGap),
+            ) {
 
             item(key = "assets_hero_banner") {
                 PortfolioSummaryBanner(uiState = uiState)
@@ -566,6 +572,7 @@ private fun AssetsContent(
                     PortfolioInsightStrip(uiState = uiState)
                 }
             }
+        }
         }
     }
 }

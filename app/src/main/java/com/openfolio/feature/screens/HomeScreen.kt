@@ -3,9 +3,7 @@ package com.openfolio.feature.screens
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,33 +24,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Balance
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Inbox
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -102,6 +86,7 @@ import com.openfolio.core.ui.components.GroupedListCard
 import com.openfolio.core.ui.components.ImportOptionsBottomSheet
 import com.openfolio.core.ui.components.ManualEntryBottomSheet
 import com.openfolio.core.ui.components.ManualTransactionInput
+import com.openfolio.core.ui.components.MarketSyncHeaderButton
 import com.openfolio.core.ui.components.MoneyText
 import com.openfolio.core.ui.components.MoneyTextStyle
 import com.openfolio.core.ui.components.OpenFolioBrandHeader
@@ -111,6 +96,7 @@ import com.openfolio.core.ui.components.SourceTrailBottomSheet
 import com.openfolio.core.ui.components.SummaryMetricTile
 import com.openfolio.core.ui.components.formatCompactCurrency
 import com.openfolio.core.ui.components.formatCurrency
+import com.openfolio.core.ui.components.responsiveHorizontalPadding
 import com.openfolio.core.ui.components.withTabularFigures
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.home.AllocationColor
@@ -131,8 +117,7 @@ import kotlinx.coroutines.launch
 fun HomeScreen(
     viewModel: HomeViewModel,
     onImportSuccess: () -> Unit,
-    onSettings: () -> Unit,
-    onOpenHelp: () -> Unit = {},
+    onSettings: () -> Unit = {},
     onOpenInbox: () -> Unit = onImportSuccess,
     onAddManually: () -> Unit = {},
     onViewAllAssets: () -> Unit = {},
@@ -159,7 +144,6 @@ fun HomeScreen(
         onImportSuccess = onImportSuccess,
         onIngestionHandled = viewModel::clearIngestionState,
         onSettings = onSettings,
-        onOpenHelp = onOpenHelp,
         onOpenInbox = onOpenInbox,
         onAddManually = onAddManually,
         existingAssets = existingAssets,
@@ -195,9 +179,8 @@ fun HomeScreen(
     onImport: (Uri, AssetClass) -> Unit,
     onImportSuccess: () -> Unit,
     onIngestionHandled: () -> Unit,
-    onSettings: () -> Unit,
-    onOpenHelp: () -> Unit = {},
-    onOpenInbox: () -> Unit = onImportSuccess,
+    @Suppress("UNUSED_PARAMETER") onSettings: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onOpenInbox: () -> Unit = onImportSuccess,
     onAddManually: () -> Unit = {},
     existingAssets: List<AssetEntity> = emptyList(),
     pendingAssetClass: AssetClass = AssetClass.STOCK,
@@ -258,19 +241,15 @@ fun HomeScreen(
         topBar = {
             OpenFolioBrandHeader {
                 if (onRefreshPrices != null && uiState is HomeUiState.Success) {
-                    CircleHeaderIconButton(
-                        icon = Icons.Filled.Refresh,
-                        contentDescription = "Refresh market prices",
+                    MarketSyncHeaderButton(
+                        isSyncing = isSyncingPrices,
                         onClick = {
-                            if (!isSyncingPrices) {
-                                onRefreshPrices { msg ->
-                                    msg?.let { text ->
-                                        coroutineScope.launch { snackbarHostState.showSnackbar(text) }
-                                    }
+                            onRefreshPrices { msg ->
+                                msg?.let { text ->
+                                    coroutineScope.launch { snackbarHostState.showSnackbar(text) }
                                 }
                             }
                         },
-                        isActive = isSyncingPrices,
                     )
                 }
                 CircleHeaderIconButton(
@@ -278,29 +257,6 @@ fun HomeScreen(
                     contentDescription = if (uiState.showValues) "Hide values" else "Show values",
                     onClick = onToggleValues,
                     isActive = !uiState.showValues,
-                )
-                HomeQuickMenuButton(
-                    showValues = uiState.showValues,
-                    canRefreshPrices = onRefreshPrices != null && uiState is HomeUiState.Success,
-                    isSyncingPrices = isSyncingPrices,
-                    isImportBusy = ingestionState == IngestionState.Loading,
-                    onImportStatement = { showAssetTypeSheet = true },
-                    onAddManualEntry = { showManualTransactionDialog = true },
-                    onRefreshPrices = {
-                        if (!isSyncingPrices && onRefreshPrices != null) {
-                            onRefreshPrices { msg ->
-                                msg?.let { text ->
-                                    coroutineScope.launch { snackbarHostState.showSnackbar(text) }
-                                }
-                            }
-                        }
-                    },
-                    onViewAssets = onViewAllAssets,
-                    onViewActivity = onViewAllActivity,
-                    onOpenInbox = onOpenInbox,
-                    onToggleValues = onToggleValues,
-                    onOpenHelp = onOpenHelp,
-                    onOpenSettings = onSettings,
                 )
             }
         },
@@ -370,18 +326,22 @@ fun HomeScreen(
             }
             is HomeUiState.Success -> {
                 val sectionSpacing = if (compactMode) 14.dp else 18.dp
-                LazyColumn(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding),
-                    contentPadding = PaddingValues(
-                        start = 20.dp,
-                        top = 6.dp,
-                        end = 20.dp,
-                        bottom = 120.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(sectionSpacing),
                 ) {
+                    val horizontalPadding = responsiveHorizontalPadding(maxWidth)
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = horizontalPadding,
+                            top = 6.dp,
+                            end = horizontalPadding,
+                            bottom = 120.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(sectionSpacing),
+                    ) {
                     item(key = "home_hero") {
                         Box(
                             modifier = Modifier
@@ -463,6 +423,7 @@ fun HomeScreen(
                             )
                         }
                     }
+                }
                 }
             }
         }
@@ -790,12 +751,14 @@ private fun HomeTelemetryGrid(uiState: HomeUiState.Success) {
 
     if (items.isEmpty()) return
 
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        maxItemsInEachRow = 2,
-    ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val maxColumns = if (maxWidth >= 560.dp) items.size.coerceAtMost(4) else 2
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            maxItemsInEachRow = maxColumns,
+        ) {
         items.forEachIndexed { idx, metric ->
             val accentColor = when {
                 metric.showDeltaGlyph && metric.isPositive -> colors.gainGlyph
@@ -850,6 +813,7 @@ private fun HomeTelemetryGrid(uiState: HomeUiState.Success) {
                 }
             }
         }
+    }
     }
 }
 
@@ -1545,345 +1509,4 @@ private fun RecentActivityRow(
             )
         }
     }
-}
-
-private enum class HomeMenuSection {
-    ROOT,
-    QUICK_ACTIONS,
-    NAVIGATE,
-    PRIVACY,
-}
-
-@Composable
-private fun HomeQuickMenuButton(
-    showValues: Boolean,
-    canRefreshPrices: Boolean,
-    isSyncingPrices: Boolean,
-    isImportBusy: Boolean,
-    onImportStatement: () -> Unit,
-    onAddManualEntry: () -> Unit,
-    onRefreshPrices: () -> Unit,
-    onViewAssets: () -> Unit,
-    onViewActivity: () -> Unit,
-    onOpenInbox: () -> Unit,
-    onToggleValues: () -> Unit,
-    onOpenHelp: () -> Unit,
-    onOpenSettings: () -> Unit,
-) {
-    val colors = LocalOpenFolioColors.current
-    var expanded by remember { mutableStateOf(false) }
-    var activeSection by remember { mutableStateOf(HomeMenuSection.ROOT) }
-
-    Box {
-        CircleHeaderIconButton(
-            icon = Icons.Filled.Menu,
-            contentDescription = "Menu",
-            onClick = {
-                activeSection = HomeMenuSection.ROOT
-                expanded = true
-            },
-            isActive = expanded,
-        )
-
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = {
-                expanded = false
-                activeSection = HomeMenuSection.ROOT
-            },
-            modifier = Modifier
-                .widthIn(min = 236.dp)
-                .background(colors.surface),
-        ) {
-            AnimatedContent(
-                targetState = activeSection,
-                label = "home_menu_section",
-            ) { section ->
-                Column {
-                    when (section) {
-                        HomeMenuSection.ROOT -> {
-                            HomeSubmenuTriggerItem(
-                                icon = Icons.Filled.Add,
-                                label = "Quick Actions",
-                                onClick = { activeSection = HomeMenuSection.QUICK_ACTIONS },
-                            )
-                            HomeSubmenuTriggerItem(
-                                icon = Icons.Filled.AccountBalanceWallet,
-                                label = "Go To",
-                                onClick = { activeSection = HomeMenuSection.NAVIGATE },
-                            )
-                            HomeSubmenuTriggerItem(
-                                icon = Icons.Filled.Shield,
-                                label = "Privacy & Display",
-                                onClick = { activeSection = HomeMenuSection.PRIVACY },
-                            )
-                            HorizontalDivider(
-                                modifier = Modifier.padding(vertical = 4.dp),
-                                color = colors.divider,
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.HelpOutline,
-                                        contentDescription = null,
-                                        tint = colors.brand,
-                                    )
-                                },
-                                text = {
-                                    Text(
-                                        text = "Help & Guide",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.content,
-                                    )
-                                },
-                                onClick = {
-                                    expanded = false
-                                    activeSection = HomeMenuSection.ROOT
-                                    onOpenHelp()
-                                },
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.Settings,
-                                        contentDescription = null,
-                                        tint = colors.muted,
-                                    )
-                                },
-                                text = {
-                                    Text(
-                                        text = "Settings",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.content,
-                                    )
-                                },
-                                onClick = {
-                                    expanded = false
-                                    activeSection = HomeMenuSection.ROOT
-                                    onOpenSettings()
-                                },
-                            )
-                        }
-
-                        HomeMenuSection.QUICK_ACTIONS -> {
-                            HomeSubmenuHeaderItem(
-                                title = "Quick Actions",
-                                onBack = { activeSection = HomeMenuSection.ROOT },
-                            )
-                            HorizontalDivider(color = colors.divider)
-                            DropdownMenuItem(
-                                enabled = !isImportBusy,
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.Description,
-                                        contentDescription = null,
-                                        tint = colors.brand,
-                                    )
-                                },
-                                text = { Text("Import Statement", color = colors.content) },
-                                onClick = {
-                                    expanded = false
-                                    activeSection = HomeMenuSection.ROOT
-                                    onImportStatement()
-                                },
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.Edit,
-                                        contentDescription = null,
-                                        tint = colors.brand,
-                                    )
-                                },
-                                text = { Text("Add Manual Trade", color = colors.content) },
-                                onClick = {
-                                    expanded = false
-                                    activeSection = HomeMenuSection.ROOT
-                                    onAddManualEntry()
-                                },
-                            )
-                            if (canRefreshPrices) {
-                                DropdownMenuItem(
-                                    enabled = !isSyncingPrices,
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Filled.Refresh,
-                                            contentDescription = null,
-                                            tint = colors.brand,
-                                        )
-                                    },
-                                    text = {
-                                        Text(
-                                            text = if (isSyncingPrices) "Refreshing Prices…" else "Refresh Market Prices",
-                                            color = colors.content,
-                                        )
-                                    },
-                                    onClick = {
-                                        expanded = false
-                                        activeSection = HomeMenuSection.ROOT
-                                        onRefreshPrices()
-                                    },
-                                )
-                            }
-                        }
-
-                        HomeMenuSection.NAVIGATE -> {
-                            HomeSubmenuHeaderItem(
-                                title = "Go To",
-                                onBack = { activeSection = HomeMenuSection.ROOT },
-                            )
-                            HorizontalDivider(color = colors.divider)
-                            DropdownMenuItem(
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.AccountBalanceWallet,
-                                        contentDescription = null,
-                                        tint = colors.brand,
-                                    )
-                                },
-                                text = { Text("Assets & Holdings", color = colors.content) },
-                                onClick = {
-                                    expanded = false
-                                    activeSection = HomeMenuSection.ROOT
-                                    onViewAssets()
-                                },
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.History,
-                                        contentDescription = null,
-                                        tint = colors.brand,
-                                    )
-                                },
-                                text = { Text("Transaction Activity", color = colors.content) },
-                                onClick = {
-                                    expanded = false
-                                    activeSection = HomeMenuSection.ROOT
-                                    onViewActivity()
-                                },
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.Inbox,
-                                        contentDescription = null,
-                                        tint = colors.brand,
-                                    )
-                                },
-                                text = { Text("Document Inbox", color = colors.content) },
-                                onClick = {
-                                    expanded = false
-                                    activeSection = HomeMenuSection.ROOT
-                                    onOpenInbox()
-                                },
-                            )
-                        }
-
-                        HomeMenuSection.PRIVACY -> {
-                            HomeSubmenuHeaderItem(
-                                title = "Privacy & Display",
-                                onBack = { activeSection = HomeMenuSection.ROOT },
-                            )
-                            HorizontalDivider(color = colors.divider)
-                            DropdownMenuItem(
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = if (showValues) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                        contentDescription = null,
-                                        tint = colors.brand,
-                                    )
-                                },
-                                text = {
-                                    Text(
-                                        text = if (showValues) "Hide Portfolio Values" else "Show Portfolio Values",
-                                        color = colors.content,
-                                    )
-                                },
-                                onClick = {
-                                    expanded = false
-                                    activeSection = HomeMenuSection.ROOT
-                                    onToggleValues()
-                                },
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.Settings,
-                                        contentDescription = null,
-                                        tint = colors.muted,
-                                    )
-                                },
-                                text = { Text("Security & Screenshot Settings", color = colors.content) },
-                                onClick = {
-                                    expanded = false
-                                    activeSection = HomeMenuSection.ROOT
-                                    onOpenSettings()
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HomeSubmenuTriggerItem(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    onClick: () -> Unit,
-) {
-    val colors = LocalOpenFolioColors.current
-    DropdownMenuItem(
-        leadingIcon = {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = colors.brand,
-            )
-        },
-        text = {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.content,
-            )
-        },
-        trailingIcon = {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = colors.muted,
-            )
-        },
-        onClick = onClick,
-    )
-}
-
-@Composable
-private fun HomeSubmenuHeaderItem(
-    title: String,
-    onBack: () -> Unit,
-) {
-    val colors = LocalOpenFolioColors.current
-    DropdownMenuItem(
-        leadingIcon = {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Back to menu",
-                tint = colors.muted,
-                modifier = Modifier.size(18.dp),
-            )
-        },
-        text = {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.brand,
-            )
-        },
-        onClick = onBack,
-    )
 }

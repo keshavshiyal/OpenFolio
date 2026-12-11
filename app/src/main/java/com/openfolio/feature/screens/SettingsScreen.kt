@@ -9,12 +9,14 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,12 +39,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -109,6 +113,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,7 +127,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -130,7 +134,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.openfolio.R
 import com.openfolio.core.data.local.export.CsvReportType
 import com.openfolio.core.data.local.export.LegalNotices
 import com.openfolio.core.data.local.export.PdfReportType
@@ -151,6 +154,7 @@ import com.openfolio.core.ui.components.OpenFolioScreenHeader
 import com.openfolio.core.ui.components.SectionSurfaceCard
 import com.openfolio.core.ui.components.StatusPill
 import com.openfolio.core.ui.components.currencySymbolFor
+import com.openfolio.core.ui.components.responsiveHorizontalPadding
 import com.openfolio.core.ui.components.withTabularFigures
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.assets.toDisplayTitle
@@ -187,10 +191,22 @@ private enum class SettingsSheet {
     OPEN_SOURCE_LICENSE,
 }
 
+private enum class SettingsQuickSection(
+    val label: String,
+    val itemIndex: Int,
+) {
+    DISPLAY("Display", 0),
+    MARKET_AI("Market & AI", 1),
+    SECURITY("Security", 3),
+    DATA("Backups & Reports", 4),
+    HELP_ABOUT("Help & Legal", 5),
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
+    onOpenHelp: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -200,7 +216,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val appLockSessionGuard = LocalAppLockSessionGuard.current
-    val scrollState = rememberScrollState()
+    val listState = rememberLazyListState()
 
     val pendingBackupSaveUri by viewModel.pendingBackupSaveUri.collectAsStateWithLifecycle()
     val pendingBackupShare by viewModel.pendingBackupShare.collectAsStateWithLifecycle()
@@ -331,8 +347,13 @@ fun SettingsScreen(
         topBar = {
             OpenFolioScreenHeader(
                 title = "Settings",
-                subtitle = "Vault security, AI providers & exports",
+                subtitle = "Preferences, security, AI & exports",
             ) {
+                CircleHeaderIconButton(
+                    icon = Icons.AutoMirrored.Filled.HelpOutline,
+                    contentDescription = "Help & Guide",
+                    onClick = onOpenHelp,
+                )
                 CircleHeaderIconButton(
                     icon = when (uiState.themeMode) {
                         ThemeMode.LIGHT -> Icons.Filled.WbSunny
@@ -352,538 +373,655 @@ fun SettingsScreen(
             }
         },
     ) { paddingValues ->
-        Column(
+        val activeQuickSection by remember {
+            derivedStateOf {
+                when (listState.firstVisibleItemIndex) {
+                    0 -> SettingsQuickSection.DISPLAY
+                    1, 2 -> SettingsQuickSection.MARKET_AI
+                    3 -> SettingsQuickSection.SECURITY
+                    4 -> SettingsQuickSection.DATA
+                    else -> SettingsQuickSection.HELP_ABOUT
+                }
+            }
+        }
+
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .verticalScroll(scrollState)
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+                .padding(paddingValues),
         ) {
-            // Vault Header Card
-            VaultOverviewCard(
-                appVersion = appVersion,
-                databaseVersion = uiState.databaseVersion ?: 1,
-                tableCount = uiState.tableCount,
-                totalRowCount = uiState.totalRowCount,
-            )
-
-            // Section 1: Appearance & Display
-            SettingsSectionLabel(
-                icon = Icons.Filled.Palette,
-                title = "Appearance & Display",
-                subtitle = "Theme, privacy masking, density & base currency",
-            )
-            GroupedListCard {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        SettingsRowIconBadge(
-                            icon = Icons.Filled.SettingsBrightness,
-                            tint = colors.brand,
-                            background = colors.brandSubtle,
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Appearance Theme",
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.content,
-                            )
-                            Text(
-                                text = "Choose Light, Dark, or follow System setting",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.muted,
-                            )
-                        }
-                    }
-
-                    ThemeModeSelector(
-                        selectedMode = uiState.themeMode,
-                        onSelectMode = viewModel::onThemeModeSelected,
-                    )
-                }
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsToggleRow(
-                    icon = Icons.Filled.VisibilityOff,
-                    iconTint = colors.infoGlyph,
-                    iconBg = colors.infoSubtle,
-                    title = "Hide Monetary Values",
-                    subtitle = "Mask balances across Home, Assets, Activity & Detail",
-                    checked = !uiState.showValues,
-                    onCheckedChange = { hide -> viewModel.onShowValuesChanged(!hide) },
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsToggleRow(
-                    icon = Icons.Filled.ViewCompact,
-                    iconTint = colors.warningGlyph,
-                    iconBg = colors.warningSubtle,
-                    title = "Compact List Density",
-                    subtitle = "Tighter vertical spacing in holdings & transaction lists",
-                    checked = uiState.compactMode,
-                    onCheckedChange = viewModel::onCompactModeChanged,
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Paid,
-                    iconTint = colors.gainGlyph,
-                    iconBg = colors.gainSubtle,
-                    title = "Portfolio Base Currency",
-                    subtitle = "Used for Net Worth, allocations & XIRR",
-                    trailingPill = "${currencySymbolFor(uiState.baseCurrency)} ${uiState.baseCurrency}",
-                    onClick = { activeSheet = SettingsSheet.CURRENCY },
-                )
-            }
-
-            // Section 1.5: Market Data & Identifiers (streamlined navigation rows)
-            SettingsSectionLabel(
-                icon = Icons.Filled.Sync,
-                title = "Market Data & Identifiers",
-                subtitle = "Price sync schedule, benchmarks & holding lookup",
-            )
-            GroupedListCard {
-                val marketSubtitle = remember(
-                    uiState.autoPriceSyncEnabled,
-                    uiState.priceSyncIntervalHours,
-                    uiState.lastMarketSyncAtMillis,
-                ) {
-                    val schedule = if (uiState.autoPriceSyncEnabled) {
-                        "Auto every ${uiState.priceSyncIntervalHours}h"
-                    } else {
-                        "Manual sync"
-                    }
-                    val lastSync = uiState.lastMarketSyncAtMillis?.let { ts ->
-                        java.text.DateFormat.getDateTimeInstance(
-                            java.text.DateFormat.SHORT,
-                            java.text.DateFormat.SHORT,
-                        ).format(java.util.Date(ts))
-                    }
-                    if (lastSync != null) "$schedule • Last: $lastSync" else "$schedule • Tap to sync or configure"
-                }
-
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Sync,
-                    iconTint = colors.brand,
-                    iconBg = colors.brandSubtle,
-                    title = "Market Price Sync & Benchmarks",
-                    subtitle = marketSubtitle,
-                    trailingPill = when {
-                        uiState.isSyncingMarketPrices -> "Syncing"
-                        uiState.autoPriceSyncEnabled -> "Every ${uiState.priceSyncIntervalHours}h"
-                        else -> "Manual"
-                    },
-                    onClick = { activeSheet = SettingsSheet.MARKET_SYNC },
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Search,
-                    iconTint = colors.infoGlyph,
-                    iconBg = colors.infoSubtle,
-                    title = "Find Missing Asset Identifiers",
-                    subtitle = "Resolve ISIN, ticker, AMFI & CoinGecko IDs",
-                    trailingPill = if (uiState.candidateIdentifierAssetsCount > 0) {
-                        "${uiState.candidateIdentifierAssetsCount} Unlinked"
-                    } else {
-                        "All Linked"
-                    },
-                    onClick = {
-                        viewModel.refreshIdentifierCandidateCount()
-                        activeSheet = SettingsSheet.IDENTIFIER_LOOKUP
-                    },
-                )
-            }
-
-            // Section 2: AI Extraction (BYOK & Local)
-            SettingsSectionLabel(
-                icon = Icons.Filled.AutoAwesome,
-                title = "AI Extraction (BYOK & Local)",
-                subtitle = "Active provider, local Ollama & Keystore-encrypted keys",
-            )
-            GroupedListCard {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "Active AI Provider",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.content,
-                    )
-                    AiProviderSelector(
-                        selectedProvider = uiState.aiProvider,
-                        onSelectProvider = viewModel::onAiProviderSelected,
-                    )
-                }
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Key,
-                    iconTint = if (uiState.aiProvider == AiProviderType.GEMINI) colors.brand else colors.muted,
-                    iconBg = if (uiState.aiProvider == AiProviderType.GEMINI) colors.brandSubtle else colors.surfaceSubtle,
-                    title = "Gemini API",
-                    subtitle = buildString {
-                        append(uiState.modelName)
-                        if (uiState.aiProvider == AiProviderType.GEMINI) append(" • Active")
-                        if (!uiState.apiKeyStorageError.isNullOrBlank()) append(" • Reset needed")
-                    },
-                    trailingPill = if (uiState.apiKey.isNotBlank()) "Key Set" else "Not Set",
-                    onClick = { activeSheet = SettingsSheet.AI_GEMINI },
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Key,
-                    iconTint = if (uiState.aiProvider == AiProviderType.GROK) colors.brand else colors.muted,
-                    iconBg = if (uiState.aiProvider == AiProviderType.GROK) colors.brandSubtle else colors.surfaceSubtle,
-                    title = "Grok API",
-                    subtitle = buildString {
-                        append(uiState.grokModelName)
-                        if (uiState.aiProvider == AiProviderType.GROK) append(" • Active")
-                        if (!uiState.grokApiKeyStorageError.isNullOrBlank()) append(" • Reset needed")
-                    },
-                    trailingPill = if (uiState.grokApiKey.isNotBlank()) "Key Set" else "Not Set",
-                    onClick = { activeSheet = SettingsSheet.AI_GROK },
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Key,
-                    iconTint = if (uiState.aiProvider == AiProviderType.OPENAI_COMPATIBLE) colors.brand else colors.muted,
-                    iconBg = if (uiState.aiProvider == AiProviderType.OPENAI_COMPATIBLE) colors.brandSubtle else colors.surfaceSubtle,
-                    title = "OpenAI-Compatible Endpoint",
-                    subtitle = buildString {
-                        append(uiState.openAiModelName)
-                        if (uiState.aiProvider == AiProviderType.OPENAI_COMPATIBLE) append(" • Active")
-                        if (!uiState.openAiApiKeyStorageError.isNullOrBlank()) append(" • Reset needed")
-                    },
-                    trailingPill = if (uiState.openAiApiKey.isNotBlank()) "Configured" else "Endpoint",
-                    onClick = { activeSheet = SettingsSheet.AI_OPENAI },
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Storage,
-                    iconTint = if (uiState.aiProvider == AiProviderType.OLLAMA) colors.brand else colors.muted,
-                    iconBg = if (uiState.aiProvider == AiProviderType.OLLAMA) colors.brandSubtle else colors.surfaceSubtle,
-                    title = "Ollama (Local / Self-Hosted)",
-                    subtitle = buildString {
-                        append("${uiState.ollamaModelName} • ${uiState.ollamaBaseUrl}")
-                        if (uiState.aiProvider == AiProviderType.OLLAMA) append(" • Active")
-                    },
-                    trailingPill = "Local",
-                    onClick = { activeSheet = SettingsSheet.AI_OLLAMA },
-                )
-            }
-
-            // Section 2.5: Security & Privacy
-            SettingsSectionLabel(
-                icon = Icons.Filled.Lock,
-                title = "Security & Privacy",
-                subtitle = "Biometric/PIN app lock & air-gapped network control",
-            )
-            GroupedListCard {
-                SettingsToggleRow(
-                    icon = Icons.Filled.Fingerprint,
-                    iconTint = colors.brand,
-                    iconBg = colors.brandSubtle,
-                    title = "App Lock (Biometrics / Device PIN)",
-                    subtitle = "Lock vault on launch, hide screen previews & require auth",
-                    checked = uiState.appLockEnabled,
-                    onCheckedChange = viewModel::onAppLockEnabledChanged,
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsToggleRow(
-                    icon = Icons.Filled.Visibility,
-                    iconTint = if (!uiState.appLockEnabled || uiState.allowScreenshots) colors.brand else colors.muted,
-                    iconBg = if (!uiState.appLockEnabled || uiState.allowScreenshots) colors.brandSubtle else colors.surfaceSubtle,
-                    title = "Allow Screenshots",
-                    subtitle = when {
-                        !uiState.appLockEnabled -> "Allowed automatically while App Lock is off"
-                        uiState.allowScreenshots -> "Screenshots & screen capture permitted while App Lock is active"
-                        else -> "Blocked by App Lock (FLAG_SECURE) to protect sensitive data"
-                    },
-                    checked = !uiState.appLockEnabled || uiState.allowScreenshots,
-                    enabled = uiState.appLockEnabled,
-                    onCheckedChange = viewModel::onAllowScreenshotsChanged,
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Pin,
-                    iconTint = colors.infoGlyph,
-                    iconBg = colors.infoSubtle,
-                    title = if (uiState.hasVaultPin) "Vault Fallback PIN" else "Set Vault Fallback PIN",
-                    subtitle = if (uiState.hasVaultPin) {
-                        "4–8 digit PBKDF2-protected PIN active for App Lock"
-                    } else {
-                        "Optional fallback PIN if device biometrics aren't used"
-                    },
-                    trailingPill = if (uiState.hasVaultPin) "Configured" else "Optional",
-                    onClick = { showPinDialog = true },
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsToggleRow(
-                    icon = Icons.Filled.WifiOff,
-                    iconTint = colors.warningGlyph,
-                    iconBg = colors.warningSubtle,
-                    title = "Local-Only Mode",
-                    subtitle = "Block outbound cloud AI & internet market/identifier calls",
-                    checked = uiState.localOnlyMode,
-                    onCheckedChange = viewModel::onLocalOnlyModeChanged,
-                )
-            }
-
-            // Section 3: Data, Backups & Reports
-            SettingsSectionLabel(
-                icon = Icons.Filled.Storage,
-                title = "Data, Backups & Reports",
-                subtitle = "Encrypted vault backups, JSON schema export & reports",
-            )
-            GroupedListCard {
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Lock,
-                    iconTint = colors.brand,
-                    iconBg = colors.brandSubtle,
-                    title = "Encrypted App Backup",
-                    subtitle = "Export, share, or restore .ofbackup archives",
-                    trailingPill = if (uiState.isExportingBackup || uiState.isImportingBackup) "Working" else ".ofbackup",
-                    onClick = { activeSheet = SettingsSheet.ENCRYPTED_BACKUP },
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Storage,
-                    iconTint = colors.infoGlyph,
-                    iconBg = colors.infoSubtle,
-                    title = "Database Export (JSON)",
-                    subtitle = "Full SQLCipher v${uiState.databaseVersion ?: 1} schema & records",
-                    trailingPill = if (uiState.isExporting) "Exporting" else "JSON",
-                    onClick = { activeSheet = SettingsSheet.JSON_EXPORT },
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Shield,
-                    iconTint = colors.gainGlyph,
-                    iconBg = colors.gainSubtle,
-                    title = "Succession & Legal Dossier",
-                    subtitle = "Tamper-evident claim manifest with SHA-256 hashes",
-                    trailingPill = if (uiState.isExportingDossier) "Generating" else "Markdown",
-                    onClick = { activeSheet = SettingsSheet.LEGAL_DOSSIER },
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Description,
-                    iconTint = colors.brand,
-                    iconBg = colors.brandSubtle,
-                    title = "PDF Financial Reports",
-                    subtitle = "Print-ready Capital Gains (STCG/LTCG), Snapshot & Ledger PDFs",
-                    trailingPill = "${PdfReportType.entries.size} PDFs",
-                    onClick = { activeSheet = SettingsSheet.PDF_REPORTS },
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Description,
-                    iconTint = colors.warningGlyph,
-                    iconBg = colors.warningSubtle,
-                    title = "CSV Financial Reports",
-                    subtitle = "Excel-ready holdings, transactions & STCG/LTCG sheets",
-                    trailingPill = "${CsvReportType.entries.size} Reports",
-                    onClick = { activeSheet = SettingsSheet.CSV_REPORTS },
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-
-                SettingsNavigationRow(
-                    icon = Icons.Filled.DeleteForever,
-                    iconTint = colors.lossGlyph,
-                    iconBg = colors.lossSubtle,
-                    title = "Wipe All Local Data",
-                    subtitle = "Permanently erase SQLCipher DB, documents, keys & settings",
-                    trailingPill = if (uiState.isWipingVault) "Wiping" else "Danger",
-                    onClick = { showWipeDialog = true },
-                )
-            }
-
-            // Section 4: Security & About
-            SettingsSectionLabel(
-                icon = Icons.Filled.Info,
-                title = "Security & About",
-                subtitle = "Local-first architecture, threat model & attribution",
-            )
-            GroupedListCard {
-                SettingsKeyValueRow(
-                    icon = Icons.Filled.VerifiedUser,
-                    iconTint = colors.brand,
-                    iconBg = colors.brandSubtle,
-                    title = "App Version & Vault",
-                    value = "v$appVersion • SQLCipher AES-256",
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Shield,
-                    iconTint = colors.gainGlyph,
-                    iconBg = colors.gainSubtle,
-                    title = "Privacy & Threat Model",
-                    subtitle = "What is encrypted on-device vs sent when syncing/parsing",
-                    trailingPill = "Read",
-                    onClick = { activeSheet = SettingsSheet.THREAT_MODEL },
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Info,
-                    iconTint = colors.infoGlyph,
-                    iconBg = colors.infoSubtle,
-                    title = "Privacy Onboarding Guide",
-                    subtitle = "Re-open local-first intro and default vault setup",
-                    trailingPill = "View",
-                    onClick = { viewModel.reopenOnboarding() },
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-                SettingsKeyValueRow(
-                    icon = Icons.Filled.Person,
-                    iconTint = colors.infoGlyph,
-                    iconBg = colors.infoSubtle,
-                    title = "Developed by",
-                    value = DEVELOPER_NAME,
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+            val horizontalPadding = responsiveHorizontalPadding(maxWidth)
+            Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            runCatching {
-                                uriHandler.openUri(DEVELOPER_GITHUB_URL)
-                            }.onFailure {
+                        .background(colors.background)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = horizontalPadding, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SettingsQuickSection.entries.forEach { section ->
+                        val selected = activeQuickSection == section
+                        val pillContainer by animateColorAsState(
+                            targetValue = if (selected) colors.brand else colors.surface,
+                            animationSpec = tween(durationMillis = 180),
+                            label = "settings_nav_pill_bg",
+                        )
+                        val pillText by animateColorAsState(
+                            targetValue = if (selected) colors.onAccent else colors.content,
+                            animationSpec = tween(durationMillis = 180),
+                            label = "settings_nav_pill_fg",
+                        )
+                        Surface(
+                            onClick = {
                                 coroutineScope.launch {
-                                    snackbarHostState.showSnackbar("Unable to open $DEVELOPER_GITHUB_URL")
+                                    listState.animateScrollToItem(section.itemIndex)
+                                }
+                            },
+                            shape = CircleShape,
+                            color = pillContainer,
+                            border = if (selected) null else BorderStroke(1.dp, colors.border),
+                        ) {
+                            Text(
+                                text = section.label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = pillText,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(thickness = 1.dp, color = colors.divider)
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(
+                        start = horizontalPadding,
+                        top = 12.dp,
+                        end = horizontalPadding,
+                        bottom = 104.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    // Section 0: Appearance & Display
+                    item(key = "section_display") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SettingsSectionLabel(
+                                icon = Icons.Filled.Palette,
+                                title = "Appearance & Display",
+                                subtitle = "Theme, privacy masking, density & base currency",
+                            )
+                            GroupedListCard {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        SettingsRowIconBadge(
+                                            icon = Icons.Filled.SettingsBrightness,
+                                            tint = colors.brand,
+                                            background = colors.brandSubtle,
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Appearance Theme",
+                                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.content,
+                                            )
+                                            Text(
+                                                text = "Choose Light, Dark, or follow System setting",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.muted,
+                                            )
+                                        }
+                                    }
+
+                                    ThemeModeSelector(
+                                        selectedMode = uiState.themeMode,
+                                        onSelectMode = viewModel::onThemeModeSelected,
+                                    )
+                                }
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsToggleRow(
+                                    icon = Icons.Filled.VisibilityOff,
+                                    iconTint = colors.infoGlyph,
+                                    iconBg = colors.infoSubtle,
+                                    title = "Hide Monetary Values",
+                                    subtitle = "Mask balances across Home, Assets, Activity & Detail",
+                                    checked = !uiState.showValues,
+                                    onCheckedChange = { hide -> viewModel.onShowValuesChanged(!hide) },
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsToggleRow(
+                                    icon = Icons.Filled.ViewCompact,
+                                    iconTint = colors.warningGlyph,
+                                    iconBg = colors.warningSubtle,
+                                    title = "Compact List Density",
+                                    subtitle = "Tighter vertical spacing in holdings & transaction lists",
+                                    checked = uiState.compactMode,
+                                    onCheckedChange = viewModel::onCompactModeChanged,
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Paid,
+                                    iconTint = colors.gainGlyph,
+                                    iconBg = colors.gainSubtle,
+                                    title = "Portfolio Base Currency",
+                                    subtitle = "Used for Net Worth, allocations & XIRR",
+                                    trailingPill = "${currencySymbolFor(uiState.baseCurrency)} ${uiState.baseCurrency}",
+                                    onClick = { activeSheet = SettingsSheet.CURRENCY },
+                                )
+                            }
+                        }
+                    }
+
+                    // Section 1: Market Data & Identifiers
+                    item(key = "section_market") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SettingsSectionLabel(
+                                icon = Icons.Filled.Sync,
+                                title = "Market Data & Identifiers",
+                                subtitle = "Price sync schedule, benchmarks & holding lookup",
+                            )
+                            GroupedListCard {
+                                val marketSubtitle = remember(
+                                    uiState.autoPriceSyncEnabled,
+                                    uiState.priceSyncIntervalHours,
+                                    uiState.lastMarketSyncAtMillis,
+                                ) {
+                                    val schedule = if (uiState.autoPriceSyncEnabled) {
+                                        "Auto every ${uiState.priceSyncIntervalHours}h"
+                                    } else {
+                                        "Manual sync"
+                                    }
+                                    val lastSync = uiState.lastMarketSyncAtMillis?.let { ts ->
+                                        java.text.DateFormat.getDateTimeInstance(
+                                            java.text.DateFormat.SHORT,
+                                            java.text.DateFormat.SHORT,
+                                        ).format(java.util.Date(ts))
+                                    }
+                                    if (lastSync != null) "$schedule • Last: $lastSync" else "$schedule • Tap to sync or configure"
+                                }
+
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Sync,
+                                    iconTint = colors.brand,
+                                    iconBg = colors.brandSubtle,
+                                    title = "Market Price Sync & Benchmarks",
+                                    subtitle = marketSubtitle,
+                                    trailingPill = when {
+                                        uiState.isSyncingMarketPrices -> "Syncing"
+                                        uiState.autoPriceSyncEnabled -> "Every ${uiState.priceSyncIntervalHours}h"
+                                        else -> "Manual"
+                                    },
+                                    onClick = { activeSheet = SettingsSheet.MARKET_SYNC },
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Search,
+                                    iconTint = colors.infoGlyph,
+                                    iconBg = colors.infoSubtle,
+                                    title = "Find Missing Asset Identifiers",
+                                    subtitle = "Resolve ISIN, ticker, AMFI & CoinGecko IDs",
+                                    trailingPill = if (uiState.candidateIdentifierAssetsCount > 0) {
+                                        "${uiState.candidateIdentifierAssetsCount} Unlinked"
+                                    } else {
+                                        "All Linked"
+                                    },
+                                    onClick = {
+                                        viewModel.refreshIdentifierCandidateCount()
+                                        activeSheet = SettingsSheet.IDENTIFIER_LOOKUP
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    // Section 2: AI Extraction (BYOK & Local)
+                    item(key = "section_ai") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SettingsSectionLabel(
+                                icon = Icons.Filled.AutoAwesome,
+                                title = "AI Extraction (BYOK & Local)",
+                                subtitle = "Active provider, local Ollama & Keystore-encrypted keys",
+                            )
+                            GroupedListCard {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "Active AI Provider",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.content,
+                                    )
+                                    AiProviderSelector(
+                                        selectedProvider = uiState.aiProvider,
+                                        onSelectProvider = viewModel::onAiProviderSelected,
+                                    )
+                                }
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Key,
+                                    iconTint = if (uiState.aiProvider == AiProviderType.GEMINI) colors.brand else colors.muted,
+                                    iconBg = if (uiState.aiProvider == AiProviderType.GEMINI) colors.brandSubtle else colors.surfaceSubtle,
+                                    title = "Gemini API",
+                                    subtitle = buildString {
+                                        append(uiState.modelName)
+                                        if (!uiState.apiKeyStorageError.isNullOrBlank()) append(" • Reset needed")
+                                    },
+                                    trailingPill = when {
+                                        uiState.aiProvider == AiProviderType.GEMINI -> "Active"
+                                        uiState.apiKey.isNotBlank() -> "Key Set"
+                                        else -> "Not Set"
+                                    },
+                                    pillForeground = if (uiState.aiProvider == AiProviderType.GEMINI) colors.brand else null,
+                                    pillBackground = if (uiState.aiProvider == AiProviderType.GEMINI) colors.brandSubtle else null,
+                                    onClick = { activeSheet = SettingsSheet.AI_GEMINI },
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Key,
+                                    iconTint = if (uiState.aiProvider == AiProviderType.GROK) colors.brand else colors.muted,
+                                    iconBg = if (uiState.aiProvider == AiProviderType.GROK) colors.brandSubtle else colors.surfaceSubtle,
+                                    title = "Grok API",
+                                    subtitle = buildString {
+                                        append(uiState.grokModelName)
+                                        if (!uiState.grokApiKeyStorageError.isNullOrBlank()) append(" • Reset needed")
+                                    },
+                                    trailingPill = when {
+                                        uiState.aiProvider == AiProviderType.GROK -> "Active"
+                                        uiState.grokApiKey.isNotBlank() -> "Key Set"
+                                        else -> "Not Set"
+                                    },
+                                    pillForeground = if (uiState.aiProvider == AiProviderType.GROK) colors.brand else null,
+                                    pillBackground = if (uiState.aiProvider == AiProviderType.GROK) colors.brandSubtle else null,
+                                    onClick = { activeSheet = SettingsSheet.AI_GROK },
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Key,
+                                    iconTint = if (uiState.aiProvider == AiProviderType.OPENAI_COMPATIBLE) colors.brand else colors.muted,
+                                    iconBg = if (uiState.aiProvider == AiProviderType.OPENAI_COMPATIBLE) colors.brandSubtle else colors.surfaceSubtle,
+                                    title = "OpenAI-Compatible Endpoint",
+                                    subtitle = buildString {
+                                        append(uiState.openAiModelName)
+                                        if (!uiState.openAiApiKeyStorageError.isNullOrBlank()) append(" • Reset needed")
+                                    },
+                                    trailingPill = when {
+                                        uiState.aiProvider == AiProviderType.OPENAI_COMPATIBLE -> "Active"
+                                        uiState.openAiApiKey.isNotBlank() -> "Configured"
+                                        else -> "Endpoint"
+                                    },
+                                    pillForeground = if (uiState.aiProvider == AiProviderType.OPENAI_COMPATIBLE) colors.brand else null,
+                                    pillBackground = if (uiState.aiProvider == AiProviderType.OPENAI_COMPATIBLE) colors.brandSubtle else null,
+                                    onClick = { activeSheet = SettingsSheet.AI_OPENAI },
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Storage,
+                                    iconTint = if (uiState.aiProvider == AiProviderType.OLLAMA) colors.brand else colors.muted,
+                                    iconBg = if (uiState.aiProvider == AiProviderType.OLLAMA) colors.brandSubtle else colors.surfaceSubtle,
+                                    title = "Ollama (Local / Self-Hosted)",
+                                    subtitle = "${uiState.ollamaModelName} • ${uiState.ollamaBaseUrl}",
+                                    trailingPill = if (uiState.aiProvider == AiProviderType.OLLAMA) "Active" else "Local",
+                                    pillForeground = if (uiState.aiProvider == AiProviderType.OLLAMA) colors.brand else null,
+                                    pillBackground = if (uiState.aiProvider == AiProviderType.OLLAMA) colors.brandSubtle else null,
+                                    onClick = { activeSheet = SettingsSheet.AI_OLLAMA },
+                                )
+                            }
+                        }
+                    }
+
+                    // Section 3: Security & Privacy
+                    item(key = "section_security") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SettingsSectionLabel(
+                                icon = Icons.Filled.Lock,
+                                title = "Security & Privacy",
+                                subtitle = "Biometric/PIN app lock & air-gapped network control",
+                            )
+                            GroupedListCard {
+                                SettingsToggleRow(
+                                    icon = Icons.Filled.Fingerprint,
+                                    iconTint = colors.brand,
+                                    iconBg = colors.brandSubtle,
+                                    title = "App Lock (Biometrics / Device PIN)",
+                                    subtitle = "Lock vault on launch, hide screen previews & require auth",
+                                    checked = uiState.appLockEnabled,
+                                    onCheckedChange = viewModel::onAppLockEnabledChanged,
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsToggleRow(
+                                    icon = Icons.Filled.Visibility,
+                                    iconTint = if (!uiState.appLockEnabled || uiState.allowScreenshots) colors.brand else colors.muted,
+                                    iconBg = if (!uiState.appLockEnabled || uiState.allowScreenshots) colors.brandSubtle else colors.surfaceSubtle,
+                                    title = "Allow Screenshots",
+                                    subtitle = when {
+                                        !uiState.appLockEnabled -> "Allowed automatically while App Lock is off"
+                                        uiState.allowScreenshots -> "Screenshots & screen capture permitted while App Lock is active"
+                                        else -> "Blocked by App Lock (FLAG_SECURE) to protect sensitive data"
+                                    },
+                                    checked = !uiState.appLockEnabled || uiState.allowScreenshots,
+                                    enabled = uiState.appLockEnabled,
+                                    onCheckedChange = viewModel::onAllowScreenshotsChanged,
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Pin,
+                                    iconTint = colors.infoGlyph,
+                                    iconBg = colors.infoSubtle,
+                                    title = if (uiState.hasVaultPin) "Vault Fallback PIN" else "Set Vault Fallback PIN",
+                                    subtitle = if (uiState.hasVaultPin) {
+                                        "4–8 digit PBKDF2-protected PIN active for App Lock"
+                                    } else {
+                                        "Optional fallback PIN if device biometrics aren't used"
+                                    },
+                                    trailingPill = if (uiState.hasVaultPin) "Configured" else "Optional",
+                                    onClick = { showPinDialog = true },
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsToggleRow(
+                                    icon = Icons.Filled.WifiOff,
+                                    iconTint = colors.warningGlyph,
+                                    iconBg = colors.warningSubtle,
+                                    title = "Local-Only Mode",
+                                    subtitle = "Block outbound cloud AI & internet market/identifier calls",
+                                    checked = uiState.localOnlyMode,
+                                    onCheckedChange = viewModel::onLocalOnlyModeChanged,
+                                )
+                            }
+                        }
+                    }
+
+                    // Section 4: Data, Backups & Reports
+                    item(key = "section_data") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SettingsSectionLabel(
+                                icon = Icons.Filled.Storage,
+                                title = "Data, Backups & Reports",
+                                subtitle = "Encrypted vault backups, JSON schema export & reports",
+                            )
+                            GroupedListCard {
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Lock,
+                                    iconTint = colors.brand,
+                                    iconBg = colors.brandSubtle,
+                                    title = "Encrypted App Backup",
+                                    subtitle = "Export, share, or restore .ofbackup archives",
+                                    trailingPill = if (uiState.isExportingBackup || uiState.isImportingBackup) "Working" else ".ofbackup",
+                                    onClick = { activeSheet = SettingsSheet.ENCRYPTED_BACKUP },
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Storage,
+                                    iconTint = colors.infoGlyph,
+                                    iconBg = colors.infoSubtle,
+                                    title = "Database Export (JSON)",
+                                    subtitle = "Full SQLCipher v${uiState.databaseVersion ?: 1} schema & records",
+                                    trailingPill = if (uiState.isExporting) "Exporting" else "JSON",
+                                    onClick = { activeSheet = SettingsSheet.JSON_EXPORT },
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Shield,
+                                    iconTint = colors.gainGlyph,
+                                    iconBg = colors.gainSubtle,
+                                    title = "Succession & Legal Dossier",
+                                    subtitle = "Tamper-evident claim manifest with SHA-256 hashes",
+                                    trailingPill = if (uiState.isExportingDossier) "Generating" else "Markdown",
+                                    onClick = { activeSheet = SettingsSheet.LEGAL_DOSSIER },
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Description,
+                                    iconTint = colors.brand,
+                                    iconBg = colors.brandSubtle,
+                                    title = "PDF Financial Reports",
+                                    subtitle = "Print-ready Capital Gains (STCG/LTCG), Snapshot & Ledger PDFs",
+                                    trailingPill = "${PdfReportType.entries.size} PDFs",
+                                    onClick = { activeSheet = SettingsSheet.PDF_REPORTS },
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Description,
+                                    iconTint = colors.warningGlyph,
+                                    iconBg = colors.warningSubtle,
+                                    title = "CSV Financial Reports",
+                                    subtitle = "Excel-ready holdings, transactions & STCG/LTCG sheets",
+                                    trailingPill = "${CsvReportType.entries.size} Reports",
+                                    onClick = { activeSheet = SettingsSheet.CSV_REPORTS },
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.DeleteForever,
+                                    iconTint = colors.lossGlyph,
+                                    iconBg = colors.lossSubtle,
+                                    title = "Wipe All Local Data",
+                                    subtitle = "Permanently erase SQLCipher DB, documents, keys & settings",
+                                    trailingPill = if (uiState.isWipingVault) "Wiping" else "Danger",
+                                    pillForeground = colors.lossGlyph,
+                                    pillBackground = colors.lossSubtle,
+                                    onClick = { showWipeDialog = true },
+                                )
+                            }
+                        }
+                    }
+
+                    // Section 5: Help & About
+                    item(key = "section_help_about") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SettingsSectionLabel(
+                                icon = Icons.AutoMirrored.Filled.HelpOutline,
+                                title = "Help & About",
+                                subtitle = "Quick start guide, threat model & app details",
+                            )
+                            GroupedListCard {
+                                SettingsNavigationRow(
+                                    icon = Icons.AutoMirrored.Filled.HelpOutline,
+                                    iconTint = colors.brand,
+                                    iconBg = colors.brandSubtle,
+                                    title = "Help & Guide",
+                                    subtitle = "6-step quick start, PDF unlock, source trail & backup tips",
+                                    trailingPill = "Guide",
+                                    pillForeground = colors.brand,
+                                    pillBackground = colors.brandSubtle,
+                                    onClick = onOpenHelp,
+                                )
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Info,
+                                    iconTint = colors.infoGlyph,
+                                    iconBg = colors.infoSubtle,
+                                    title = "Privacy Onboarding Guide",
+                                    subtitle = "Re-open local-first intro and default vault setup",
+                                    trailingPill = "View",
+                                    onClick = { viewModel.reopenOnboarding() },
+                                )
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Shield,
+                                    iconTint = colors.gainGlyph,
+                                    iconBg = colors.gainSubtle,
+                                    title = "Privacy & Threat Model",
+                                    subtitle = "What is encrypted on-device vs sent when syncing/parsing",
+                                    trailingPill = "Read",
+                                    onClick = { activeSheet = SettingsSheet.THREAT_MODEL },
+                                )
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+                                SettingsKeyValueRow(
+                                    icon = Icons.Filled.VerifiedUser,
+                                    iconTint = colors.brand,
+                                    iconBg = colors.brandSubtle,
+                                    title = "App Version & Vault",
+                                    value = "v$appVersion • SQLCipher AES-256",
+                                )
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+                                SettingsKeyValueRow(
+                                    icon = Icons.Filled.Person,
+                                    iconTint = colors.infoGlyph,
+                                    iconBg = colors.infoSubtle,
+                                    title = "Developed by",
+                                    value = DEVELOPER_NAME,
+                                )
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            runCatching {
+                                                uriHandler.openUri(DEVELOPER_GITHUB_URL)
+                                            }.onFailure {
+                                                coroutineScope.launch {
+                                                    snackbarHostState.showSnackbar("Unable to open $DEVELOPER_GITHUB_URL")
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    SettingsRowIconBadge(
+                                        icon = Icons.Filled.Code,
+                                        tint = colors.brand,
+                                        background = colors.brandSubtle,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Source & Profile",
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.content,
+                                        )
+                                        Text(
+                                            text = DEVELOPER_GITHUB_URL,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.brand,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = "Open GitHub",
+                                        tint = colors.muted,
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                             }
                         }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    SettingsRowIconBadge(
-                        icon = Icons.Filled.Code,
-                        tint = colors.brand,
-                        background = colors.brandSubtle,
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Source & Profile",
-                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.content,
-                        )
-                        Text(
-                            text = DEVELOPER_GITHUB_URL,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.brand,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                        contentDescription = "Open GitHub",
-                        tint = colors.muted,
-                        modifier = Modifier.size(18.dp),
-                    )
+
+                    // Section 6: Legal & License
+                    item(key = "section_legal") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SettingsSectionLabel(
+                                icon = Icons.Filled.Shield,
+                                title = "Legal & License",
+                                subtitle = "Open-source software license & informational \"As-Is\" disclaimer",
+                            )
+                            GroupedListCard {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.warningSubtle.copy(alpha = 0.55f))
+                                        .clickable { activeSheet = SettingsSheet.LEGAL_DISCLAIMER }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Warning,
+                                            contentDescription = null,
+                                            tint = colors.warningGlyph,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            text = "Important \"As-Is\" Disclaimer",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.content,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        StatusPill(
+                                            label = "As-Is",
+                                            foreground = colors.warningGlyph,
+                                            background = colors.surface,
+                                        )
+                                    }
+                                    Text(
+                                        text = "OpenFolio is provided \"As-Is\" for informational purposes only and does not constitute financial, tax, or legal advice. Developers assume no liability for any data loss, financial loss, or damages.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.content,
+                                    )
+                                    Text(
+                                        text = "Tap to read full terms",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.brand,
+                                    )
+                                }
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
+                                SettingsNavigationRow(
+                                    icon = Icons.Filled.Code,
+                                    iconTint = colors.brand,
+                                    iconBg = colors.brandSubtle,
+                                    title = "Open Source License",
+                                    subtitle = LegalNotices.APP_LICENSE_TITLE,
+                                    trailingPill = "Apache 2.0",
+                                    onClick = { activeSheet = SettingsSheet.OPEN_SOURCE_LICENSE },
+                                )
+                            }
+                        }
+                    }
                 }
             }
-
-            // Section 5: Legal & License
-            SettingsSectionLabel(
-                icon = Icons.Filled.Shield,
-                title = "Legal & License",
-                subtitle = "Open-source software license & informational \"As-Is\" disclaimer",
-            )
-            GroupedListCard {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.warningSubtle.copy(alpha = 0.55f))
-                        .clickable { activeSheet = SettingsSheet.LEGAL_DISCLAIMER }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Warning,
-                            contentDescription = null,
-                            tint = colors.warningGlyph,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = "Important \"As-Is\" Disclaimer",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = colors.content,
-                            modifier = Modifier.weight(1f),
-                        )
-                        StatusPill(
-                            label = "As-Is",
-                            foreground = colors.warningGlyph,
-                            background = colors.surface,
-                        )
-                    }
-                    Text(
-                        text = "OpenFolio is provided \"As-Is\" for informational purposes only and does not constitute financial, tax, or legal advice. Developers assume no liability for any data loss, financial loss, or damages.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.content,
-                    )
-                    Text(
-                        text = "Tap to read full terms",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.brand,
-                    )
-                }
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-                SettingsNavigationRow(
-                    icon = Icons.Filled.Code,
-                    iconTint = colors.brand,
-                    iconBg = colors.brandSubtle,
-                    title = "Open Source License",
-                    subtitle = LegalNotices.APP_LICENSE_TITLE,
-                    trailingPill = "Apache 2.0",
-                    onClick = { activeSheet = SettingsSheet.OPEN_SOURCE_LICENSE },
-                )
-            }
-
-            Spacer(modifier = Modifier.height(28.dp))
         }
     }
 
@@ -1234,124 +1372,6 @@ fun SettingsScreen(
                 showWipeDialog = false
                 viewModel.wipeAllLocalData()
             },
-        )
-    }
-}
-
-@Composable
-private fun VaultOverviewCard(
-    appVersion: String,
-    databaseVersion: Int,
-    tableCount: Int?,
-    totalRowCount: Long?,
-) {
-    val colors = LocalOpenFolioColors.current
-
-    SectionSurfaceCard(
-        cornerRadius = 20.dp,
-        contentPadding = PaddingValues(18.dp),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.brandSubtle),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_openfolio_logo),
-                        contentDescription = "OpenFolio",
-                        modifier = Modifier.size(30.dp),
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = "OpenFolio Local Vault",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = colors.content,
-                    )
-                    Text(
-                        text = "Offline-first encrypted ledger",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.muted,
-                    )
-                }
-                StatusPill(
-                    label = "AES-256",
-                    foreground = colors.gainGlyph,
-                    background = colors.gainSubtle,
-                    leadingIcon = Icons.Filled.Shield,
-                )
-            }
-
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = colors.surfaceSubtle,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 10.dp, horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    VaultMetricCell(
-                        label = "App",
-                        value = "v$appVersion",
-                        modifier = Modifier.weight(1f),
-                    )
-                    Box(modifier = Modifier.width(1.dp).height(26.dp).background(colors.divider))
-                    VaultMetricCell(
-                        label = "Database",
-                        value = "v$databaseVersion",
-                        modifier = Modifier.weight(1f),
-                    )
-                    Box(modifier = Modifier.width(1.dp).height(26.dp).background(colors.divider))
-                    VaultMetricCell(
-                        label = tableCount?.let { "$it Tables" } ?: "Records",
-                        value = totalRowCount?.toString() ?: "—",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun VaultMetricCell(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalOpenFolioColors.current
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelLarge.withTabularFigures(),
-            color = colors.content,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1875,6 +1895,8 @@ private fun SettingsNavigationRow(
     title: String,
     subtitle: String,
     trailingPill: String? = null,
+    pillForeground: Color? = null,
+    pillBackground: Color? = null,
     onClick: () -> Unit,
 ) {
     val colors = LocalOpenFolioColors.current
@@ -1882,7 +1904,7 @@ private fun SettingsNavigationRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1904,8 +1926,8 @@ private fun SettingsNavigationRow(
         if (!trailingPill.isNullOrBlank()) {
             StatusPill(
                 label = trailingPill,
-                foreground = colors.content,
-                background = colors.surfaceSubtle,
+                foreground = pillForeground ?: colors.content,
+                background = pillBackground ?: colors.surfaceSubtle,
             )
         }
         Icon(
@@ -1929,7 +1951,7 @@ private fun SettingsKeyValueRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -2543,7 +2565,7 @@ private fun SettingsToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

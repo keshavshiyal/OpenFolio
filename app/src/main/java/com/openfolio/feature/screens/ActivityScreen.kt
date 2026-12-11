@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -74,6 +75,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -104,6 +106,7 @@ import com.openfolio.core.ui.components.SummaryMetricTile
 import com.openfolio.core.ui.components.formatCurrency
 import com.openfolio.core.ui.components.formatIndianRupees
 import com.openfolio.core.ui.components.formatUnitPrice
+import com.openfolio.core.ui.components.responsiveHorizontalPadding
 import com.openfolio.core.ui.components.withTabularFigures
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
 import com.openfolio.feature.activity.ActivityDateRange
@@ -115,6 +118,8 @@ import com.openfolio.feature.assets.toDisplayTitle
 import java.math.BigDecimal
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -205,119 +210,179 @@ fun ActivityScreen(
 
             else -> {
                 val verticalGap = if (compactMode) 12.dp else 16.dp
-                LazyColumn(
+                val listState = rememberLazyListState()
+
+                LaunchedEffect(
+                    listState,
+                    uiState.hasMoreBelow,
+                    uiState.hasMoreAbove,
+                    uiState.visibleTransactions.size,
+                ) {
+                    snapshotFlow {
+                        val layoutInfo = listState.layoutInfo
+                        val totalItems = layoutInfo.totalItemsCount
+                        val firstVisible = layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: 0
+                        val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                        Triple(firstVisible, lastVisible, totalItems)
+                    }
+                        .distinctUntilChanged()
+                        .filter { (_, _, totalItems) -> totalItems > 0 }
+                        .collect { (firstVisible, lastVisible, totalItems) ->
+                            if (uiState.hasMoreBelow && lastVisible >= totalItems - 6) {
+                                viewModel.loadMoreBelow()
+                            }
+                            if (uiState.hasMoreAbove && firstVisible <= 4) {
+                                viewModel.loadMoreAbove()
+                            }
+                        }
+                }
+
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding),
-                    contentPadding = PaddingValues(
-                        start = 20.dp,
-                        top = 4.dp,
-                        end = 20.dp,
-                        bottom = 96.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(verticalGap),
                 ) {
-                    item(key = "activity_search") {
+                    val horizontalPadding = responsiveHorizontalPadding(maxWidth)
+                    Column(modifier = Modifier.fillMaxSize()) {
                         AnimatedSearchField(
                             visible = searchVisible || uiState.searchQuery.isNotEmpty(),
                             query = uiState.searchQuery,
                             onQueryChange = viewModel::onSearchQueryChange,
                             placeholder = "Search by asset, type, or note...",
+                            contentPadding = PaddingValues(
+                                start = horizontalPadding,
+                                top = 4.dp,
+                                end = horizontalPadding,
+                                bottom = 10.dp,
+                            ),
+                            showBottomDivider = true,
                         )
-                    }
 
-                    item(key = "activity_summary_grid") {
-                        ActivityKpiGrid(
-                            totalBuyVolume = uiState.totalBuyVolume,
-                            totalSellVolume = uiState.totalSellVolume,
-                            totalRealizedGain = uiState.totalRealizedGain,
-                            totalCount = uiState.totalCount,
-                            showValues = uiState.showValues,
-                        )
-                    }
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentPadding = PaddingValues(
+                                start = horizontalPadding,
+                                top = 6.dp,
+                                end = horizontalPadding,
+                                bottom = 96.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(verticalGap),
+                        ) {
+                            item(key = "activity_summary_grid") {
+                                ActivityKpiGrid(
+                                    totalBuyVolume = uiState.totalBuyVolume,
+                                    totalSellVolume = uiState.totalSellVolume,
+                                    totalRealizedGain = uiState.totalRealizedGain,
+                                    totalCount = uiState.totalCount,
+                                    showValues = uiState.showValues,
+                                )
+                            }
 
-                    item(key = "activity_filters") {
-                        ActivityFilterSection(
-                            selectedDateRange = uiState.selectedDateRange,
-                            onSelectDateRange = viewModel::onSelectDateRange,
-                            selectedStatusFilter = uiState.selectedStatusFilter,
-                            draftCount = uiState.draftCount,
-                            onSelectStatusFilter = viewModel::onSelectStatusFilter,
-                            selectedTypeFilter = uiState.selectedTypeFilter,
-                            onSelectTypeFilter = viewModel::onSelectTypeFilter,
-                            selectedAssetClassFilter = uiState.selectedAssetClassFilter,
-                            onSelectAssetClassFilter = viewModel::onSelectAssetClassFilter,
-                            showAdvancedFilters = filtersExpanded || uiState.selectedTypeFilter != null || uiState.selectedAssetClassFilter != null,
-                            isFilterActive = uiState.isFilterActive,
-                            onClearFilters = viewModel::clearFilters,
-                        )
-                    }
+                            item(key = "activity_filters") {
+                                ActivityFilterSection(
+                                    selectedDateRange = uiState.selectedDateRange,
+                                    onSelectDateRange = viewModel::onSelectDateRange,
+                                    selectedStatusFilter = uiState.selectedStatusFilter,
+                                    draftCount = uiState.draftCount,
+                                    onSelectStatusFilter = viewModel::onSelectStatusFilter,
+                                    selectedTypeFilter = uiState.selectedTypeFilter,
+                                    onSelectTypeFilter = viewModel::onSelectTypeFilter,
+                                    selectedAssetClassFilter = uiState.selectedAssetClassFilter,
+                                    onSelectAssetClassFilter = viewModel::onSelectAssetClassFilter,
+                                    showAdvancedFilters = filtersExpanded || uiState.selectedTypeFilter != null || uiState.selectedAssetClassFilter != null,
+                                    isFilterActive = uiState.isFilterActive,
+                                    onClearFilters = viewModel::clearFilters,
+                                )
+                            }
 
-                    if (uiState.filteredTransactions.isEmpty()) {
-                        item(key = "activity_no_matches") {
-                            NoMatchesView(onClearFilters = viewModel::clearFilters)
-                        }
-                    } else {
-                        val dayEntries = uiState.dayGroupedTransactions.ifEmpty { uiState.groupedTransactions }
-                        dayEntries.forEach { (dayHeader, itemsInDay) ->
-                            stickyHeader(key = "day_header_$dayHeader") {
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    color = colors.background,
-                                ) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 2.dp, bottom = 2.dp),
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = colors.surfaceSubtle,
-                                        border = BorderStroke(1.dp, colors.border),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
+                            if (uiState.filteredTransactions.isEmpty()) {
+                                item(key = "activity_no_matches") {
+                                    NoMatchesView(onClearFilters = viewModel::clearFilters)
+                                }
+                            } else {
+                                if (uiState.hasMoreAbove) {
+                                    item(key = "activity_load_above") {
+                                        ActivityPaginationBanner(
+                                            label = "Loading newer transactions…",
+                                            onClick = viewModel::loadMoreAbove,
+                                        )
+                                    }
+                                }
+
+                                val dayEntries = uiState.dayGroupedTransactions.ifEmpty { uiState.groupedTransactions }
+                                dayEntries.forEach { (dayHeader, itemsInDay) ->
+                                    stickyHeader(key = "day_header_$dayHeader") {
+                                        Surface(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            color = colors.background,
                                         ) {
-                                            Text(
-                                                text = dayHeader,
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = colors.content,
-                                            )
                                             Surface(
-                                                shape = CircleShape,
-                                                color = colors.surface,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 2.dp, bottom = 2.dp),
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = colors.surfaceSubtle,
                                                 border = BorderStroke(1.dp, colors.border),
                                             ) {
-                                                Text(
-                                                    text = "${itemsInDay.size} txn${if (itemsInDay.size == 1) "" else "s"}",
-                                                    style = MaterialTheme.typography.labelSmall.withTabularFigures(),
-                                                    color = colors.muted,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                                )
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(
+                                                        text = dayHeader,
+                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = colors.content,
+                                                    )
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = colors.surface,
+                                                        border = BorderStroke(1.dp, colors.border),
+                                                    ) {
+                                                        Text(
+                                                            text = "${itemsInDay.size} txn${if (itemsInDay.size == 1) "" else "s"}",
+                                                            style = MaterialTheme.typography.labelSmall.withTabularFigures(),
+                                                            color = colors.muted,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
+                                    itemsIndexed(
+                                        items = itemsInDay,
+                                        key = { _, item -> item.transaction.id },
+                                    ) { _, item ->
+                                        Surface(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = colors.surface,
+                                            border = BorderStroke(1.dp, colors.border),
+                                        ) {
+                                            ActivityTransactionRow(
+                                                item = item,
+                                                showValues = uiState.showValues,
+                                                compactMode = compactMode,
+                                                onClick = { viewModel.onTransactionClick(item) },
+                                                onLongClick = { viewModel.openTransactionSourceTrail(item.transaction) },
+                                            )
+                                        }
+                                    }
                                 }
-                            }
-                            itemsIndexed(
-                                items = itemsInDay,
-                                key = { _, item -> item.transaction.id },
-                            ) { index, item ->
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = colors.surface,
-                                    border = BorderStroke(1.dp, colors.border),
-                                ) {
-                                    ActivityTransactionRow(
-                                        item = item,
-                                        showValues = uiState.showValues,
-                                        compactMode = compactMode,
-                                        onClick = { viewModel.onTransactionClick(item) },
-                                        onLongClick = { viewModel.openTransactionSourceTrail(item.transaction) },
-                                    )
+
+                                if (uiState.hasMoreBelow) {
+                                    item(key = "activity_load_below") {
+                                        ActivityPaginationBanner(
+                                            label = "Showing ${uiState.visibleTransactions.size} of ${uiState.totalFilteredCount} • Tap or scroll for more",
+                                            onClick = viewModel::loadMoreBelow,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1305,4 +1370,39 @@ private fun getTransactionTypeVisuals(
         Triple(Icons.Filled.CardGiftcard, colors.warningGlyph, colors.warningSubtle)
     else ->
         Triple(Icons.Filled.Receipt, colors.muted, colors.surfaceSubtle)
+}
+
+@Composable
+private fun ActivityPaginationBanner(
+    label: String,
+    onClick: () -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceSubtle,
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                color = colors.brand,
+                strokeWidth = 2.dp,
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.withTabularFigures(),
+                color = colors.muted,
+            )
+        }
+    }
 }
