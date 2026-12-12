@@ -134,6 +134,8 @@ We welcome bug reports, feature suggestions, broker CSV mapping improvements, tr
 
 All technical setup, architecture overview, coding rules, and pull request guidelines live in **[contribution.md](contribution.md)**.
 
+Even if you aren't a developer, you can help! Star this repository to show your support, share it with friends, or submit broker templates (CSV mappings) to help others.
+
 ---
 
 ## Disclaimer & License
