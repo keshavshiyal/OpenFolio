@@ -1073,6 +1073,45 @@ class DocumentRepositoryImplTest {
         )
     }
 
+    @Test
+    fun csvMappingAndDraftConfirmationPreserveCorporateActionFactorAndFlagIncompleteRows() = runBlocking {
+        val repository = createTestRepository()
+        val doc = DocumentEntity(
+            id = "doc-corp",
+            fileName = "corp.csv",
+            localPath = "/tmp/corp.csv",
+            fileHash = "hash-corp",
+            fileSize = 256L,
+            importDate = 1700000000000L,
+            assetClass = "STOCK",
+        )
+        val table = StructuredTable(
+            headers = listOf("Symbol", "Type", "Qty", "Price", "Amount", "Date", "Factor"),
+            rows = listOf(
+                listOf("INFY", "SPLIT", "", "", "", "2024-05-01", "2"),
+                listOf("TCS", "BUY", "", "", "15000", "2024-06-01", ""),
+            ),
+        )
+        val mapping = ColumnMappingEntity(
+            brokerName = "Zerodha",
+            assetColumn = "Symbol",
+            typeColumn = "Type",
+            quantityColumn = "Qty",
+            priceColumn = "Price",
+            amountColumn = "Amount",
+            dateColumn = "Date",
+            corporateActionFactorColumn = "Factor",
+        )
+        val drafts = repository.createMappedDrafts(doc, table, mapping)
+        assertEquals(2, drafts.size)
+        // Split keeps factor = 2
+        assertEquals("SPLIT", drafts[0].transactionType)
+        assertEquals("2", drafts[0].splitRatioOrAllocationFactor)
+        // Missing qty & price on BUY must NOT invent "1" and MUST flag for review
+        assertEquals("0", drafts[1].quantity)
+        assertTrue(repository.isDraftFlaggedForReview(drafts[1]))
+    }
+
     private fun createTestRepository() = DocumentRepositoryImpl(
         documentDao = mock<DocumentDao>(),
         columnMappingDao = mock<ColumnMappingDao>(),

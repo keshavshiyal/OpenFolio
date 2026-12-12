@@ -393,4 +393,16 @@ class MarketProvidersTest {
         // 3110.34768 * 85 / 31.1034768 = 8500.00
         assertEquals(0, BigDecimal("8500.00").compareTo(res.quotes.single().unitPrice))
     }
+
+    @Test
+    fun marketCurrencyConverterNeverDefaultsMissingFxRateToOne() {
+        assertNull(MarketCurrencyConverter.fxToBase("USD", "INR", emptyMap()))
+        assertEquals(0, BigDecimal.ONE.compareTo(MarketCurrencyConverter.fxToBase("INR", "INR", emptyMap())!!))
+        assertEquals(
+            0,
+            BigDecimal("84.50").compareTo(
+                MarketCurrencyConverter.fxToBase("USD", "INR", mapOf("USD" to BigDecimal("84.50")))!!,
+            ),
+        )
+    }
 }

@@ -110,7 +110,16 @@ enum class CustomValuationMode {
 enum class TaxTerm {
     SHORT_TERM,
     LONG_TERM,
+    VDA_FLAT_30,
     EXEMPT,
+    UNKNOWN,
+}
+
+enum class MutualFundTaxCategory {
+    EQUITY,
+    HYBRID_EQUITY_ORIENTED,
+    HYBRID_BALANCED,
+    DEBT,
     UNKNOWN,
 }
 
@@ -124,6 +133,7 @@ enum class FixedIncomeInstrumentType(
     RECURRING_DEPOSIT("Recurring Deposit", CompoundingFrequency.QUARTERLY, true, true),
     SOVEREIGN_BOND("Sovereign / Govt Bond", CompoundingFrequency.HALF_YEARLY, false, false),
     CORPORATE_DEBENTURE("Corporate Debenture / NCD", CompoundingFrequency.ANNUAL, false, true),
+    UNKNOWN("Unclassified Bond", CompoundingFrequency.ANNUAL, false, true),
 }
 
 enum class DayCountConvention(val displayTitle: String) {
@@ -137,6 +147,10 @@ data class CapitalGainsRule(
     val categoryLabel: String,
     val longTermThresholdDays: Long,
     val ruleDescription: String,
+    val longTermThresholdMonths: Int? = null,
+    val isVda: Boolean = false,
+    val isProvisional: Boolean = false,
+    val ruleVersion: String = "IN_FA_2024",
 )
 
 sealed interface AssetParameters {
@@ -148,7 +162,14 @@ sealed interface AssetParameters {
         val exitLoadPct: BigDecimal = BigDecimal.ZERO,
         val longTermHoldingDaysOverride: Long? = null,
         val expectedAnnualReturnPct: BigDecimal = BigDecimal.ZERO,
-    ) : AssetParameters
+        val taxCategory: MutualFundTaxCategory? = null,
+    ) : AssetParameters {
+        fun effectiveTaxCategory(): MutualFundTaxCategory = taxCategory ?: if (isDebtOrHybrid) {
+            MutualFundTaxCategory.DEBT
+        } else {
+            MutualFundTaxCategory.EQUITY
+        }
+    }
 
     data class FixedIncome(
         val principal: BigDecimal? = null,
@@ -248,6 +269,17 @@ data class EngineAsset(
     val parameters: AssetParameters = AssetParameters.None,
 )
 
+data class TransferredLotSlice(
+    val lotId: String? = null,
+    val acquiredDate: LocalDate,
+    val originalQuantity: BigDecimal? = null,
+    val quantity: BigDecimal,
+    val costPerUnit: BigDecimal,
+    val sourceTransactionId: String? = null,
+    val lockedUntilDate: LocalDate? = null,
+    val fxRateToBase: BigDecimal? = null,
+)
+
 data class EngineTransaction(
     val id: String,
     val accountId: String = "default_account",
@@ -266,6 +298,10 @@ data class EngineTransaction(
     val isSelfTransfer: Boolean = false,
     val splitRatioOrAllocationFactor: BigDecimal? = null,
     val createdAt: Long = 0L,
+    val transferLinkId: String? = null,
+    val originalAcquisitionDate: LocalDate? = null,
+    val transferredLots: List<TransferredLotSlice> = emptyList(),
+    val isIncomplete: Boolean = false,
 )
 
 data class EngineValuationPoint(
@@ -288,7 +324,7 @@ data class MarketQuote(
     val unitPrice: BigDecimal,
     val previousClosePrice: BigDecimal? = null,
     val currency: String = "INR",
-    val fxRateToBase: BigDecimal = BigDecimal.ONE,
+    val fxRateToBase: BigDecimal? = null,
     val previousFxRateToBase: BigDecimal? = null,
     val asOfTimestampMillis: Long? = null,
     val priceDate: LocalDate? = null,
@@ -305,6 +341,7 @@ data class CalculatedLot(
     val costPerUnit: BigDecimal,
     val sourceTransactionId: String,
     val lockedUntilDate: LocalDate? = null,
+    val fxRateToBase: BigDecimal? = null,
 )
 
 data class RealizedLotSlice(
@@ -317,6 +354,10 @@ data class RealizedLotSlice(
     val realizedGain: BigDecimal,
     val holdingDays: Long,
     val taxTerm: TaxTerm,
+    val taxableGain: BigDecimal = realizedGain,
+    val estimatedTax: BigDecimal? = null,
+    val taxRuleVersion: String = "",
+    val isProvisionalTax: Boolean = false,
 )
 
 data class TransactionGainDetail(
@@ -332,6 +373,45 @@ data class TransactionGainDetail(
     val holdingThresholdDays: Long = 365L,
     val isEquityAsset: Boolean = true,
     val taxRuleDescription: String = "",
+    val taxableGain: BigDecimal = realizedGain,
+    val estimatedTax: BigDecimal? = null,
+    val vdaGain: BigDecimal = BigDecimal.ZERO,
+    val vdaTaxableGain: BigDecimal = BigDecimal.ZERO,
+    val isProvisionalTax: Boolean = false,
+    val taxRuleVersion: String = "",
+)
+
+enum class XirrStatus {
+    CONVERGED,
+    MULTIPLE_ROOTS,
+    NO_ROOT_OR_INVALID,
+    INSUFFICIENT_DATA,
+}
+
+data class CostBasisReconciliation(
+    val openingCost: BigDecimal = BigDecimal.ZERO,
+    val purchasesCost: BigDecimal = BigDecimal.ZERO,
+    val transfersInCost: BigDecimal = BigDecimal.ZERO,
+    val adjustmentsCost: BigDecimal = BigDecimal.ZERO,
+    val disposalsCost: BigDecimal = BigDecimal.ZERO,
+    val transfersOutCost: BigDecimal = BigDecimal.ZERO,
+    val closingCost: BigDecimal = BigDecimal.ZERO,
+    val expectedClosingCost: BigDecimal = BigDecimal.ZERO,
+    val discrepancy: BigDecimal = BigDecimal.ZERO,
+    val isReconciled: Boolean = true,
+)
+
+data class PortfolioReconciliation(
+    val totalOpeningCostBase: BigDecimal = BigDecimal.ZERO,
+    val totalPurchasesCostBase: BigDecimal = BigDecimal.ZERO,
+    val totalDisposalsCostBase: BigDecimal = BigDecimal.ZERO,
+    val totalAdjustmentsCostBase: BigDecimal = BigDecimal.ZERO,
+    val totalClosingCostBase: BigDecimal = BigDecimal.ZERO,
+    val totalAssetCurrentValueBase: BigDecimal = BigDecimal.ZERO,
+    val totalReturnFromSummary: BigDecimal = BigDecimal.ZERO,
+    val totalReturnFromComponents: BigDecimal = BigDecimal.ZERO,
+    val discrepancy: BigDecimal = BigDecimal.ZERO,
+    val isReconciled: Boolean = true,
 )
 
 data class FxDecomposition(
@@ -390,6 +470,24 @@ data class AssetValuationSummary(
     val unmatchedSellTransactionIds: Set<String> = emptySet(),
     val hasUnknownCostBasis: Boolean = false,
     val warnings: List<String> = emptyList(),
+    val isFxUnresolved: Boolean = false,
+    val isProvisional: Boolean = false,
+    val hasIncompleteTransactions: Boolean = false,
+    val cashIncome: BigDecimal = BigDecimal.ZERO,
+    val cashIncomeBase: BigDecimal = BigDecimal.ZERO,
+    val capitalizedIncome: BigDecimal = BigDecimal.ZERO,
+    val capitalizedIncomeBase: BigDecimal = BigDecimal.ZERO,
+    val accruedIncome: BigDecimal = accruedInterest,
+    val accruedIncomeBase: BigDecimal = BigDecimal.ZERO,
+    val vdaRealized: BigDecimal = BigDecimal.ZERO,
+    val vdaTaxableGain: BigDecimal = BigDecimal.ZERO,
+    val estimatedTax: BigDecimal? = null,
+    val xirrStatus: XirrStatus? = null,
+    val transferredOutLotsByTxnId: Map<String, List<TransferredLotSlice>> = emptyMap(),
+    val transferredOutLotsByLinkId: Map<String, List<TransferredLotSlice>> = emptyMap(),
+    val unlinkedTransferInQuantity: BigDecimal = BigDecimal.ZERO,
+    val unlinkedTransferInTransactionIds: Set<String> = emptySet(),
+    val reconciliation: CostBasisReconciliation? = null,
 )
 
 data class AllocationSlice(
@@ -434,4 +532,12 @@ data class PortfolioSummary(
     val portfolioXirrPercent: BigDecimal?,
     val allocations: List<AllocationSlice>,
     val assetSummaries: Map<String, AssetValuationSummary>,
+    val totalCashIncome: BigDecimal = BigDecimal.ZERO,
+    val totalCapitalizedIncome: BigDecimal = BigDecimal.ZERO,
+    val totalAccruedIncome: BigDecimal = BigDecimal.ZERO,
+    val hasUnresolvedFx: Boolean = false,
+    val unresolvedFxCurrencies: Set<String> = emptySet(),
+    val hasProvisionalData: Boolean = false,
+    val warnings: List<String> = emptyList(),
+    val reconciliation: PortfolioReconciliation? = null,
 )

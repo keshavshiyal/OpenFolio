@@ -567,6 +567,7 @@ class ReviewViewModel @Inject constructor(
         amountColumn: String,
         dateColumn: String,
         headerRowNumber: Int = 1,
+        corporateActionFactorColumn: String = "",
     ) {
         val document = (uiState.value as? ReviewUiState.Loaded)?.document ?: return
         if (document.status != DocumentStatus.READY_FOR_MAPPING.name) return
@@ -584,6 +585,7 @@ class ReviewViewModel @Inject constructor(
                         amountColumn = amountColumn,
                         dateColumn = dateColumn,
                         headerRowNumber = headerRowNumber,
+                        corporateActionFactorColumn = corporateActionFactorColumn,
                     ),
                 )
                 documentRepository.getDocumentById(document.id)?.let { updated ->
@@ -630,6 +632,9 @@ class ReviewViewModel @Inject constructor(
         broker: String? = null,
         tradeDateMillis: Long? = null,
         currency: String? = null,
+        splitRatioOrAllocationFactor: String? = null,
+        fees: String? = null,
+        taxes: String? = null,
     ) {
         val loadedDoc = (uiState.value as? ReviewUiState.Loaded)?.document ?: return
         val documentId = loadedDoc.id
@@ -676,6 +681,12 @@ class ReviewViewModel @Inject constructor(
                     ?: previous?.currency
                     ?: "INR"
                 val resolvedTradeDate = tradeDateMillis ?: previous?.tradeDate
+                val resolvedFactor = splitRatioOrAllocationFactor?.trim()?.takeIf(String::isNotBlank)
+                    ?: if (splitRatioOrAllocationFactor == null) previous?.splitRatioOrAllocationFactor else null
+                val resolvedFees = fees?.trim()?.takeIf(String::isNotBlank)
+                    ?: if (fees == null) previous?.fees else null
+                val resolvedTaxes = taxes?.trim()?.takeIf(String::isNotBlank)
+                    ?: if (taxes == null) previous?.taxes else null
                 val draft = DraftTransactionEntity(
                     id = previous?.id ?: java.util.UUID.randomUUID().toString(),
                     documentId = documentId,
@@ -695,6 +706,11 @@ class ReviewViewModel @Inject constructor(
                     sourcePage = previous?.sourcePage,
                     currency = resolvedCurrency,
                     boundingBoxJson = previous?.boundingBoxJson,
+                    splitRatioOrAllocationFactor = resolvedFactor,
+                    fees = resolvedFees,
+                    taxes = resolvedTaxes,
+                    transferLinkId = previous?.transferLinkId,
+                    originalAcquisitionDate = previous?.originalAcquisitionDate,
                 )
                 if (previous == null) {
                     documentRepository.insertDraftTransaction(draft)
@@ -1027,6 +1043,9 @@ class ReviewViewModel @Inject constructor(
             quantityRaw = draft.quantity,
             priceRaw = draft.price,
             netAmountRaw = draft.netAmount,
+            feesRaw = draft.fees.orEmpty(),
+            taxesRaw = draft.taxes.orEmpty(),
+            splitFactorRaw = draft.splitRatioOrAllocationFactor.orEmpty(),
         )
     }
 
@@ -1066,6 +1085,7 @@ class ReviewViewModel @Inject constructor(
             TransactionType.REPAYMENT.name,
             TransactionType.SPLIT.name,
             TransactionType.BONUS.name,
+            TransactionType.MERGER.name,
             TransactionType.OTHER.name,
         )
     }

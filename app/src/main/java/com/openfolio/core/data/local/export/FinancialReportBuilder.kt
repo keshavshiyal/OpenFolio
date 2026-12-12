@@ -11,6 +11,7 @@ import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionStatus
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.domain.calculator.buildFxRateMap
+import com.openfolio.core.domain.calculator.buildHistoricalFxRateMap
 import com.openfolio.core.domain.calculator.toEngineAsset
 import com.openfolio.core.domain.calculator.toEngineTransaction
 import com.openfolio.core.domain.calculator.toEngineValuationPoint
@@ -89,6 +90,10 @@ data class CapitalGainsRow(
     val holdingThresholdDays: Long?,
     val currency: String,
     val broker: String,
+    val taxableGain: BigDecimal = realizedGain,
+    val estimatedTax: BigDecimal? = null,
+    val isProvisionalTax: Boolean = false,
+    val taxRuleVersion: String = "",
 )
 
 data class CapitalGainsReport(
@@ -103,6 +108,10 @@ data class CapitalGainsReport(
     val totalRealizedGain: BigDecimal,
     val dividendAndInterestIncome: BigDecimal,
     val rows: List<CapitalGainsRow>,
+    val vdaGainTotal: BigDecimal = BigDecimal.ZERO,
+    val vdaTaxableTotal: BigDecimal = BigDecimal.ZERO,
+    val estimatedTaxTotal: BigDecimal? = null,
+    val hasProvisionalTax: Boolean = false,
 )
 
 data class TransactionLedgerRow(
@@ -123,6 +132,9 @@ data class TransactionLedgerRow(
     val confidenceScore: Float?,
     val entrySource: String,
     val notes: String,
+    val splitRatioOrAllocationFactor: BigDecimal? = null,
+    val transferLinkId: String? = null,
+    val isIncomplete: Boolean = false,
 )
 
 data class TransactionLedgerReport(
@@ -176,6 +188,7 @@ class FinancialReportBuilder {
 
     fun evaluatePortfolio(snapshot: ReportInputSnapshot): PortfolioSummary {
         val fxMap = snapshot.fxRates.buildFxRateMap(snapshot.baseCurrency)
+        val historicalFxMap = snapshot.fxRates.buildHistoricalFxRateMap(snapshot.baseCurrency)
         return PortfolioValuationEngine.evaluatePortfolio(
             assets = snapshot.assets.map { it.toEngineAsset() },
             transactionsByAsset = snapshot.transactions.map { it.toEngineTransaction() }.groupBy { it.assetId },
@@ -183,6 +196,7 @@ class FinancialReportBuilder {
             fxRatesToBase = fxMap,
             baseCurrency = snapshot.baseCurrency,
             asOfDate = snapshot.asOfDate,
+            historicalFxRates = historicalFxMap,
         )
     }
 
@@ -267,6 +281,11 @@ class FinancialReportBuilder {
         var equityLtcg = BigDecimal.ZERO
         var nonEquityStcg = BigDecimal.ZERO
         var nonEquityLtcg = BigDecimal.ZERO
+        var vdaGainTotal = BigDecimal.ZERO
+        var vdaTaxableTotal = BigDecimal.ZERO
+        var estimatedTaxSum = BigDecimal.ZERO
+        var anyEstimatedTax = false
+        var hasProvisionalTax = false
         var incomeTotal = BigDecimal.ZERO
 
         val rows = buildList {
@@ -293,15 +312,33 @@ class FinancialReportBuilder {
                 val slices = detail.lotSlices
                 if (slices.isNotEmpty()) {
                     for (slice in slices) {
+                        val isVda = slice.taxTerm == TaxTerm.VDA_FLAT_30
                         val isLongTerm = slice.taxTerm == TaxTerm.LONG_TERM
-                        val stcg = if (!isLongTerm) slice.realizedGain else BigDecimal.ZERO
+                        val stcg = if (!isLongTerm && !isVda && slice.taxTerm != TaxTerm.EXEMPT) slice.realizedGain else BigDecimal.ZERO
                         val ltcg = if (isLongTerm) slice.realizedGain else BigDecimal.ZERO
-                        if (isEquity) {
+                        if (isVda) {
+                            vdaGainTotal = vdaGainTotal.add(slice.realizedGain)
+                            vdaTaxableTotal = vdaTaxableTotal.add(slice.taxableGain)
+                            nonEquityStcg = nonEquityStcg.add(slice.realizedGain)
+                        } else if (isEquity) {
                             equityStcg = equityStcg.add(stcg)
                             equityLtcg = equityLtcg.add(ltcg)
                         } else {
                             nonEquityStcg = nonEquityStcg.add(stcg)
                             nonEquityLtcg = nonEquityLtcg.add(ltcg)
+                        }
+                        slice.estimatedTax?.let {
+                            estimatedTaxSum = estimatedTaxSum.add(it)
+                            anyEstimatedTax = true
+                        }
+                        if (slice.isProvisionalTax) hasProvisionalTax = true
+
+                        val classification = when (slice.taxTerm) {
+                            TaxTerm.LONG_TERM -> "LTCG"
+                            TaxTerm.SHORT_TERM -> "STCG"
+                            TaxTerm.VDA_FLAT_30 -> "VDA_30%"
+                            TaxTerm.EXEMPT -> "EXEMPT"
+                            TaxTerm.UNKNOWN -> "UNKNOWN"
                         }
                         add(
                             CapitalGainsRow(
@@ -311,7 +348,7 @@ class FinancialReportBuilder {
                                 assetId = tx.assetId,
                                 assetName = asset?.displayName ?: tx.assetId,
                                 assetClassLabel = asset?.assetClass?.toDisplayTitle().orEmpty(),
-                                assetCategory = assetCategory,
+                                assetCategory = if (isVda) "VDA / Crypto" else assetCategory,
                                 taxRuleDescription = ruleDescription,
                                 quantitySold = slice.quantity,
                                 costBasis = slice.costBasis,
@@ -319,11 +356,15 @@ class FinancialReportBuilder {
                                 realizedGain = slice.realizedGain,
                                 stcgAmount = stcg,
                                 ltcgAmount = ltcg,
-                                classification = if (isLongTerm) "LTCG" else "STCG",
+                                classification = classification,
                                 holdingDays = slice.holdingDays,
                                 holdingThresholdDays = thresholdDays.takeIf { it != Long.MAX_VALUE },
                                 currency = tx.currency,
                                 broker = tx.broker.orEmpty(),
+                                taxableGain = slice.taxableGain,
+                                estimatedTax = slice.estimatedTax,
+                                isProvisionalTax = slice.isProvisionalTax,
+                                taxRuleVersion = slice.taxRuleVersion,
                             ),
                         )
                     }
@@ -344,7 +385,16 @@ class FinancialReportBuilder {
                         nonEquityStcg = nonEquityStcg.add(stcg)
                         nonEquityLtcg = nonEquityLtcg.add(ltcg)
                     }
+                    vdaGainTotal = vdaGainTotal.add(detail.vdaGain)
+                    vdaTaxableTotal = vdaTaxableTotal.add(detail.vdaTaxableGain)
+                    detail.estimatedTax?.let {
+                        estimatedTaxSum = estimatedTaxSum.add(it)
+                        anyEstimatedTax = true
+                    }
+                    if (detail.isProvisionalTax) hasProvisionalTax = true
+
                     val classification = when {
+                        detail.vdaGain.compareTo(BigDecimal.ZERO) != 0 -> "VDA_30%"
                         ltcg.compareTo(BigDecimal.ZERO) != 0 && stcg.compareTo(BigDecimal.ZERO) == 0 -> "LTCG"
                         stcg.compareTo(BigDecimal.ZERO) != 0 && ltcg.compareTo(BigDecimal.ZERO) == 0 -> "STCG"
                         else -> if (ltcg.abs() > stcg.abs()) "LTCG" else "STCG"
@@ -376,6 +426,10 @@ class FinancialReportBuilder {
                             holdingThresholdDays = thresholdDays.takeIf { it != Long.MAX_VALUE },
                             currency = tx.currency,
                             broker = tx.broker.orEmpty(),
+                            taxableGain = detail.taxableGain,
+                            estimatedTax = detail.estimatedTax,
+                            isProvisionalTax = detail.isProvisionalTax,
+                            taxRuleVersion = detail.taxRuleVersion,
                         ),
                     )
                 }
@@ -396,6 +450,10 @@ class FinancialReportBuilder {
             totalRealizedGain = totalStcg.add(totalLtcg).setScale(2, RoundingMode.HALF_UP),
             dividendAndInterestIncome = incomeTotal.setScale(2, RoundingMode.HALF_UP),
             rows = rows,
+            vdaGainTotal = vdaGainTotal.setScale(2, RoundingMode.HALF_UP),
+            vdaTaxableTotal = vdaTaxableTotal.setScale(2, RoundingMode.HALF_UP),
+            estimatedTaxTotal = if (anyEstimatedTax) estimatedTaxSum.setScale(2, RoundingMode.HALF_UP) else null,
+            hasProvisionalTax = hasProvisionalTax,
         )
     }
 
@@ -451,6 +509,9 @@ class FinancialReportBuilder {
                 confidenceScore = tx.confidence?.toFloat(),
                 entrySource = entrySource,
                 notes = tx.notes ?: tx.description.orEmpty(),
+                splitRatioOrAllocationFactor = tx.splitRatioOrAllocationFactor,
+                transferLinkId = tx.transferLinkId,
+                isIncomplete = tx.isIncomplete,
             )
         }
 

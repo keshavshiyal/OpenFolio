@@ -23,4 +23,7 @@ interface FxRateDao {
 
     @Query("SELECT * FROM fx_rate WHERE fromCurrency = :from AND toCurrency = :to ORDER BY rateDate DESC LIMIT 1")
     suspend fun getLatestRate(from: String, to: String): FxRateEntity?
+
+    @Query("SELECT * FROM fx_rate WHERE fromCurrency = :from AND toCurrency = :to AND rateDate <= :asOfEpochDay ORDER BY rateDate DESC, createdAt DESC LIMIT 1")
+    suspend fun getRateOnOrBefore(from: String, to: String, asOfEpochDay: Long): FxRateEntity?
 }

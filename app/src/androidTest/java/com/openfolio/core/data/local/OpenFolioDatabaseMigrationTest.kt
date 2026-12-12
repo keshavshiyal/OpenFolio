@@ -17,22 +17,28 @@ import org.junit.runner.RunWith
 class OpenFolioDatabaseMigrationTest {
 
     @Test
-    fun databaseUsesVersion1CleanBaselineSchema() {
-        assertEquals(1, OpenFolioDatabase.SCHEMA_VERSION)
-        assertEquals(0, OpenFolioDatabase.MIGRATIONS.size)
+    fun databaseUsesVersion3WithRegisteredMigrationsAndExecutesCleanly() {
+        assertEquals(3, OpenFolioDatabase.SCHEMA_VERSION)
+        assertEquals(2, OpenFolioDatabase.MIGRATIONS.size)
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val dbName = "schema_v1_test_${UUID.randomUUID()}.db"
+        val dbName = "schema_v3_test_${UUID.randomUUID()}.db"
         val factory = FrameworkSQLiteOpenHelperFactory()
         val config = SupportSQLiteOpenHelper.Configuration.builder(context)
             .name(dbName)
             .callback(
-                object : SupportSQLiteOpenHelper.Callback(OpenFolioDatabase.SCHEMA_VERSION) {
+                object : SupportSQLiteOpenHelper.Callback(1) {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         db.execSQL(
-                            "CREATE TABLE IF NOT EXISTS `account` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `type` TEXT NOT NULL, `institution` TEXT, `accountNumberEncrypted` TEXT, `currency` TEXT NOT NULL, PRIMARY KEY(`id`))",
+                            "CREATE TABLE IF NOT EXISTS `asset` (`id` TEXT NOT NULL, `assetClass` TEXT NOT NULL, `displayName` TEXT NOT NULL, `currency` TEXT NOT NULL, `totalQuantity` TEXT NOT NULL, `totalInvested` TEXT NOT NULL, `averageCost` TEXT NOT NULL, `realizedPnL` TEXT NOT NULL, `status` TEXT NOT NULL, `identifiersJson` TEXT NOT NULL, `detailsJson` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))",
                         )
                         db.execSQL(
-                            "INSERT INTO `account` (`id`, `name`, `type`, `institution`, `accountNumberEncrypted`, `currency`) VALUES ('default_manual', 'Manual Holdings', 'MANUAL', NULL, NULL, 'INR')",
+                            "CREATE TABLE IF NOT EXISTS `txn` (`id` TEXT NOT NULL, `accountId` TEXT NOT NULL, `assetId` TEXT NOT NULL, `type` TEXT NOT NULL, `tradeDate` INTEGER NOT NULL, `settlementDate` INTEGER, `quantity` TEXT, `unitPrice` TEXT, `grossAmount` TEXT NOT NULL, `fees` TEXT, `taxes` TEXT, `netAmount` TEXT NOT NULL, `currency` TEXT NOT NULL, `fxRate` TEXT, `baseCurrencyAmount` TEXT, `description` TEXT, `notes` TEXT, `fingerprint` TEXT NOT NULL, `externalRef` TEXT, `status` TEXT NOT NULL, `documentId` TEXT, `sourcePage` INTEGER, `confidence` REAL, `broker` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+                        )
+                        db.execSQL(
+                            "CREATE TABLE IF NOT EXISTS `draft_transactions` (`id` TEXT NOT NULL, `documentId` TEXT NOT NULL, `assetName` TEXT NOT NULL, `transactionType` TEXT NOT NULL, `quantity` TEXT NOT NULL, `price` TEXT NOT NULL, `netAmount` TEXT NOT NULL, `confidence` INTEGER NOT NULL, `isAccepted` INTEGER NOT NULL, `isManual` INTEGER NOT NULL DEFAULT 0, `fingerprint` TEXT NOT NULL DEFAULT '', `tradeDate` INTEGER, `assetClass` TEXT NOT NULL DEFAULT 'STOCK', `broker` TEXT DEFAULT NULL, `isin` TEXT DEFAULT NULL, `ticker` TEXT DEFAULT NULL, `sourcePage` INTEGER DEFAULT NULL, PRIMARY KEY(`id`))",
+                        )
+                        db.execSQL(
+                            "CREATE TABLE IF NOT EXISTS `column_mappings` (`id` TEXT NOT NULL, `brokerName` TEXT NOT NULL, `assetColumn` TEXT NOT NULL, `typeColumn` TEXT NOT NULL, `quantityColumn` TEXT NOT NULL, `priceColumn` TEXT NOT NULL, `amountColumn` TEXT NOT NULL, `dateColumn` TEXT NOT NULL, `headerRowNumber` INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(`id`))",
                         )
                     }
 
@@ -40,7 +46,13 @@ class OpenFolioDatabaseMigrationTest {
                         db: SupportSQLiteDatabase,
                         oldVersion: Int,
                         newVersion: Int,
-                    ) = Unit
+                    ) {
+                        OpenFolioDatabase.MIGRATIONS.forEach { migration ->
+                            if (migration.startVersion >= oldVersion && migration.endVersion <= newVersion) {
+                                migration.migrate(db)
+                            }
+                        }
+                    }
                 },
             )
             .build()
@@ -48,20 +60,25 @@ class OpenFolioDatabaseMigrationTest {
         val helper = factory.create(config)
         try {
             val db = helper.writableDatabase
-            val tableNames = mutableSetOf<String>()
-            db.query("SELECT name FROM sqlite_master WHERE type = 'table'").use { cursor ->
-                while (cursor.moveToNext()) {
-                    tableNames += cursor.getString(0)
-                }
-            }
+            OpenFolioDatabase.MIGRATION_1_2.migrate(db)
+            OpenFolioDatabase.MIGRATION_2_3.migrate(db)
 
-            assertTrue(tableNames.contains("account"))
-            db.query("SELECT id, name, currency FROM `account` WHERE id = 'default_manual'").use { cursor ->
-                assertTrue(cursor.moveToFirst())
-                assertEquals("default_manual", cursor.getString(0))
-                assertEquals("Manual Holdings", cursor.getString(1))
-                assertEquals("INR", cursor.getString(2))
+            val txnCols = mutableSetOf<String>()
+            db.query("PRAGMA table_info(`txn`)").use { cursor ->
+                val nameIdx = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) txnCols += cursor.getString(nameIdx)
             }
+            assertTrue(txnCols.contains("splitRatioOrAllocationFactor"))
+            assertTrue(txnCols.contains("transferLinkId"))
+            assertTrue(txnCols.contains("originalAcquisitionDate"))
+            assertTrue(txnCols.contains("isIncomplete"))
+
+            val mappingCols = mutableSetOf<String>()
+            db.query("PRAGMA table_info(`column_mappings`)").use { cursor ->
+                val nameIdx = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) mappingCols += cursor.getString(nameIdx)
+            }
+            assertTrue(mappingCols.contains("corporateActionFactorColumn"))
         } finally {
             helper.close()
             context.deleteDatabase(dbName)

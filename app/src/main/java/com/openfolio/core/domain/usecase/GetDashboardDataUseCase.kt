@@ -10,6 +10,7 @@ import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.domain.calculator.buildFxRateMap
+import com.openfolio.core.domain.calculator.buildHistoricalFxRateMap
 import com.openfolio.core.domain.calculator.toEngineAsset
 import com.openfolio.core.domain.calculator.toEngineAssetClass
 import com.openfolio.core.domain.calculator.toEngineTransaction
@@ -125,6 +126,7 @@ class GetDashboardDataUseCase @Inject constructor(
                 .map { it.toEngineValuationPoint() }
                 .groupBy { it.assetId }
             val fxMap = bundle.fxRates.buildFxRateMap(bundle.baseCurrency)
+            val historicalFxMap = bundle.fxRates.buildHistoricalFxRateMap(bundle.baseCurrency)
 
             val summary = PortfolioValuationEngine.evaluatePortfolio(
                 assets = engineAssets,
@@ -132,6 +134,7 @@ class GetDashboardDataUseCase @Inject constructor(
                 valuationsByAsset = engineValuationsByAsset,
                 fxRatesToBase = fxMap,
                 baseCurrency = bundle.baseCurrency,
+                historicalFxRates = historicalFxMap,
             )
 
             val assetsById = bundle.assets.associateBy { it.id }

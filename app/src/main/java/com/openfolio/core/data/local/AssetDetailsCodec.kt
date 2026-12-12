@@ -7,6 +7,7 @@ import com.openfolio.finance.model.CustomValuationMode
 import com.openfolio.finance.model.DayCountConvention
 import com.openfolio.finance.model.DepreciationMethod
 import com.openfolio.finance.model.FixedIncomeInstrumentType
+import com.openfolio.finance.model.MutualFundTaxCategory
 import com.openfolio.finance.model.WeightUnit
 import java.math.BigDecimal
 import java.time.LocalDate
@@ -30,6 +31,7 @@ object AssetDetailsCodec {
                 exitLoadPct = obj.optBigDecimal("exitLoadPct") ?: BigDecimal.ZERO,
                 longTermHoldingDaysOverride = obj.optLong("longTermHoldingDaysOverride", -1L).takeIf { it > 0L },
                 expectedAnnualReturnPct = obj.optBigDecimal("expectedAnnualReturnPct") ?: BigDecimal.ZERO,
+                taxCategory = obj.optEnum<MutualFundTaxCategory>("taxCategory"),
             )
             AssetClass.FD, AssetClass.RD, AssetClass.BOND -> {
                 val instType = obj.optEnum<FixedIncomeInstrumentType>("instrumentType")
@@ -119,6 +121,7 @@ object AssetDetailsCodec {
             AssetParameters.None -> return "{}"
             is AssetParameters.MutualFund -> {
                 obj.put("isDebtOrHybrid", parameters.isDebtOrHybrid)
+                parameters.taxCategory?.let { obj.put("taxCategory", it.name) }
                 if (parameters.lockInDays > 0L) obj.put("lockInDays", parameters.lockInDays)
                 if (parameters.exitLoadPct > BigDecimal.ZERO) obj.put("exitLoadPct", parameters.exitLoadPct.toPlainString())
                 parameters.longTermHoldingDaysOverride?.let { obj.put("longTermHoldingDaysOverride", it) }

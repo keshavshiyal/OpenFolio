@@ -106,6 +106,9 @@ interface AssetRepository {
         currency: String = "INR",
         fxRate: BigDecimal? = null,
         detailsJson: String? = null,
+        splitRatioOrAllocationFactor: BigDecimal? = null,
+        transferLinkId: String? = null,
+        originalAcquisitionDate: LocalDate? = null,
     ): TransactionEntity = recordManualTransaction(
         assetName = assetName,
         assetClass = assetClass,

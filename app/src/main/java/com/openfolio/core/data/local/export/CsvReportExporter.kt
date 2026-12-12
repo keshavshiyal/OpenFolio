@@ -11,6 +11,7 @@ import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.domain.calculator.FifoCostBasisCalculator
 import com.openfolio.core.domain.calculator.buildFxRateMap
+import com.openfolio.core.domain.calculator.buildHistoricalFxRateMap
 import com.openfolio.core.domain.calculator.toEngineAsset
 import com.openfolio.core.domain.calculator.toEngineTransaction
 import com.openfolio.core.domain.calculator.toEngineValuationPoint
@@ -154,6 +155,7 @@ class CsvReportExporterImpl @Inject constructor(
             valuationsByAsset = valuations.map { it.toEngineValuationPoint() }.groupBy { it.assetId },
             fxRatesToBase = fxRates.buildFxRateMap("INR"),
             baseCurrency = "INR",
+            historicalFxRates = fxRates.buildHistoricalFxRateMap("INR"),
         )
 
         val writer = BufferedWriter(OutputStreamWriter(outputStream, StandardCharsets.UTF_8))
@@ -324,6 +326,9 @@ class CsvReportExporterImpl @Inject constructor(
                             "Confidence",
                             "Status",
                             "Notes",
+                            "Corporate Action Factor",
+                            "Transfer Link ID",
+                            "Incomplete Flag",
                         ),
                     )
                     val sorted = transactions.sortedWith(
@@ -352,6 +357,9 @@ class CsvReportExporterImpl @Inject constructor(
                                 tx.confidence?.let { "${(it * 100).toInt()}%" }.orEmpty(),
                                 tx.status.name,
                                 tx.notes ?: tx.description.orEmpty(),
+                                tx.splitRatioOrAllocationFactor?.stripTrailingZeros()?.toPlainString().orEmpty(),
+                                tx.transferLinkId.orEmpty(),
+                                if (tx.isIncomplete) "YES" else "NO",
                             ),
                         )
                         rowCount++
@@ -672,6 +680,10 @@ class CsvReportExporterImpl @Inject constructor(
                             "Currency",
                             "Broker",
                             "Transaction ID",
+                            "Taxable Gain",
+                            "Estimated Tax",
+                            "Tax Rule Version",
+                            "Provisional",
                         ),
                     )
                     val inputSnapshot = ReportInputSnapshot(
@@ -704,6 +716,10 @@ class CsvReportExporterImpl @Inject constructor(
                                 row.currency,
                                 row.broker,
                                 row.transactionId,
+                                formatMoney(row.taxableGain),
+                                row.estimatedTax?.let(::formatMoney).orEmpty(),
+                                row.taxRuleVersion,
+                                if (row.isProvisionalTax) "YES" else "NO",
                             ),
                         )
                         rowCount++

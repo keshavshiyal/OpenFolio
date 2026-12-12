@@ -20,6 +20,7 @@ import com.openfolio.core.data.remote.market.AmfiNavIndexStore
 import com.openfolio.core.data.remote.market.AmfiSchemeQuote
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.domain.calculator.buildFxRateMap
+import com.openfolio.core.domain.calculator.buildHistoricalFxRateMap
 import com.openfolio.core.domain.calculator.toEngineAsset
 import com.openfolio.core.domain.calculator.toEngineTransaction
 import com.openfolio.core.domain.calculator.toEngineValuationPoint
@@ -184,18 +185,21 @@ class AssetDetailViewModel @Inject constructor(
             combine(dataFlow, actionFlow) { data, action ->
                 val asset = data.asset
                 val fxMap = data.fxRates.buildFxRateMap(data.baseCurrency)
+                val historicalFxMap = data.fxRates.buildHistoricalFxRateMap(data.baseCurrency)
                 val confirmedTransactions = data.transactions.filter { it.status != TransactionStatus.DRAFT }
                 val summary = asset?.let {
                     val fxRate = if (it.currency.equals(data.baseCurrency, ignoreCase = true)) {
                         BigDecimal.ONE
                     } else {
-                        fxMap[it.currency.uppercase()] ?: BigDecimal.ONE
+                        fxMap[it.currency.uppercase()]
                     }
                     PortfolioValuationEngine.evaluateAsset(
                         asset = it.toEngineAsset(),
                         transactions = confirmedTransactions.map { tx -> tx.toEngineTransaction() },
                         valuations = data.valuations.map { valPt -> valPt.toEngineValuationPoint() },
                         fxRateToBase = fxRate,
+                        baseCurrency = data.baseCurrency,
+                        historicalFxRates = historicalFxMap,
                     )
                 }
                 val currentValue = summary?.let { s ->

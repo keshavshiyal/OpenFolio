@@ -192,4 +192,74 @@ class FinancialReportBuilderTest {
         assertTrue(LegalNotices.PDF_FOOTER_DISCLAIMER.contains("not liable"))
         assertTrue(LegalNotices.AS_IS_DISCLAIMER_TEXT.contains("informational purposes only"))
     }
+
+    @Test
+    fun capitalGainsReportSeparatesCryptoVdaSec115BbhTaxAndUnknownBondProvisionalAndSplitFactor() {
+        val asOf = LocalDate.of(2025, 2, 1)
+
+        val cryptoAsset = AssetEntity(id = "btc_1", assetClass = AssetClass.CRYPTO, displayName = "Bitcoin", currency = "INR")
+        val unknownBond = AssetEntity(id = "bond_u", assetClass = AssetClass.BOND, displayName = "mystery bond", currency = "INR", detailsJson = "{}")
+        val equityAsset = AssetEntity(id = "eq_s", assetClass = AssetClass.STOCK, displayName = "Split Corp", currency = "INR")
+
+        val txns = listOf(
+            TransactionEntity(
+                id = "c_b1", accountId = "acc-1", assetId = "btc_1", type = TransactionType.BUY,
+                tradeDate = LocalDate.of(2024, 1, 1), quantity = BigDecimal("1"), unitPrice = BigDecimal("20000"),
+                grossAmount = BigDecimal("20000"), netAmount = BigDecimal("20000"), currency = "INR", fingerprint = "cb1", status = TransactionStatus.CONFIRMED,
+            ),
+            TransactionEntity(
+                id = "c_b2", accountId = "acc-1", assetId = "btc_1", type = TransactionType.BUY,
+                tradeDate = LocalDate.of(2024, 2, 1), quantity = BigDecimal("1"), unitPrice = BigDecimal("30000"),
+                grossAmount = BigDecimal("30000"), netAmount = BigDecimal("30000"), currency = "INR", fingerprint = "cb2", status = TransactionStatus.CONFIRMED,
+            ),
+            TransactionEntity(
+                id = "c_s1", accountId = "acc-1", assetId = "btc_1", type = TransactionType.SELL,
+                tradeDate = LocalDate.of(2024, 6, 1), quantity = BigDecimal("1"), unitPrice = BigDecimal("30000"),
+                grossAmount = BigDecimal("30000"), netAmount = BigDecimal("30000"), currency = "INR", fingerprint = "cs1", status = TransactionStatus.CONFIRMED,
+            ),
+            TransactionEntity(
+                id = "c_s2", accountId = "acc-1", assetId = "btc_1", type = TransactionType.SELL,
+                tradeDate = LocalDate.of(2024, 7, 1), quantity = BigDecimal("1"), unitPrice = BigDecimal("26000"),
+                grossAmount = BigDecimal("26000"), netAmount = BigDecimal("26000"), currency = "INR", fingerprint = "cs2", status = TransactionStatus.CONFIRMED,
+            ),
+            TransactionEntity(
+                id = "b_buy", accountId = "acc-1", assetId = "bond_u", type = TransactionType.BUY,
+                tradeDate = LocalDate.of(2024, 1, 1), quantity = BigDecimal("10"), unitPrice = BigDecimal("1000"),
+                grossAmount = BigDecimal("10000"), netAmount = BigDecimal("10000"), currency = "INR", fingerprint = "bb1", status = TransactionStatus.CONFIRMED,
+            ),
+            TransactionEntity(
+                id = "b_sell", accountId = "acc-1", assetId = "bond_u", type = TransactionType.SELL,
+                tradeDate = LocalDate.of(2024, 10, 1), quantity = BigDecimal("10"), unitPrice = BigDecimal("1100"),
+                grossAmount = BigDecimal("11000"), netAmount = BigDecimal("11000"), currency = "INR", fingerprint = "bs1", status = TransactionStatus.CONFIRMED,
+            ),
+            TransactionEntity(
+                id = "eq_split", accountId = "acc-1", assetId = "eq_s", type = TransactionType.SPLIT,
+                tradeDate = LocalDate.of(2024, 5, 1), quantity = BigDecimal.ZERO, unitPrice = BigDecimal.ZERO,
+                grossAmount = BigDecimal.ZERO, netAmount = BigDecimal.ZERO, currency = "INR", fingerprint = "sp1", status = TransactionStatus.CONFIRMED,
+                splitRatioOrAllocationFactor = BigDecimal("2"),
+            ),
+        )
+
+        val snapshot = ReportInputSnapshot(
+            assets = listOf(cryptoAsset, unknownBond, equityAsset),
+            transactions = txns,
+            valuations = emptyList(),
+            fxRates = emptyList(),
+            documentsById = emptyMap(),
+            baseCurrency = "INR",
+            asOfDate = asOf,
+        )
+        val portfolio = builder.evaluatePortfolio(snapshot)
+        assertTrue(portfolio.hasProvisionalData)
+
+        val cg = builder.buildCapitalGainsReport(snapshot, portfolio)
+        assertEquals(0, BigDecimal("6000.00").compareTo(cg.vdaGainTotal))
+        assertEquals(0, BigDecimal("10000.00").compareTo(cg.vdaTaxableTotal))
+        assertEquals(0, BigDecimal("3000.00").compareTo(cg.estimatedTaxTotal!!))
+        assertTrue(cg.hasProvisionalTax)
+
+        val ledger = builder.buildTransactionLedger(snapshot)
+        val splitRow = ledger.rows.first { it.transactionId == "eq_split" }
+        assertEquals(0, BigDecimal("2").compareTo(splitRow.splitRatioOrAllocationFactor!!))
+    }
 }

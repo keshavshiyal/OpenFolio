@@ -100,8 +100,9 @@ class GeminiAiProviderTest {
         assertEquals(1, results.size)
         assertEquals("Gold ETF", results[0].assetName)
         assertEquals("BUY", results[0].transactionType)
-        assertEquals("1", results[0].quantity)
+        assertEquals("0", results[0].quantity)
         assertEquals("0", results[0].price)
+        assertTrue(results[0].confidence <= 65)
         assertNull(results[0].tradeDate)
     }
 
@@ -832,7 +833,7 @@ class GeminiAiProviderTest {
 
         val malformedDraft = result.drafts[1]
         assertEquals("OTHER", malformedDraft.transactionType)
-        assertEquals("1", malformedDraft.quantity)
+        assertEquals("0", malformedDraft.quantity)
         assertEquals("0", malformedDraft.price)
         assertEquals("-2500.50", malformedDraft.netAmount)
         assertEquals(65, malformedDraft.confidence)
@@ -993,5 +994,38 @@ class GeminiAiProviderTest {
         )
         assertTrue(failRes.isFailure)
         assertTrue(failDelays.isEmpty())
+    }
+
+    @Test
+    fun parseJsonResponseExtractsCorporateActionFactorFeesTaxesAndDerivesQtyFromGross() {
+        val json = """
+            {
+              "transactions": [
+                {
+                  "assetName": "Infosys Ltd",
+                  "transactionType": "SPLIT",
+                  "splitRatioOrAllocationFactor": "2",
+                  "tradeDate": "2024-05-01"
+                },
+                {
+                  "assetName": "TCS Ltd",
+                  "transactionType": "BUY",
+                  "price": "100",
+                  "fees": "20",
+                  "taxes": "5",
+                  "netAmount": "1025",
+                  "tradeDate": "2024-06-01"
+                }
+              ]
+            }
+        """.trimIndent()
+        val drafts = provider.parseJsonResponse(json, "doc-corp-gross")
+        assertEquals(2, drafts.size)
+        assertEquals("SPLIT", drafts[0].transactionType)
+        assertEquals("2", drafts[0].splitRatioOrAllocationFactor)
+        assertEquals("BUY", drafts[1].transactionType)
+        assertEquals("20", drafts[1].fees)
+        assertEquals("5", drafts[1].taxes)
+        assertEquals("10", drafts[1].quantity)
     }
 }

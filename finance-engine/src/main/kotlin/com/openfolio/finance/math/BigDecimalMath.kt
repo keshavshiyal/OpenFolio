@@ -100,9 +100,11 @@ object BigDecimalMath {
      */
     fun exp(x: BigDecimal): BigDecimal {
         if (x.compareTo(ZERO) == 0) return ONE
-        val kBd = x.divide(LN2, 0, RoundingMode.HALF_EVEN)
+        if (x <= BigDecimal("-100")) return ZERO
+        val clampedX = if (x > BigDecimal("100")) BigDecimal("100") else x
+        val kBd = clampedX.divide(LN2, 0, RoundingMode.HALF_EVEN)
         val k = kBd.toInt()
-        val r = x.subtract(LN2.multiply(BigDecimal.valueOf(k.toLong()), CALC_CONTEXT), CALC_CONTEXT)
+        val r = clampedX.subtract(LN2.multiply(BigDecimal.valueOf(k.toLong()), CALC_CONTEXT), CALC_CONTEXT)
 
         var sum = ONE
         var term = ONE

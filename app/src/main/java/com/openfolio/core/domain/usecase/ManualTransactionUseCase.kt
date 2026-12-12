@@ -14,7 +14,13 @@ class ManualTransactionUseCase @Inject constructor(
     private val assetRepository: AssetRepository,
 ) {
     suspend operator fun invoke(input: ManualTransactionInput): Result<Unit> = runSuspendCatching {
-        if (input.currency == "INR" && input.fxRate == null && input.detailsJson == null) {
+        val hasExtendedDetails = input.currency != "INR" ||
+            input.fxRate != null ||
+            input.detailsJson != null ||
+            input.splitRatioOrAllocationFactor != null ||
+            !input.transferLinkId.isNullOrBlank() ||
+            input.originalAcquisitionDate != null
+        if (!hasExtendedDetails) {
             assetRepository.recordManualTransaction(
                 assetName = input.assetName,
                 assetClass = input.assetClass,
@@ -48,6 +54,9 @@ class ManualTransactionUseCase @Inject constructor(
                 currency = input.currency,
                 fxRate = input.fxRate,
                 detailsJson = input.detailsJson,
+                splitRatioOrAllocationFactor = input.splitRatioOrAllocationFactor,
+                transferLinkId = input.transferLinkId,
+                originalAcquisitionDate = input.originalAcquisitionDate,
             )
         }
         Unit

@@ -11,6 +11,7 @@ import com.openfolio.finance.engine.PortfolioValuationEngine
 import com.openfolio.finance.model.AssetValuationSummary
 import java.math.BigDecimal
 import java.time.LocalDate
+import java.util.NavigableMap
 
 data class RecalculationResult(
     val assetId: String,
@@ -41,8 +42,9 @@ object FifoCostBasisCalculator {
         transactions: List<TransactionEntity>,
         valuations: List<AssetValuationEntity> = emptyList(),
         asOfDate: LocalDate = LocalDate.now(),
-        fxRateToBase: BigDecimal = BigDecimal.ONE,
+        fxRateToBase: BigDecimal? = null,
         allowSnapshotFallback: Boolean = true,
+        historicalFxRates: Map<String, NavigableMap<LocalDate, BigDecimal>> = emptyMap(),
     ): RecalculationResult {
         val activeTransactions = transactions.filter {
             it.status != com.openfolio.core.data.local.entity.TransactionStatus.DRAFT
@@ -64,6 +66,7 @@ object FifoCostBasisCalculator {
             valuations = valuations.map { it.toEngineValuationPoint() },
             asOfDate = asOfDate,
             fxRateToBase = fxRateToBase,
+            historicalFxRates = historicalFxRates,
         )
         return RecalculationResult(
             assetId = asset.id,
@@ -105,6 +108,7 @@ object FifoCostBasisCalculator {
     fun calculateTransactionGainsDetailed(
         transactions: List<TransactionEntity>,
         assetsById: Map<String, AssetEntity> = emptyMap(),
+        historicalFxRates: Map<String, NavigableMap<LocalDate, BigDecimal>> = emptyMap(),
     ): TransactionGainResult {
         val activeTxns = transactions.filter {
             it.status != com.openfolio.core.data.local.entity.TransactionStatus.DRAFT
@@ -116,6 +120,40 @@ object FifoCostBasisCalculator {
         val unmatched = mutableSetOf<String>()
         val selfTransfers = mutableSetOf<String>()
 
+        val hasCrossAssetTransfers = activeTxns.any { !it.transferLinkId.isNullOrBlank() }
+        if (hasCrossAssetTransfers) {
+            val grouped = activeTxns.groupBy { it.assetId }
+            val engineAssets = grouped.keys.map { assetId ->
+                (assetsById[assetId] ?: AssetEntity(
+                    id = assetId,
+                    assetClass = AssetClass.STOCK,
+                    displayName = assetId,
+                )).toEngineAsset()
+            }
+            val portfolio = PortfolioValuationEngine.evaluatePortfolio(
+                assets = engineAssets,
+                transactionsByAsset = grouped.mapValues { (_, list) -> list.map { it.toEngineTransaction() } },
+                includeAnalytics = false,
+                historicalFxRates = historicalFxRates,
+            )
+            for ((assetId, assetTxns) in grouped) {
+                val summary = portfolio.assetSummaries[assetId] ?: continue
+                for ((txnId, detail) in summary.transactionGains) {
+                    gains[txnId] = detail.realizedGain
+                    if (detail.hasUnknownCostBasis) unmatched.add(txnId)
+                    if (detail.isSelfTransfer) selfTransfers.add(txnId)
+                }
+                if (summary.transactionGains.isEmpty()) {
+                    for (tx in assetTxns) {
+                        if (tx.type == TransactionType.SELL && summary.realizedPnL.compareTo(BigDecimal.ZERO) != 0) {
+                            gains[tx.id] = summary.realizedPnL
+                        }
+                    }
+                }
+            }
+            return TransactionGainResult(gains, unmatched, selfTransfers)
+        }
+
         for ((assetId, assetTxns) in activeTxns.groupBy { it.assetId }) {
             val asset = assetsById[assetId] ?: AssetEntity(
                 id = assetId,
@@ -125,6 +163,7 @@ object FifoCostBasisCalculator {
             val summary = PortfolioValuationEngine.evaluateAsset(
                 asset = asset.toEngineAsset(),
                 transactions = assetTxns.map { it.toEngineTransaction() },
+                historicalFxRates = historicalFxRates,
             )
             for ((txnId, detail) in summary.transactionGains) {
                 gains[txnId] = detail.realizedGain

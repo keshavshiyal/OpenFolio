@@ -39,6 +39,11 @@ data class DraftTransactionEntity(
     @ColumnInfo(defaultValue = "NULL") val sourcePage: Int? = null,
     @ColumnInfo(defaultValue = "'INR'") val currency: String = "INR",
     @ColumnInfo(defaultValue = "NULL") val boundingBoxJson: String? = null,
+    @ColumnInfo(defaultValue = "NULL") val splitRatioOrAllocationFactor: String? = null,
+    @ColumnInfo(defaultValue = "NULL") val fees: String? = null,
+    @ColumnInfo(defaultValue = "NULL") val taxes: String? = null,
+    @ColumnInfo(defaultValue = "NULL") val transferLinkId: String? = null,
+    @ColumnInfo(defaultValue = "NULL") val originalAcquisitionDate: Long? = null,
 ) {
     init {
         require(confidence in 0..100) { "Confidence must be between 0 and 100." }

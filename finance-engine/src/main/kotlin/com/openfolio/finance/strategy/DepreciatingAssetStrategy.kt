@@ -29,7 +29,60 @@ class DepreciatingAssetStrategy : AssetCalculationStrategy {
         marketQuote: MarketQuote?,
         asOfDate: LocalDate,
         fxRateToBase: BigDecimal,
+    ): AssetValuationSummary = calculate(
+        asset = asset,
+        transactions = transactions,
+        valuations = valuations,
+        marketQuote = marketQuote,
+        asOfDate = asOfDate,
+        context = EvaluationContext(
+            baseCurrency = "INR",
+            fxRateToBase = fxRateToBase,
+            includeAnalytics = true,
+        ),
+    )
+
+    override fun calculate(
+        asset: EngineAsset,
+        transactions: List<EngineTransaction>,
+        valuations: List<EngineValuationPoint>,
+        marketQuote: MarketQuote?,
+        asOfDate: LocalDate,
+        fxRateToBase: BigDecimal,
+        includeAnalytics: Boolean,
+    ): AssetValuationSummary = calculate(
+        asset = asset,
+        transactions = transactions,
+        valuations = valuations,
+        marketQuote = marketQuote,
+        asOfDate = asOfDate,
+        context = EvaluationContext(
+            baseCurrency = "INR",
+            fxRateToBase = fxRateToBase,
+            includeAnalytics = includeAnalytics,
+        ),
+    )
+
+    override fun calculate(
+        asset: EngineAsset,
+        transactions: List<EngineTransaction>,
+        valuations: List<EngineValuationPoint>,
+        marketQuote: MarketQuote?,
+        asOfDate: LocalDate,
+        context: EvaluationContext,
     ): AssetValuationSummary {
+        val warnings = mutableListOf<String>()
+        val fxResolution = StrategySupport.resolveFxAndValidateQuote(
+            asset = asset,
+            marketQuote = marketQuote,
+            asOfDate = asOfDate,
+            context = context,
+            warnings = warnings,
+        )
+        val isFxUnresolved = fxResolution.isFxUnresolved
+        val effectiveFx = fxResolution.effectiveFx ?: BigDecimal.ZERO
+        val validatedQuote = fxResolution.validatedQuote
+
         val vehicleParams = asset.parameters as? AssetParameters.Vehicle
         val customParams = asset.parameters as? AssetParameters.Custom
         val relevantTxns = transactions
@@ -75,11 +128,11 @@ class DepreciatingAssetStrategy : AssetCalculationStrategy {
                 method = ValuationMethod.DEPRECIATION_MODEL
                 currentValue = BigDecimal.ZERO
             }
-            marketQuote != null && marketQuote.unitPrice > BigDecimal.ZERO -> {
+            validatedQuote != null && validatedQuote.unitPrice > BigDecimal.ZERO -> {
                 method = ValuationMethod.MARKET_QUOTE
-                currentValue = marketQuote.unitPrice.setScale(2, RoundingMode.HALF_UP)
-                priceSource = marketQuote.source
-                priceUpdatedAt = marketQuote.asOfTimestampMillis
+                currentValue = validatedQuote.unitPrice.setScale(2, RoundingMode.HALF_UP)
+                priceSource = validatedQuote.source
+                priceUpdatedAt = validatedQuote.asOfTimestampMillis
             }
             latestVal != null && latestVal.totalValue > BigDecimal.ZERO -> {
                 method = ValuationMethod.APPRAISAL
@@ -147,29 +200,29 @@ class DepreciatingAssetStrategy : AssetCalculationStrategy {
             valuationMethod = method,
             isLiability = false,
             currency = asset.currency,
-            fxRateToBase = fxRateToBase,
+            fxRateToBase = effectiveFx,
             totalQuantity = if (isSold) BigDecimal.ZERO else BigDecimal.ONE,
             totalInvested = finalInvested,
-            totalInvestedBase = finalInvested.multiply(fxRateToBase).setScale(2, RoundingMode.HALF_UP),
+            totalInvestedBase = if (isFxUnresolved) BigDecimal.ZERO else finalInvested.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP),
             averageCost = finalInvested,
             currentUnitPrice = currentValue,
             currentValue = currentValue,
-            currentValueBase = currentValue.multiply(fxRateToBase).setScale(2, RoundingMode.HALF_UP),
+            currentValueBase = if (isFxUnresolved) BigDecimal.ZERO else currentValue.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP),
             hasMarketOrAppraisedValue = method != ValuationMethod.COST_BASIS_FALLBACK,
             unrealizedPnL = unrealizedPnL,
-            unrealizedPnLBase = unrealizedPnL?.multiply(fxRateToBase)?.setScale(2, RoundingMode.HALF_UP),
+            unrealizedPnLBase = if (isFxUnresolved) null else unrealizedPnL?.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT)?.setScale(2, RoundingMode.HALF_UP),
             unrealizedPnLPercent = unrealizedPnL?.let { BigDecimalMath.ratioPercent(it, finalInvested) },
             dayChangeAmount = null,
             dayChangeAmountBase = null,
             dayChangePercent = null,
             realizedPnL = realizedPnL,
-            realizedPnLBase = realizedPnL.multiply(fxRateToBase).setScale(2, RoundingMode.HALF_UP),
+            realizedPnLBase = if (isFxUnresolved) BigDecimal.ZERO else realizedPnL.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP),
             totalIncome = BigDecimal.ZERO,
             totalIncomeBase = BigDecimal.ZERO,
             totalCharges = totalCharges,
-            totalChargesBase = totalCharges.multiply(fxRateToBase).setScale(2, RoundingMode.HALF_UP),
+            totalChargesBase = if (isFxUnresolved) BigDecimal.ZERO else totalCharges.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP),
             netTotalReturn = netReturn,
-            netTotalReturnBase = netReturn.multiply(fxRateToBase).setScale(2, RoundingMode.HALF_UP),
+            netTotalReturnBase = if (isFxUnresolved) BigDecimal.ZERO else netReturn.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP),
             netTotalReturnPercent = if (totalCost > BigDecimal.ZERO) BigDecimalMath.ratioPercent(netReturn, totalCost) else null,
             xirrPercent = null,
             cagrPercent = null,
@@ -186,6 +239,8 @@ class DepreciatingAssetStrategy : AssetCalculationStrategy {
                 finalInvested > BigDecimal.ZERO -> EngineAssetStatus.ACTIVE
                 else -> EngineAssetStatus.CLOSED
             },
+            warnings = warnings.distinct(),
+            isFxUnresolved = isFxUnresolved,
         )
     }
 

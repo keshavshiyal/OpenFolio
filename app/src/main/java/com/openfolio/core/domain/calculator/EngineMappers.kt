@@ -18,6 +18,9 @@ import com.openfolio.finance.model.EngineTransactionType
 import com.openfolio.finance.model.EngineValuationPoint
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.time.LocalDate
+import java.util.NavigableMap
+import java.util.TreeMap
 
 fun AssetClass.toEngineAssetClass(): EngineAssetClass = when (this) {
     AssetClass.STOCK -> EngineAssetClass.STOCK
@@ -137,8 +140,12 @@ fun TransactionEntity.toEngineTransaction(): EngineTransaction = EngineTransacti
     fxRate = fxRate,
     baseCurrencyAmount = baseCurrencyAmount,
     isSelfTransfer = type == TransactionType.TRANSFER_OUT ||
-        (type == TransactionType.TRANSFER_IN && netAmount.compareTo(BigDecimal.ZERO) == 0),
+        (type == TransactionType.TRANSFER_IN && (!transferLinkId.isNullOrBlank() || netAmount.compareTo(BigDecimal.ZERO) == 0)),
+    splitRatioOrAllocationFactor = splitRatioOrAllocationFactor,
     createdAt = createdAt,
+    transferLinkId = transferLinkId,
+    originalAcquisitionDate = originalAcquisitionDate,
+    isIncomplete = isIncomplete,
 )
 
 fun AssetValuationEntity.toEngineValuationPoint(): EngineValuationPoint = EngineValuationPoint(
@@ -169,14 +176,32 @@ fun List<FxRateEntity>.buildFxRateMap(baseCurrency: String): Map<String, BigDeci
     val target = baseCurrency.trim().uppercase()
     val result = mutableMapOf<String, BigDecimal>()
     result[target] = BigDecimal.ONE
-    for (entry in this) {
+    val ordered = sortedWith(compareByDescending<FxRateEntity> { it.rateDate }.thenByDescending { it.createdAt })
+    for (entry in ordered) {
         val from = entry.fromCurrency.trim().uppercase()
         val to = entry.toCurrency.trim().uppercase()
         if (entry.rate <= BigDecimal.ZERO) continue
         if (to == target && from !in result) {
             result[from] = entry.rate
         } else if (from == target && to !in result) {
-            result[to] = BigDecimal.ONE.divide(entry.rate, 8, RoundingMode.HALF_UP)
+            result[to] = BigDecimal.ONE.divide(entry.rate, 12, RoundingMode.HALF_UP)
+        }
+    }
+    return result
+}
+
+fun List<FxRateEntity>.buildHistoricalFxRateMap(baseCurrency: String): Map<String, NavigableMap<LocalDate, BigDecimal>> {
+    val target = baseCurrency.trim().uppercase()
+    val result = mutableMapOf<String, TreeMap<LocalDate, BigDecimal>>()
+    val ordered = sortedWith(compareBy<FxRateEntity> { it.rateDate }.thenBy { it.createdAt })
+    for (entry in ordered) {
+        val from = entry.fromCurrency.trim().uppercase()
+        val to = entry.toCurrency.trim().uppercase()
+        if (entry.rate <= BigDecimal.ZERO) continue
+        if (to == target && from != target) {
+            result.getOrPut(from) { TreeMap() }[entry.rateDate] = entry.rate
+        } else if (from == target && to != target) {
+            result.getOrPut(to) { TreeMap() }[entry.rateDate] = BigDecimal.ONE.divide(entry.rate, 12, RoundingMode.HALF_UP)
         }
     }
     return result

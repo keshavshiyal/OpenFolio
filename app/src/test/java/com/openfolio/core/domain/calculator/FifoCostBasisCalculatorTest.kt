@@ -1,5 +1,7 @@
 package com.openfolio.core.domain.calculator
 
+import com.openfolio.core.data.local.entity.AssetClass
+import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
 import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionStatus
@@ -419,5 +421,52 @@ class FifoCostBasisCalculatorTest {
         assertEquals(0, BigDecimal("500.00").compareTo(result.totalInvested))
         assertEquals(0, BigDecimal("50.0000").compareTo(result.averageCost))
         assertEquals(0, BigDecimal("300.00").compareTo(result.realizedPnL))
+    }
+
+    @Test
+    fun fifoCrossAssetTransferLinkingViaTransferLinkIdPreservesAcquisitionDateAndCostBasis() {
+        val assetA = AssetEntity(id = "broker_a_rel", assetClass = AssetClass.STOCK, displayName = "Reliance A")
+        val assetB = AssetEntity(id = "broker_b_rel", assetClass = AssetClass.STOCK, displayName = "Reliance B")
+
+        val buyA = createTxn(
+            id = "buy_a",
+            type = TransactionType.BUY,
+            tradeDate = LocalDate.of(2020, 1, 10),
+            quantity = BigDecimal("10"),
+            unitPrice = BigDecimal("1000"),
+            netAmount = BigDecimal("10000"),
+        ).copy(assetId = assetA.id, accountId = "zerodha")
+        val xferOut = createTxn(
+            id = "xfer_out",
+            type = TransactionType.TRANSFER_OUT,
+            tradeDate = LocalDate.of(2023, 6, 1),
+            quantity = BigDecimal("10"),
+            unitPrice = BigDecimal.ZERO,
+            netAmount = BigDecimal.ZERO,
+        ).copy(assetId = assetA.id, accountId = "zerodha", transferLinkId = "xfer_pair_1")
+        val xferIn = createTxn(
+            id = "xfer_in",
+            type = TransactionType.TRANSFER_IN,
+            tradeDate = LocalDate.of(2023, 6, 1),
+            quantity = BigDecimal("10"),
+            unitPrice = BigDecimal.ZERO,
+            netAmount = BigDecimal.ZERO,
+        ).copy(assetId = assetB.id, accountId = "groww", transferLinkId = "xfer_pair_1")
+        val sellB = createTxn(
+            id = "sell_b",
+            type = TransactionType.SELL,
+            tradeDate = LocalDate.of(2024, 3, 1),
+            quantity = BigDecimal("10"),
+            unitPrice = BigDecimal("1600"),
+            netAmount = BigDecimal("16000"),
+        ).copy(assetId = assetB.id, accountId = "groww")
+
+        val result = FifoCostBasisCalculator.calculateTransactionGainsDetailed(
+            transactions = listOf(buyA, xferOut, xferIn, sellB),
+            assetsById = mapOf(assetA.id to assetA, assetB.id to assetB),
+        )
+        assertTrue(result.selfTransferTransactionIds.contains("xfer_out"))
+        assertEquals(0, BigDecimal.ZERO.compareTo(result.gainsByTransactionId["xfer_out"]!!))
+        assertEquals(0, BigDecimal("6000.00").compareTo(result.gainsByTransactionId["sell_b"]!!))
     }
 }

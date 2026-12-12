@@ -70,7 +70,39 @@ fun EditTransactionDialog(
     var taxesText by rememberSaveable(transaction.id) {
         mutableStateOf(transaction.taxes?.stripTrailingZeros()?.toPlainString() ?: "0")
     }
+    var splitFactorText by rememberSaveable(transaction.id) {
+        mutableStateOf(transaction.splitRatioOrAllocationFactor?.stripTrailingZeros()?.toPlainString().orEmpty())
+    }
+    var transferLinkIdText by rememberSaveable(transaction.id) {
+        mutableStateOf(transaction.transferLinkId.orEmpty())
+    }
+    var origAcqDateText by rememberSaveable(transaction.id) {
+        mutableStateOf(transaction.originalAcquisitionDate?.toString().orEmpty())
+    }
     var brokerText by rememberSaveable(transaction.id) { mutableStateOf(transaction.broker.orEmpty()) }
+
+    fun recomputeEditNet(
+        qText: String = quantityText,
+        pText: String = unitPriceText,
+        fText: String = feesText,
+        tText: String = taxesText,
+        txType: TransactionType = selectedType,
+    ) {
+        val qty = qText.toBigDecimalOrNull() ?: return
+        val price = pText.toBigDecimalOrNull() ?: return
+        if (qty <= BigDecimal.ZERO || price <= BigDecimal.ZERO) return
+        val fees = fText.toBigDecimalOrNull() ?: BigDecimal.ZERO
+        val taxes = tText.toBigDecimalOrNull() ?: BigDecimal.ZERO
+        val gross = qty.multiply(price)
+        val computedNet = when (txType) {
+            TransactionType.BUY, TransactionType.REINVESTMENT, TransactionType.TRANSFER_IN ->
+                gross.add(fees).add(taxes)
+            TransactionType.SELL, TransactionType.TRANSFER_OUT ->
+                gross.subtract(fees).subtract(taxes).max(BigDecimal.ZERO)
+            else -> gross
+        }
+        netAmountText = computedNet.setScale(2, RoundingMode.HALF_UP).toPlainString()
+    }
     var notesText by rememberSaveable(transaction.id) { mutableStateOf(transaction.notes ?: "") }
     var errorMessage by rememberSaveable(transaction.id) { mutableStateOf<String?>(null) }
 
@@ -157,11 +189,7 @@ fun EditTransactionDialog(
                     value = quantityText,
                     onValueChange = { newQty ->
                         quantityText = newQty
-                        val qty = newQty.toBigDecimalOrNull()
-                        val price = unitPriceText.toBigDecimalOrNull()
-                        if (qty != null && price != null) {
-                            netAmountText = qty.multiply(price).setScale(2, RoundingMode.HALF_UP).toPlainString()
-                        }
+                        recomputeEditNet(qText = newQty)
                     },
                     label = { Text("Quantity") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -175,11 +203,7 @@ fun EditTransactionDialog(
                     value = unitPriceText,
                     onValueChange = { newPrice ->
                         unitPriceText = newPrice
-                        val qty = quantityText.toBigDecimalOrNull()
-                        val price = newPrice.toBigDecimalOrNull()
-                        if (qty != null && price != null) {
-                            netAmountText = qty.multiply(price).setScale(2, RoundingMode.HALF_UP).toPlainString()
-                        }
+                        recomputeEditNet(pText = newPrice)
                     },
                     label = { Text("Unit Price ($currencySymbol)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -202,7 +226,10 @@ fun EditTransactionDialog(
 
                 OutlinedTextField(
                     value = feesText,
-                    onValueChange = { feesText = it },
+                    onValueChange = { newFees ->
+                        feesText = newFees
+                        recomputeEditNet(fText = newFees)
+                    },
                     label = { Text("Fees ($currencySymbol)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -213,7 +240,10 @@ fun EditTransactionDialog(
 
                 OutlinedTextField(
                     value = taxesText,
-                    onValueChange = { taxesText = it },
+                    onValueChange = { newTaxes ->
+                        taxesText = newTaxes
+                        recomputeEditNet(tText = newTaxes)
+                    },
                     label = { Text("Taxes ($currencySymbol)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -221,6 +251,42 @@ fun EditTransactionDialog(
                     shape = RoundedCornerShape(8.dp),
                     colors = fieldColors,
                 )
+
+                if (selectedType in setOf(TransactionType.SPLIT, TransactionType.BONUS, TransactionType.MERGER)) {
+                    OutlinedTextField(
+                        value = splitFactorText,
+                        onValueChange = { splitFactorText = it },
+                        label = { Text("Split / Bonus / Allocation Factor") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = fieldColors,
+                    )
+                }
+
+                if (selectedType == TransactionType.TRANSFER_IN || selectedType == TransactionType.TRANSFER_OUT) {
+                    OutlinedTextField(
+                        value = transferLinkIdText,
+                        onValueChange = { transferLinkIdText = it },
+                        label = { Text("Transfer Link ID (Optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = fieldColors,
+                    )
+                    if (selectedType == TransactionType.TRANSFER_IN) {
+                        OutlinedTextField(
+                            value = origAcqDateText,
+                            onValueChange = { origAcqDateText = it },
+                            label = { Text("Original Acquisition Date (YYYY-MM-DD)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = fieldColors,
+                        )
+                    }
+                }
 
                 OutlinedTextField(
                     value = brokerText,
@@ -275,18 +341,26 @@ fun EditTransactionDialog(
 
                     val cleanFees = feesText.trim().toBigDecimalOrNull() ?: BigDecimal.ZERO
                     val cleanTaxes = taxesText.trim().toBigDecimalOrNull() ?: BigDecimal.ZERO
+                    val cleanFactor = splitFactorText.trim().toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }
+                    val cleanOrigAcqDate = origAcqDateText.trim().takeIf(String::isNotBlank)?.let {
+                        DateParser.parseToLocalDate(it)
+                    }
 
                     val updatedTxn = transaction.copy(
                         type = selectedType,
                         tradeDate = parsedDate,
                         quantity = cleanQty,
                         unitPrice = cleanPrice,
-                        grossAmount = cleanQty.multiply(cleanPrice).setScale(2, RoundingMode.HALF_UP),
+                        grossAmount = cleanQty.multiply(cleanPrice),
                         fees = cleanFees,
                         taxes = cleanTaxes,
                         netAmount = cleanNetAmount,
                         broker = brokerText.trim().ifEmpty { null },
                         notes = notesText.trim().ifEmpty { null },
+                        splitRatioOrAllocationFactor = cleanFactor,
+                        transferLinkId = transferLinkIdText.trim().ifEmpty { null },
+                        originalAcquisitionDate = cleanOrigAcqDate,
+                        isIncomplete = false,
                         updatedAt = System.currentTimeMillis(),
                     )
                     onSave(updatedTxn)

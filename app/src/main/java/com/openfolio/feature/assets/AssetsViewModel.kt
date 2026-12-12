@@ -17,6 +17,7 @@ import com.openfolio.core.data.local.entity.TransactionStatus
 import com.openfolio.core.data.repository.SettingsRepository
 import com.openfolio.core.di.DefaultDispatcher
 import com.openfolio.core.domain.calculator.buildFxRateMap
+import com.openfolio.core.domain.calculator.buildHistoricalFxRateMap
 import com.openfolio.core.domain.calculator.toEngineAsset
 import com.openfolio.core.domain.calculator.toEngineTransaction
 import com.openfolio.core.domain.calculator.toEngineValuationPoint
@@ -273,6 +274,7 @@ class AssetsViewModel @Inject constructor(
             valuationsByAsset = engine.valuations.map { it.toEngineValuationPoint() }.groupBy { it.assetId },
             fxRatesToBase = engine.fxRates.buildFxRateMap(engine.baseCurrency),
             baseCurrency = engine.baseCurrency,
+            historicalFxRates = engine.fxRates.buildHistoricalFxRateMap(engine.baseCurrency),
         )
 
         val totalInvested = allAssets.fold(BigDecimal.ZERO) { acc, a ->

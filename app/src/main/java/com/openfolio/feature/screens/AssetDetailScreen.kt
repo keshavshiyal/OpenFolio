@@ -131,6 +131,7 @@ import com.openfolio.finance.model.CustomValuationMode
 import com.openfolio.finance.model.DayCountConvention
 import com.openfolio.finance.model.DepreciationMethod
 import com.openfolio.finance.model.FixedIncomeInstrumentType
+import com.openfolio.finance.model.MutualFundTaxCategory
 import com.openfolio.finance.model.ValuationMethod
 import com.openfolio.finance.model.WeightUnit
 import java.math.BigDecimal
@@ -1281,6 +1282,20 @@ private fun AssetSummaryCard(
                                     color = colors.warningGlyph,
                                 )
                             }
+                            if (summary?.isFxUnresolved == true) {
+                                Text(
+                                    text = "Missing FX rate for ${asset.currency}; base-currency valuation is unresolved.",
+                                    style = typography.labelSmall,
+                                    color = colors.warningGlyph,
+                                )
+                            } else if (summary?.isProvisional == true || summary?.hasIncompleteTransactions == true) {
+                                val badge = if (summary.isProvisional) "Provisional valuation/classification" else "Incomplete transaction data"
+                                Text(
+                                    text = "$badge — review parameters or entries",
+                                    style = typography.labelSmall,
+                                    color = colors.warningGlyph,
+                                )
+                            }
                         }
 
                         Row(
@@ -1536,7 +1551,11 @@ private fun AnalyticsChip(
 private fun describeParametersShort(assetClass: AssetClass, params: AssetParameters): String = when (params) {
     is AssetParameters.FixedIncome -> buildString {
         if (assetClass == AssetClass.BOND) {
-            val typeLabel = if (params.instrumentType == FixedIncomeInstrumentType.SOVEREIGN_BOND) "Sov. Bond" else "Debenture"
+            val typeLabel = when (params.instrumentType) {
+                FixedIncomeInstrumentType.SOVEREIGN_BOND -> "Sov. Bond"
+                FixedIncomeInstrumentType.CORPORATE_DEBENTURE -> "Debenture"
+                else -> "Bond (Unspecified)"
+            }
             append("$typeLabel • ")
         }
         append("${params.annualRatePct.stripTrailingZeros().toPlainString()}% (${params.compounding.name.lowercase()})")
@@ -1553,7 +1572,14 @@ private fun describeParametersShort(assetClass: AssetClass, params: AssetParamet
         if (assetClass in setOf(AssetClass.NPS, AssetClass.INSURANCE)) {
             append("Expected return ${params.expectedAnnualReturnPct.stripTrailingZeros().toPlainString()}% p.a.")
         } else {
-            append(if (params.isDebtOrHybrid) "Debt/Hybrid" else "Equity")
+            val catLabel = when (params.effectiveTaxCategory()) {
+                MutualFundTaxCategory.EQUITY -> "Equity"
+                MutualFundTaxCategory.HYBRID_EQUITY_ORIENTED -> "Hybrid (>=65% Eq)"
+                MutualFundTaxCategory.HYBRID_BALANCED -> "Balanced Hybrid (35-65% Eq)"
+                MutualFundTaxCategory.DEBT -> "Debt (>65% Debt)"
+                MutualFundTaxCategory.UNKNOWN -> "Unspecified MF"
+            }
+            append(catLabel)
             if (params.lockInDays > 0) append(" • Lock-in ${params.lockInDays}d")
         }
     }
@@ -3050,10 +3076,14 @@ private fun EditAssetParametersDialog(
         val defaultType = when {
             fi?.instrumentType != null -> fi.instrumentType
             asset.assetClass == AssetClass.RD -> FixedIncomeInstrumentType.RECURRING_DEPOSIT
-            asset.assetClass == AssetClass.BOND -> FixedIncomeInstrumentType.CORPORATE_DEBENTURE
+            asset.assetClass == AssetClass.BOND -> FixedIncomeInstrumentType.UNKNOWN
             else -> FixedIncomeInstrumentType.FIXED_DEPOSIT
         }
         mutableStateOf(defaultType)
+    }
+    var mutualFundTaxCategory by rememberSaveable(asset.id) {
+        val mf = currentParams as? AssetParameters.MutualFund
+        mutableStateOf(mf?.effectiveTaxCategory() ?: MutualFundTaxCategory.EQUITY)
     }
     var dayCountConvention by rememberSaveable(asset.id) {
         val fi = currentParams as? AssetParameters.FixedIncome
@@ -3370,6 +3400,7 @@ private fun EditAssetParametersDialog(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             listOf(
+                                FixedIncomeInstrumentType.UNKNOWN to "Unspecified / Provisional",
                                 FixedIncomeInstrumentType.SOVEREIGN_BOND to "Sovereign / Govt Bond",
                                 FixedIncomeInstrumentType.CORPORATE_DEBENTURE to "Corporate Debenture / NCD",
                             ).forEach { (instType, label) ->
@@ -3396,10 +3427,13 @@ private fun EditAssetParametersDialog(
                             }
                         }
                         Text(
-                            text = if (bondInstrumentType == FixedIncomeInstrumentType.SOVEREIGN_BOND) {
-                                "Sovereign/G-Sec bonds use 30/360 convention, semi-annual coupons on face value, and 0% TDS."
-                            } else {
-                                "Corporate Debentures/NCDs use Actual/365 accrual on face value and support TDS & clean/dirty buy adjustments."
+                            text = when (bondInstrumentType) {
+                                FixedIncomeInstrumentType.SOVEREIGN_BOND ->
+                                    "Sovereign/G-Sec bonds use 30/360 convention, semi-annual coupons on face value, and 0% TDS."
+                                FixedIncomeInstrumentType.CORPORATE_DEBENTURE ->
+                                    "Corporate Debentures/NCDs use Actual/365 accrual on face value and support TDS & clean/dirty buy adjustments."
+                                else ->
+                                    "Unspecified bond classification: treated provisionally (Actual/365) until classified."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.muted,
@@ -3522,14 +3556,14 @@ private fun EditAssetParametersDialog(
                     }
                 }
 
-                if (asset.assetClass in setOf(AssetClass.FD, AssetClass.RD, AssetClass.BOND, AssetClass.MUTUAL_FUND)) {
+                if (asset.assetClass in setOf(AssetClass.FD, AssetClass.RD, AssetClass.BOND)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = if (asset.assetClass == AssetClass.MUTUAL_FUND) "Debt / Hybrid Category (>65% debt)" else "Cumulative Compounding",
+                            text = "Cumulative Compounding",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.content,
                             modifier = Modifier.weight(1f),
@@ -3538,6 +3572,36 @@ private fun EditAssetParametersDialog(
                             checked = flagValue,
                             onCheckedChange = { flagValue = it },
                         )
+                    }
+                }
+                if (asset.assetClass == AssetClass.MUTUAL_FUND) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Tax Category",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                MutualFundTaxCategory.EQUITY to "Equity (>=65%)",
+                                MutualFundTaxCategory.HYBRID_EQUITY_ORIENTED to "Hybrid Equity (>=65%)",
+                                MutualFundTaxCategory.HYBRID_BALANCED to "Balanced (35-65%)",
+                                MutualFundTaxCategory.DEBT to "Debt (>65%)",
+                            ).forEach { (cat, label) ->
+                                FilterChip(
+                                    selected = mutualFundTaxCategory == cat,
+                                    onClick = { mutualFundTaxCategory = cat },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.brandSubtle,
+                                        selectedLabelColor = colors.brand,
+                                    ),
+                                )
+                            }
+                        }
                     }
                 }
                 if (asset.assetClass in setOf(AssetClass.FD, AssetClass.RD)) {
@@ -3604,7 +3668,11 @@ private fun EditAssetParametersDialog(
                         AssetClass.MUTUAL_FUND -> {
                             val prev = currentParams as? AssetParameters.MutualFund ?: AssetParameters.MutualFund()
                             prev.copy(
-                                isDebtOrHybrid = flagValue,
+                                isDebtOrHybrid = mutualFundTaxCategory in setOf(
+                                    MutualFundTaxCategory.DEBT,
+                                    MutualFundTaxCategory.HYBRID_BALANCED,
+                                ),
+                                taxCategory = mutualFundTaxCategory,
                                 lockInDays = secondaryBd.toLong().coerceAtLeast(0L),
                                 longTermHoldingDaysOverride = primaryBd.toLong().takeIf { it > 0L },
                             )

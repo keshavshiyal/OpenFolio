@@ -15,6 +15,7 @@ import com.openfolio.finance.model.RealizedLotSlice
 import com.openfolio.finance.model.TaxTerm
 import com.openfolio.finance.model.TransactionGainDetail
 import com.openfolio.finance.model.ValuationMethod
+import com.openfolio.finance.tax.IndianTaxRuleEngine
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
@@ -43,8 +44,11 @@ class AppraisalAndMetalStrategy(
         valuations = valuations,
         marketQuote = marketQuote,
         asOfDate = asOfDate,
-        fxRateToBase = fxRateToBase,
-        includeAnalytics = true,
+        context = EvaluationContext(
+            baseCurrency = "INR",
+            fxRateToBase = fxRateToBase,
+            includeAnalytics = true,
+        ),
     )
 
     override fun calculate(
@@ -55,12 +59,32 @@ class AppraisalAndMetalStrategy(
         asOfDate: LocalDate,
         fxRateToBase: BigDecimal,
         includeAnalytics: Boolean,
+    ): AssetValuationSummary = calculate(
+        asset = asset,
+        transactions = transactions,
+        valuations = valuations,
+        marketQuote = marketQuote,
+        asOfDate = asOfDate,
+        context = EvaluationContext(
+            baseCurrency = "INR",
+            fxRateToBase = fxRateToBase,
+            includeAnalytics = includeAnalytics,
+        ),
+    )
+
+    override fun calculate(
+        asset: EngineAsset,
+        transactions: List<EngineTransaction>,
+        valuations: List<EngineValuationPoint>,
+        marketQuote: MarketQuote?,
+        asOfDate: LocalDate,
+        context: EvaluationContext,
     ): AssetValuationSummary {
         return when (asset.assetClass) {
             EngineAssetClass.GOLD, EngineAssetClass.COMMODITY ->
-                calculatePreciousMetal(asset, transactions, valuations, marketQuote, asOfDate, fxRateToBase, includeAnalytics)
+                calculatePreciousMetal(asset, transactions, valuations, marketQuote, asOfDate, context)
             else ->
-                calculateRealEstate(asset, transactions, valuations, marketQuote, asOfDate, fxRateToBase, includeAnalytics)
+                calculateRealEstate(asset, transactions, valuations, marketQuote, asOfDate, context)
         }
     }
 
@@ -70,9 +94,20 @@ class AppraisalAndMetalStrategy(
         valuations: List<EngineValuationPoint>,
         marketQuote: MarketQuote?,
         asOfDate: LocalDate,
-        fxRateToBase: BigDecimal,
-        includeAnalytics: Boolean,
+        context: EvaluationContext,
     ): AssetValuationSummary {
+        val warnings = mutableListOf<String>()
+        val fxResolution = StrategySupport.resolveFxAndValidateQuote(
+            asset = asset,
+            marketQuote = marketQuote,
+            asOfDate = asOfDate,
+            context = context,
+            warnings = warnings,
+        )
+        val isFxUnresolved = fxResolution.isFxUnresolved
+        val effectiveFx = fxResolution.effectiveFx ?: BigDecimal.ZERO
+        val validatedQuote = fxResolution.validatedQuote
+
         val params = asset.parameters as? AssetParameters.RealEstate
         val ownershipFraction = (params?.ownershipPct ?: BigDecimal("100"))
             .coerceIn(BigDecimal.ZERO, BigDecimal("100"))
@@ -97,14 +132,17 @@ class AppraisalAndMetalStrategy(
             buys.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.netAmount) }
         }
         val grossSold = sells.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.netAmount) }
-        val totalIncome = incomeTxns.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.netAmount) }.setScale(2, RoundingMode.HALF_UP)
-        val totalCharges = chargeTxns.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.netAmount) }.setScale(2, RoundingMode.HALF_UP)
+        val totalIncomeRaw = incomeTxns.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.netAmount) }
+        val totalIncome = totalIncomeRaw.setScale(2, RoundingMode.HALF_UP)
+        val totalChargesRaw = chargeTxns.fold(BigDecimal.ZERO) { acc, t -> acc.add(t.netAmount) }
+        val totalCharges = totalChargesRaw.setScale(2, RoundingMode.HALF_UP)
 
         val capitalExtras = (params?.stampDutyAndReg ?: BigDecimal.ZERO)
             .add(params?.improvementCapex ?: BigDecimal.ZERO)
 
         val rawCostBasis = grossBought.add(capitalExtras)
-        val effectiveInvested = rawCostBasis.multiply(ownershipFraction).setScale(2, RoundingMode.HALF_UP)
+        val effectiveInvestedRaw = rawCostBasis.multiply(ownershipFraction, BigDecimalMath.CALC_CONTEXT)
+        val effectiveInvested = effectiveInvestedRaw.setScale(2, RoundingMode.HALF_UP)
         val isSold = relevantTxns.isNotEmpty() && grossBought > BigDecimal.ZERO && grossSold >= grossBought
 
         val latestVal = StrategySupport.resolveLatestValuation(valuations, asOfDate)
@@ -118,12 +156,12 @@ class AppraisalAndMetalStrategy(
                 hasAppraisal = true
                 BigDecimal.ZERO
             }
-            marketQuote != null && marketQuote.unitPrice > BigDecimal.ZERO -> {
+            validatedQuote != null && validatedQuote.unitPrice > BigDecimal.ZERO -> {
                 hasAppraisal = true
-                priceSource = marketQuote.source
-                priceUpdatedAt = marketQuote.asOfTimestampMillis
+                priceSource = validatedQuote.source
+                priceUpdatedAt = validatedQuote.asOfTimestampMillis
                 val qty = if (asset.totalQuantity > BigDecimal.ZERO) asset.totalQuantity else BigDecimal.ONE
-                qty.multiply(marketQuote.unitPrice)
+                qty.multiply(validatedQuote.unitPrice, BigDecimalMath.CALC_CONTEXT)
             }
             latestVal != null && latestVal.totalValue > BigDecimal.ZERO -> {
                 hasAppraisal = true
@@ -136,7 +174,7 @@ class AppraisalAndMetalStrategy(
                 priceSource = asset.currentPriceSource ?: "MANUAL"
                 priceUpdatedAt = asset.currentPriceUpdatedAt
                 val qty = if (asset.totalQuantity > BigDecimal.ZERO) asset.totalQuantity else BigDecimal.ONE
-                qty.multiply(asset.currentPrice)
+                qty.multiply(asset.currentPrice, BigDecimalMath.CALC_CONTEXT)
             }
             latestTxnVal != null && latestTxnVal.netAmount > BigDecimal.ZERO -> {
                 hasAppraisal = true
@@ -163,43 +201,58 @@ class AppraisalAndMetalStrategy(
             else -> rawCostBasis
         }
 
-        val currentValue = if (isSold) {
+        val currentValueRaw = if (isSold) {
             BigDecimal.ZERO
         } else {
-            appraisedGrossValue.multiply(ownershipFraction).setScale(2, RoundingMode.HALF_UP)
+            appraisedGrossValue.multiply(ownershipFraction, BigDecimalMath.CALC_CONTEXT)
         }
-        val finalInvested = if (isSold) BigDecimal.ZERO else effectiveInvested
-        val realizedPnL = if (isSold) {
-            grossSold.multiply(ownershipFraction).subtract(effectiveInvested).setScale(2, RoundingMode.HALF_UP)
+        val currentValue = currentValueRaw.setScale(2, RoundingMode.HALF_UP)
+        val finalInvestedRaw = if (isSold) BigDecimal.ZERO else effectiveInvestedRaw
+        val finalInvested = finalInvestedRaw.setScale(2, RoundingMode.HALF_UP)
+        val realizedPnLRaw = if (isSold) {
+            grossSold.multiply(ownershipFraction, BigDecimalMath.CALC_CONTEXT).subtract(effectiveInvestedRaw, BigDecimalMath.CALC_CONTEXT)
         } else {
             BigDecimal.ZERO
         }
+        val realizedPnL = realizedPnLRaw.setScale(2, RoundingMode.HALF_UP)
 
-        val unrealizedPnL = if (!isSold && hasAppraisal) currentValue.subtract(finalInvested) else null
-        val effectiveFx = marketQuote?.fxRateToBase ?: fxRateToBase
-        val netTotalReturn = (unrealizedPnL ?: BigDecimal.ZERO)
-            .add(realizedPnL)
-            .add(totalIncome)
-            .subtract(totalCharges)
-            .setScale(2, RoundingMode.HALF_UP)
+        val unrealizedPnLRaw = if (!isSold && hasAppraisal) currentValueRaw.subtract(finalInvestedRaw, BigDecimalMath.CALC_CONTEXT) else null
+        val unrealizedPnL = unrealizedPnLRaw?.setScale(2, RoundingMode.HALF_UP)
+        val netTotalReturnRaw = (unrealizedPnLRaw ?: BigDecimal.ZERO)
+            .add(realizedPnLRaw, BigDecimalMath.CALC_CONTEXT)
+            .add(totalIncomeRaw, BigDecimalMath.CALC_CONTEXT)
+            .subtract(totalChargesRaw, BigDecimalMath.CALC_CONTEXT)
+        val netTotalReturn = netTotalReturnRaw.setScale(2, RoundingMode.HALF_UP)
 
-        val (xirr, cagr) = StrategySupport.computeXirrAndCagr(
+        val analytics = StrategySupport.computeXirrAndCagr(
             relevantTxns,
-            finalInvested,
-            currentValue,
+            finalInvestedRaw,
+            currentValueRaw,
             asOfDate,
-            skipAnalytics = !includeAnalytics,
+            skipAnalytics = !context.includeAnalytics,
         )
         val earliestDate = buys.minOfOrNull { it.tradeDate } ?: relevantTxns.minOfOrNull { it.tradeDate }
-        val cgRule = StrategySupport.resolveCapitalGainsRule(asset)
+        val cgRule = StrategySupport.resolveCapitalGainsRule(asset, asOfDate)
         val buyDate = params?.purchaseDate ?: earliestDate ?: asOfDate
         val lastSell = sells.lastOrNull()
-        val holdingDays = lastSell?.let { ChronoUnit.DAYS.between(buyDate, it.tradeDate).coerceAtLeast(0L) } ?: 0L
-        val isLongTermExit = isSold && holdingDays >= cgRule.longTermThresholdDays
-        val stcgRealized = if (isSold && !isLongTermExit) realizedPnL else BigDecimal.ZERO
-        val ltcgRealized = if (isSold && isLongTermExit) realizedPnL else BigDecimal.ZERO
+        var stcgRealized = BigDecimal.ZERO
+        var ltcgRealized = BigDecimal.ZERO
+        var estimatedTax: BigDecimal? = null
         val transactionGains = if (isSold && lastSell != null) {
-            val proceeds = grossSold.multiply(ownershipFraction).setScale(2, RoundingMode.HALF_UP)
+            val taxOutcome = IndianTaxRuleEngine.evaluateSlice(
+                asset = asset,
+                buyDate = buyDate,
+                sellDate = lastSell.tradeDate,
+                realizedGain = realizedPnLRaw,
+            )
+            val holdingDays = ChronoUnit.DAYS.between(buyDate, lastSell.tradeDate).coerceAtLeast(0L)
+            when (taxOutcome.taxTerm) {
+                TaxTerm.LONG_TERM -> ltcgRealized = realizedPnL
+                TaxTerm.SHORT_TERM, TaxTerm.VDA_FLAT_30 -> stcgRealized = realizedPnL
+                TaxTerm.EXEMPT, TaxTerm.UNKNOWN -> Unit
+            }
+            estimatedTax = taxOutcome.estimatedTax?.setScale(2, RoundingMode.HALF_UP)
+            val proceeds = grossSold.multiply(ownershipFraction, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP)
             mapOf(
                 lastSell.id to TransactionGainDetail(
                     transactionId = lastSell.id,
@@ -209,7 +262,11 @@ class AppraisalAndMetalStrategy(
                     ltcgGain = ltcgRealized,
                     holdingThresholdDays = cgRule.longTermThresholdDays,
                     isEquityAsset = cgRule.isEquity,
-                    taxRuleDescription = cgRule.ruleDescription,
+                    taxRuleDescription = taxOutcome.ruleDescription,
+                    taxableGain = taxOutcome.taxableGain.setScale(2, RoundingMode.HALF_UP),
+                    estimatedTax = estimatedTax,
+                    isProvisionalTax = taxOutcome.isProvisional,
+                    taxRuleVersion = taxOutcome.ruleVersion,
                     lotSlices = listOf(
                         RealizedLotSlice(
                             buyDate = buyDate,
@@ -220,7 +277,11 @@ class AppraisalAndMetalStrategy(
                             proceeds = proceeds,
                             realizedGain = realizedPnL,
                             holdingDays = holdingDays,
-                            taxTerm = if (isLongTermExit) TaxTerm.LONG_TERM else TaxTerm.SHORT_TERM,
+                            taxTerm = taxOutcome.taxTerm,
+                            taxableGain = taxOutcome.taxableGain.setScale(2, RoundingMode.HALF_UP),
+                            estimatedTax = estimatedTax,
+                            taxRuleVersion = taxOutcome.ruleVersion,
+                            isProvisionalTax = taxOutcome.isProvisional,
                         ),
                     ),
                 ),
@@ -250,29 +311,30 @@ class AppraisalAndMetalStrategy(
             fxRateToBase = effectiveFx,
             totalQuantity = if (isSold) BigDecimal.ZERO else BigDecimal.ONE,
             totalInvested = finalInvested,
-            totalInvestedBase = finalInvested.multiply(effectiveFx).setScale(2, RoundingMode.HALF_UP),
+            totalInvestedBase = if (isFxUnresolved) BigDecimal.ZERO else finalInvestedRaw.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP),
             averageCost = finalInvested,
             currentUnitPrice = currentValue,
             currentValue = currentValue,
-            currentValueBase = currentValue.multiply(effectiveFx).setScale(2, RoundingMode.HALF_UP),
+            currentValueBase = if (isFxUnresolved) BigDecimal.ZERO else currentValueRaw.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP),
             hasMarketOrAppraisedValue = hasAppraisal,
             unrealizedPnL = unrealizedPnL,
-            unrealizedPnLBase = unrealizedPnL?.multiply(effectiveFx)?.setScale(2, RoundingMode.HALF_UP),
-            unrealizedPnLPercent = unrealizedPnL?.let { BigDecimalMath.ratioPercent(it, finalInvested) },
+            unrealizedPnLBase = if (isFxUnresolved) null else unrealizedPnLRaw?.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT)?.setScale(2, RoundingMode.HALF_UP),
+            unrealizedPnLPercent = unrealizedPnLRaw?.let { BigDecimalMath.ratioPercent(it, finalInvestedRaw) },
             dayChangeAmount = null,
             dayChangeAmountBase = null,
             dayChangePercent = null,
             realizedPnL = realizedPnL,
-            realizedPnLBase = realizedPnL.multiply(effectiveFx).setScale(2, RoundingMode.HALF_UP),
+            realizedPnLBase = if (isFxUnresolved) BigDecimal.ZERO else realizedPnLRaw.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP),
             totalIncome = totalIncome,
-            totalIncomeBase = totalIncome.multiply(effectiveFx).setScale(2, RoundingMode.HALF_UP),
+            totalIncomeBase = if (isFxUnresolved) BigDecimal.ZERO else totalIncomeRaw.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP),
             totalCharges = totalCharges,
-            totalChargesBase = totalCharges.multiply(effectiveFx).setScale(2, RoundingMode.HALF_UP),
+            totalChargesBase = if (isFxUnresolved) BigDecimal.ZERO else totalChargesRaw.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP),
             netTotalReturn = netTotalReturn,
-            netTotalReturnBase = netTotalReturn.multiply(effectiveFx).setScale(2, RoundingMode.HALF_UP),
-            netTotalReturnPercent = if (effectiveInvested > BigDecimal.ZERO) BigDecimalMath.ratioPercent(netTotalReturn, effectiveInvested) else null,
-            xirrPercent = xirr,
-            cagrPercent = cagr,
+            netTotalReturnBase = if (isFxUnresolved) BigDecimal.ZERO else netTotalReturnRaw.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP),
+            netTotalReturnPercent = if (effectiveInvestedRaw > BigDecimal.ZERO) BigDecimalMath.ratioPercent(netTotalReturnRaw, effectiveInvestedRaw) else null,
+            xirrPercent = analytics.xirrPercent,
+            cagrPercent = analytics.cagrPercent,
+            xirrStatus = analytics.xirrStatus,
             stcgRealized = stcgRealized,
             ltcgRealized = ltcgRealized,
             accruedInterest = BigDecimal.ZERO,
@@ -287,6 +349,11 @@ class AppraisalAndMetalStrategy(
                 else -> EngineAssetStatus.CLOSED
             },
             transactionGains = transactionGains,
+            warnings = warnings.distinct(),
+            isFxUnresolved = isFxUnresolved,
+            cashIncome = totalIncome,
+            cashIncomeBase = if (isFxUnresolved) BigDecimal.ZERO else totalIncomeRaw.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP),
+            estimatedTax = estimatedTax,
         )
     }
 
@@ -296,20 +363,17 @@ class AppraisalAndMetalStrategy(
         valuations: List<EngineValuationPoint>,
         marketQuote: MarketQuote?,
         asOfDate: LocalDate,
-        fxRateToBase: BigDecimal,
-        includeAnalytics: Boolean,
+        context: EvaluationContext,
     ): AssetValuationSummary {
         val metalParams = asset.parameters as? AssetParameters.PreciousMetal
-        // If MarketQuote is provided (assumed 24K pure spot per gram), normalize gross quantity * weightUnit * purityFraction
+        // Normalize gross quantity * weightUnit * purityFraction at full BigDecimal precision (no premature rounding)
         val adjustedQuote = if (marketQuote != null && metalParams != null && marketQuote.unitPrice > BigDecimal.ZERO) {
             val effectivePerHeldUnit = marketQuote.unitPrice
-                .multiply(metalParams.weightUnit.gramsPerUnit)
-                .multiply(metalParams.purityFraction)
-                .setScale(4, RoundingMode.HALF_UP)
+                .multiply(metalParams.weightUnit.gramsPerUnit, BigDecimalMath.CALC_CONTEXT)
+                .multiply(metalParams.purityFraction, BigDecimalMath.CALC_CONTEXT)
             val prevEffective = marketQuote.previousClosePrice?.let { prev ->
-                prev.multiply(metalParams.weightUnit.gramsPerUnit)
-                    .multiply(metalParams.purityFraction)
-                    .setScale(4, RoundingMode.HALF_UP)
+                prev.multiply(metalParams.weightUnit.gramsPerUnit, BigDecimalMath.CALC_CONTEXT)
+                    .multiply(metalParams.purityFraction, BigDecimalMath.CALC_CONTEXT)
             }
             marketQuote.copy(unitPrice = effectivePerHeldUnit, previousClosePrice = prevEffective)
         } else {
@@ -321,8 +385,7 @@ class AppraisalAndMetalStrategy(
             valuations = valuations,
             marketQuote = adjustedQuote,
             asOfDate = asOfDate,
-            fxRateToBase = fxRateToBase,
-            includeAnalytics = includeAnalytics,
+            context = context,
         )
     }
 

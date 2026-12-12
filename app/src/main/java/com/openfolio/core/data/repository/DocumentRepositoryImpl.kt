@@ -422,14 +422,67 @@ class DocumentRepositoryImpl @Inject constructor(
                 }
 
                 val normalizedType = TransactionType.normalizeOrOther(draft.transactionType).first
-                val quantity = FinancialNumberParser.parseOrNull(draft.quantity)?.abs() ?: BigDecimal.ZERO
+                var quantity = FinancialNumberParser.parseOrNull(draft.quantity)?.abs() ?: BigDecimal.ZERO
                 var price = FinancialNumberParser.parseOrNull(draft.price)?.abs() ?: BigDecimal.ZERO
+                val fees = FinancialNumberParser.parseOrNull(draft.fees)?.abs() ?: BigDecimal.ZERO
+                val taxes = FinancialNumberParser.parseOrNull(draft.taxes)?.abs() ?: BigDecimal.ZERO
                 var netAmount = FinancialNumberParser.parseOrNull(draft.netAmount)?.abs() ?: BigDecimal.ZERO
+                val splitFactor = draft.splitRatioOrAllocationFactor
+                    ?.let { FinancialNumberParser.parseOrNull(it) }
+                    ?.takeIf { it > BigDecimal.ZERO }
 
-                if (price.compareTo(BigDecimal.ZERO) == 0 && quantity > BigDecimal.ZERO && netAmount > BigDecimal.ZERO) {
-                    price = netAmount.divide(quantity, 4, RoundingMode.HALF_UP)
+                val isUnitized = normalizedType in setOf(
+                    TransactionType.BUY,
+                    TransactionType.SELL,
+                    TransactionType.TRANSFER_IN,
+                    TransactionType.TRANSFER_OUT,
+                    TransactionType.REINVESTMENT,
+                )
+                val isCorpAction = normalizedType in setOf(
+                    TransactionType.SPLIT,
+                    TransactionType.BONUS,
+                    TransactionType.MERGER,
+                )
+
+                var grossAmount = when {
+                    quantity > BigDecimal.ZERO && price > BigDecimal.ZERO -> quantity.multiply(price)
+                    netAmount > BigDecimal.ZERO -> when (normalizedType) {
+                        TransactionType.BUY,
+                        TransactionType.REINVESTMENT,
+                        TransactionType.TRANSFER_IN,
+                        -> netAmount.subtract(fees).subtract(taxes).max(BigDecimal.ZERO)
+                        TransactionType.SELL,
+                        TransactionType.TRANSFER_OUT,
+                        -> netAmount.add(fees).add(taxes)
+                        else -> netAmount
+                    }
+                    else -> BigDecimal.ZERO
+                }
+
+                // Derive missing quantity strictly from grossAmount (never netAmount when fees/taxes exist)
+                if (quantity.compareTo(BigDecimal.ZERO) == 0 && isUnitized && price > BigDecimal.ZERO && grossAmount > BigDecimal.ZERO) {
+                    quantity = grossAmount.divide(price, 8, RoundingMode.HALF_UP).stripTrailingZeros()
+                }
+                if (price.compareTo(BigDecimal.ZERO) == 0 && quantity > BigDecimal.ZERO && grossAmount > BigDecimal.ZERO) {
+                    price = grossAmount.divide(quantity, 8, RoundingMode.HALF_UP).stripTrailingZeros()
                 } else if (netAmount.compareTo(BigDecimal.ZERO) == 0 && quantity > BigDecimal.ZERO && price > BigDecimal.ZERO) {
-                    netAmount = quantity.multiply(price)
+                    grossAmount = quantity.multiply(price)
+                    netAmount = when (normalizedType) {
+                        TransactionType.BUY,
+                        TransactionType.REINVESTMENT,
+                        TransactionType.TRANSFER_IN,
+                        -> grossAmount.add(fees).add(taxes)
+                        TransactionType.SELL,
+                        TransactionType.TRANSFER_OUT,
+                        -> grossAmount.subtract(fees).subtract(taxes).max(BigDecimal.ZERO)
+                        else -> grossAmount
+                    }
+                }
+
+                val isIncomplete = (isUnitized && quantity.compareTo(BigDecimal.ZERO) <= 0) ||
+                    (isCorpAction && splitFactor == null && quantity.compareTo(BigDecimal.ZERO) <= 0)
+                val resolvedOrigDate = draft.originalAcquisitionDate?.let {
+                    LocalDate.ofEpochDay(Math.floorDiv(it, MILLIS_PER_DAY))
                 }
 
                 val transactionId = if (!allDraftIdsSame && draft.id.isNotBlank() && seenTxnIds.add(draft.id)) {
@@ -447,9 +500,9 @@ class DocumentRepositoryImpl @Inject constructor(
                         settlementDate = null,
                         quantity = quantity,
                         unitPrice = price,
-                        grossAmount = quantity.multiply(price),
-                        fees = BigDecimal.ZERO,
-                        taxes = BigDecimal.ZERO,
+                        grossAmount = grossAmount,
+                        fees = fees,
+                        taxes = taxes,
                         netAmount = netAmount,
                         currency = draftCurrency,
                         fxRate = null,
@@ -463,6 +516,10 @@ class DocumentRepositoryImpl @Inject constructor(
                         sourcePage = draft.sourcePage,
                         confidence = draft.confidence / 100.0,
                         broker = draft.broker?.trim(),
+                        splitRatioOrAllocationFactor = splitFactor,
+                        transferLinkId = draft.transferLinkId?.trim()?.takeIf(String::isNotBlank),
+                        originalAcquisitionDate = resolvedOrigDate,
+                        isIncomplete = isIncomplete,
                     ),
                 )
                 if (!isRejectedDraft) {
@@ -2051,6 +2108,7 @@ class DocumentRepositoryImpl @Inject constructor(
             mapping.priceColumn,
             mapping.amountColumn,
             mapping.dateColumn,
+            mapping.corporateActionFactorColumn,
         ).filter(String::isNotBlank)
 
         require(mappedColumns.all { it in table.headers }) {
@@ -2063,6 +2121,7 @@ class DocumentRepositoryImpl @Inject constructor(
         val priceIndex = mapping.priceColumn.takeIf(String::isNotBlank)?.let(table.headers::indexOf)
         val amountIndex = mapping.amountColumn.takeIf(String::isNotBlank)?.let(table.headers::indexOf)
         val dateIndex = mapping.dateColumn.takeIf(String::isNotBlank)?.let(table.headers::indexOf)
+        val factorIndex = mapping.corporateActionFactorColumn.takeIf(String::isNotBlank)?.let(table.headers::indexOf)
 
         return table.rows.mapNotNull { row ->
             if (row.all(String::isBlank)) return@mapNotNull null
@@ -2083,12 +2142,15 @@ class DocumentRepositoryImpl @Inject constructor(
                 val rawQty = quantityIndex?.let { row.getOrNull(it) }?.trim().orEmpty()
                 val rawPrice = priceIndex?.let { row.getOrNull(it) }?.trim().orEmpty()
                 val rawAmount = amountIndex?.let { row.getOrNull(it) }?.trim().orEmpty()
+                val rawFactor = factorIndex?.let { row.getOrNull(it) }?.trim().orEmpty()
 
                 val normalizedQty = if (rawQty.isNotBlank()) normalizeNumber(rawQty, "quantity") else null
                 val normalizedPrice = if (rawPrice.isNotBlank()) normalizeNumber(rawPrice, "price") else null
                 val normalizedAmount = if (rawAmount.isNotBlank()) normalizeNumber(rawAmount, "amount") else null
+                val normalizedFactor = if (rawFactor.isNotBlank()) normalizeNumber(rawFactor, "corporateActionFactor") else null
 
                 val (quantity, price, amount) = computeMissingFinancials(
+                    type = type,
                     qty = normalizedQty,
                     price = normalizedPrice,
                     amount = normalizedAmount,
@@ -2098,6 +2160,8 @@ class DocumentRepositoryImpl @Inject constructor(
                     parseMappedDate(row.getOrNull(index).orEmpty())
                 }
 
+                val isMissingUnitQty = type in setOf("BUY", "SELL", "REINVESTMENT", "TRANSFER_IN", "TRANSFER_OUT") &&
+                    (FinancialNumberParser.parseOrNull(quantity) ?: BigDecimal.ZERO) <= BigDecimal.ZERO
                 DraftTransactionEntity(
                     documentId = document.id,
                     assetName = assetName,
@@ -2105,20 +2169,24 @@ class DocumentRepositoryImpl @Inject constructor(
                     quantity = quantity,
                     price = price,
                     netAmount = amount,
-                    confidence = 100,
+                    confidence = if (isMissingUnitQty) 65 else 100,
                     tradeDate = tradeDate,
                     assetClass = document.assetClass,
                     broker = mapping.brokerName.trim().takeIf(String::isNotBlank),
                     isin = AssetNameNormalizer.extractIsin(assetName),
+                    splitRatioOrAllocationFactor = normalizedFactor,
                 )
             }.getOrNull()
         }
     }
 
     private fun computeMissingFinancials(
+        type: String = "BUY",
         qty: String?,
         price: String?,
         amount: String?,
+        fees: String? = null,
+        taxes: String? = null,
     ): Triple<String, String, String> {
         val cleanQty = qty?.trim()?.replace(",", "")?.replace("₹", "")?.trim()?.takeIf(String::isNotBlank)
         val cleanPrice = price?.trim()?.replace(",", "")?.replace("₹", "")?.trim()?.takeIf(String::isNotBlank)
@@ -2127,6 +2195,17 @@ class DocumentRepositoryImpl @Inject constructor(
         val qtyBd = cleanQty?.let { runCatching { BigDecimal(it.trim()) }.getOrNull() }
         val priceBd = cleanPrice?.let { runCatching { BigDecimal(it.trim()) }.getOrNull() }
         val amountBd = cleanAmount?.let { runCatching { BigDecimal(it.trim()) }.getOrNull() }
+        val feesBd = fees?.let { FinancialNumberParser.parseOrNull(it)?.abs() } ?: BigDecimal.ZERO
+        val taxesBd = taxes?.let { FinancialNumberParser.parseOrNull(it)?.abs() } ?: BigDecimal.ZERO
+
+        val grossAmountBd = amountBd?.let { amt ->
+            when (type.trim().uppercase()) {
+                "BUY", "REINVESTMENT", "TRANSFER_IN" -> amt.subtract(feesBd).subtract(taxesBd).max(BigDecimal.ZERO)
+                "SELL", "TRANSFER_OUT" -> amt.add(feesBd).add(taxesBd)
+                else -> amt
+            }
+        }
+        val isUnitized = type.trim().uppercase() in setOf("BUY", "SELL", "REINVESTMENT", "TRANSFER_IN", "TRANSFER_OUT")
 
         return when {
             qtyBd != null && priceBd != null && amountBd != null -> {
@@ -2137,18 +2216,20 @@ class DocumentRepositoryImpl @Inject constructor(
                 Triple(qtyBd.toPlainString(), priceBd.toPlainString(), calculatedAmount.toPlainString())
             }
             qtyBd != null && amountBd != null -> {
+                val numerator = grossAmountBd ?: amountBd
                 val calculatedPrice = if (qtyBd.compareTo(BigDecimal.ZERO) != 0) {
-                    amountBd.divide(qtyBd, 4, RoundingMode.HALF_UP).stripTrailingZeros()
+                    numerator.divide(qtyBd, 8, RoundingMode.HALF_UP).stripTrailingZeros()
                 } else {
                     BigDecimal.ZERO
                 }
                 Triple(qtyBd.toPlainString(), calculatedPrice.toPlainString(), amountBd.toPlainString())
             }
             priceBd != null && amountBd != null -> {
+                val numerator = grossAmountBd ?: amountBd
                 val calculatedQty = if (priceBd.compareTo(BigDecimal.ZERO) != 0) {
-                    amountBd.divide(priceBd, 4, RoundingMode.HALF_UP).stripTrailingZeros()
+                    numerator.divide(priceBd, 8, RoundingMode.HALF_UP).stripTrailingZeros()
                 } else {
-                    BigDecimal.ONE
+                    BigDecimal.ZERO
                 }
                 Triple(calculatedQty.toPlainString(), priceBd.toPlainString(), amountBd.toPlainString())
             }
@@ -2156,20 +2237,20 @@ class DocumentRepositoryImpl @Inject constructor(
                 Triple(qtyBd.toPlainString(), "0", "0")
             }
             amountBd != null -> {
-                Triple("1", amountBd.toPlainString(), amountBd.toPlainString())
+                Triple(if (isUnitized) "0" else "0", "0", amountBd.toPlainString())
             }
             priceBd != null -> {
-                Triple("1", priceBd.toPlainString(), priceBd.toPlainString())
+                Triple("0", priceBd.toPlainString(), "0")
             }
             else -> {
-                Triple("1", "0", "0")
+                Triple("0", "0", "0")
             }
         }
     }
 
     private fun ColumnMappingEntity.matchesHeaders(headers: List<String>): Boolean {
         val headerSet = headers.toSet()
-        val mapped = listOf(assetColumn, typeColumn, quantityColumn, priceColumn, amountColumn, dateColumn)
+        val mapped = listOf(assetColumn, typeColumn, quantityColumn, priceColumn, amountColumn, dateColumn, corporateActionFactorColumn)
             .filter(String::isNotBlank)
         val minRequired = minOf(2, headers.count { it.isNotBlank() }).coerceAtLeast(1)
         return mapped.size >= minRequired && mapped.all { it in headerSet }
@@ -2404,8 +2485,23 @@ class DocumentRepositoryImpl @Inject constructor(
         )
     }
 
-    internal fun isDraftFlaggedForReview(draft: DraftTransactionEntity): Boolean =
-        draft.confidence < LOW_CONFIDENCE_REVIEW_THRESHOLD || hasMathMismatch(draft)
+    internal fun isDraftFlaggedForReview(draft: DraftTransactionEntity): Boolean {
+        val assetClass = runCatching {
+            AssetClass.valueOf(draft.assetClass.trim().uppercase())
+        }.getOrDefault(AssetClass.STOCK)
+        val (txType, _) = TransactionType.normalizeOrOther(draft.transactionType)
+        return com.openfolio.finance.math.DraftMathValidator.isFlaggedForReview(
+            confidence = draft.confidence,
+            assetClass = assetClass.toEngineAssetClass(),
+            transactionType = txType.toEngineTransactionType(),
+            quantityRaw = draft.quantity,
+            priceRaw = draft.price,
+            netAmountRaw = draft.netAmount,
+            feesRaw = draft.fees.orEmpty(),
+            taxesRaw = draft.taxes.orEmpty(),
+            splitFactorRaw = draft.splitRatioOrAllocationFactor.orEmpty(),
+        )
+    }
 
     internal fun hasMathMismatch(draft: DraftTransactionEntity): Boolean {
         val assetClass = runCatching {
@@ -2418,6 +2514,8 @@ class DocumentRepositoryImpl @Inject constructor(
             quantityRaw = draft.quantity,
             priceRaw = draft.price,
             netAmountRaw = draft.netAmount,
+            feesRaw = draft.fees.orEmpty(),
+            taxesRaw = draft.taxes.orEmpty(),
         )
     }
 

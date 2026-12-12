@@ -14,13 +14,17 @@ import com.openfolio.finance.model.EngineTransaction
 import com.openfolio.finance.model.EngineTransactionType
 import com.openfolio.finance.model.EngineValuationPoint
 import com.openfolio.finance.model.MarketQuote
+import com.openfolio.finance.model.PortfolioReconciliation
 import com.openfolio.finance.model.PortfolioSummary
 import com.openfolio.finance.model.PortfolioTrajectory
 import com.openfolio.finance.model.TrajectoryPoint
+import com.openfolio.finance.model.TransferredLotSlice
+import com.openfolio.finance.model.ValuationMethod
 import com.openfolio.finance.strategy.AppraisalAndMetalStrategy
 import com.openfolio.finance.strategy.AssetCalculationStrategy
 import com.openfolio.finance.strategy.BalanceLedgerStrategy
 import com.openfolio.finance.strategy.DepreciatingAssetStrategy
+import com.openfolio.finance.strategy.EvaluationContext
 import com.openfolio.finance.strategy.FixedIncomeAccrualStrategy
 import com.openfolio.finance.strategy.LiabilityAmortizationStrategy
 import com.openfolio.finance.strategy.LotBasedMarketStrategy
@@ -31,6 +35,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import java.util.NavigableMap
 
 data class SellFifoPreview(
     val matchedCostBasis: BigDecimal,
@@ -108,8 +113,10 @@ object PortfolioValuationEngine {
         valuations: List<EngineValuationPoint> = emptyList(),
         marketQuote: MarketQuote? = null,
         asOfDate: LocalDate = LocalDate.now(),
-        fxRateToBase: BigDecimal = BigDecimal.ONE,
+        fxRateToBase: BigDecimal? = null,
         includeAnalytics: Boolean = true,
+        baseCurrency: String = "INR",
+        historicalFxRates: Map<String, NavigableMap<LocalDate, BigDecimal>> = emptyMap(),
     ): AssetValuationSummary =
         strategyFor(asset).calculate(
             asset = asset,
@@ -117,8 +124,12 @@ object PortfolioValuationEngine {
             valuations = valuations,
             marketQuote = marketQuote,
             asOfDate = asOfDate,
-            fxRateToBase = fxRateToBase,
-            includeAnalytics = includeAnalytics,
+            context = EvaluationContext(
+                baseCurrency = baseCurrency,
+                fxRateToBase = fxRateToBase,
+                historicalFxRates = historicalFxRates,
+                includeAnalytics = includeAnalytics,
+            ),
         )
 
     fun evaluatePortfolio(
@@ -130,26 +141,87 @@ object PortfolioValuationEngine {
         baseCurrency: String = "INR",
         asOfDate: LocalDate = LocalDate.now(),
         includeAnalytics: Boolean = true,
+        historicalFxRates: Map<String, NavigableMap<LocalDate, BigDecimal>> = emptyMap(),
     ): PortfolioSummary {
+        val normalizedFxMap = fxRatesToBase.mapKeys { it.key.trim().uppercase() }
+        val effectiveTxnsByAsset = LinkedHashMap<String, List<EngineTransaction>>(assets.size)
+        for (asset in assets) {
+            effectiveTxnsByAsset[asset.id] = transactionsByAsset[asset.id].orEmpty()
+        }
+
         val summaries = LinkedHashMap<String, AssetValuationSummary>(assets.size)
 
-        for (asset in assets) {
-            val fxRate = if (asset.currency.equals(baseCurrency, ignoreCase = true)) {
+        fun evaluateSingle(asset: EngineAsset, txns: List<EngineTransaction>): AssetValuationSummary {
+            val assetCcy = asset.currency.trim().uppercase().ifBlank { baseCurrency }
+            val explicitFx = if (assetCcy.equals(baseCurrency, ignoreCase = true)) {
                 BigDecimal.ONE
             } else {
-                marketQuotesByAsset[asset.id]?.fxRateToBase
-                    ?: fxRatesToBase[asset.currency.uppercase()]
-                    ?: BigDecimal.ONE
+                normalizedFxMap[assetCcy]?.takeIf { it > BigDecimal.ZERO }
             }
-            summaries[asset.id] = evaluateAsset(
+            return strategyFor(asset).calculate(
                 asset = asset,
-                transactions = transactionsByAsset[asset.id].orEmpty(),
+                transactions = txns,
                 valuations = valuationsByAsset[asset.id].orEmpty(),
                 marketQuote = marketQuotesByAsset[asset.id],
                 asOfDate = asOfDate,
-                fxRateToBase = fxRate,
-                includeAnalytics = includeAnalytics,
+                context = EvaluationContext(
+                    baseCurrency = baseCurrency,
+                    fxRateToBase = explicitFx,
+                    historicalFxRates = historicalFxRates,
+                    includeAnalytics = includeAnalytics,
+                ),
             )
+        }
+
+        // Pass 1: evaluate all assets and collect outgoing transferred lot slices keyed by transferLinkId
+        for (asset in assets) {
+            summaries[asset.id] = evaluateSingle(asset, effectiveTxnsByAsset[asset.id].orEmpty())
+        }
+
+        // Cross-asset FIFO transfer linking (handles direct transfers and multi-hop chains)
+        val maxPasses = assets.size.coerceAtLeast(1)
+        for (pass in 0 until maxPasses) {
+            val outLotsByLinkId = mutableMapOf<String, List<TransferredLotSlice>>()
+            for (summary in summaries.values) {
+                summary.transferredOutLotsByLinkId.forEach { (linkId, slices) ->
+                    if (linkId.isNotBlank() && slices.isNotEmpty()) {
+                        outLotsByLinkId[linkId] = slices
+                    }
+                }
+            }
+            if (outLotsByLinkId.isEmpty()) break
+
+            var anyUpdated = false
+            for (asset in assets) {
+                val txns = effectiveTxnsByAsset[asset.id].orEmpty()
+                var assetChanged = false
+                val updatedTxns = txns.map { tx ->
+                    val linkId = tx.transferLinkId
+                    if (tx.type == EngineTransactionType.TRANSFER_IN &&
+                        !linkId.isNullOrBlank() &&
+                        tx.transferredLots.isEmpty()
+                    ) {
+                        val linkedSlices = outLotsByLinkId[linkId].orEmpty()
+                        if (linkedSlices.isNotEmpty()) {
+                            assetChanged = true
+                            tx.copy(
+                                isSelfTransfer = true,
+                                transferredLots = linkedSlices,
+                            )
+                        } else {
+                            tx
+                        }
+                    } else {
+                        tx
+                    }
+                }
+                if (assetChanged) {
+                    anyUpdated = true
+                    effectiveTxnsByAsset[asset.id] = updatedTxns
+                    summaries[asset.id] = evaluateSingle(asset, updatedTxns)
+                }
+            }
+            if (!anyUpdated) break
         }
 
         var totalAssets = BigDecimal.ZERO
@@ -157,6 +229,9 @@ object PortfolioValuationEngine {
         var totalLiabilities = BigDecimal.ZERO
         var totalRealizedPnL = BigDecimal.ZERO
         var totalIncome = BigDecimal.ZERO
+        var totalCashIncome = BigDecimal.ZERO
+        var totalCapitalizedIncome = BigDecimal.ZERO
+        var totalAccruedIncome = BigDecimal.ZERO
         var totalCharges = BigDecimal.ZERO
 
         var anyUnrealizedPresent = false
@@ -167,14 +242,37 @@ object PortfolioValuationEngine {
         var totalDayChange = BigDecimal.ZERO
         var priorDayValue = BigDecimal.ZERO
 
+        var assetNetReturnSumBase = BigDecimal.ZERO
+        var totalOpeningCostBase = BigDecimal.ZERO
+        var totalPurchasesCostBase = BigDecimal.ZERO
+        var totalDisposalsCostBase = BigDecimal.ZERO
+        var totalAdjustmentsCostBase = BigDecimal.ZERO
+        var totalClosingCostBase = BigDecimal.ZERO
+
+        var hasUnresolvedFx = false
+        val unresolvedFxCurrencies = linkedSetOf<String>()
+        var hasProvisionalData = false
+        val portfolioWarnings = linkedSetOf<String>()
+
         val portfolioCashflows = mutableListOf<CashflowPoint>()
 
         for (summary in summaries.values) {
+            if (summary.isFxUnresolved) {
+                hasUnresolvedFx = true
+                unresolvedFxCurrencies.add(summary.currency.trim().uppercase())
+            }
+            if (summary.isProvisional) {
+                hasProvisionalData = true
+            }
+            portfolioWarnings.addAll(summary.warnings)
+
             if (summary.isLiability) {
                 if (summary.currentValueBase > BigDecimal.ZERO) {
                     totalLiabilities = totalLiabilities.add(summary.currentValueBase)
                 }
                 totalCharges = totalCharges.add(summary.totalChargesBase)
+                totalAccruedIncome = totalAccruedIncome.add(summary.accruedIncomeBase)
+                assetNetReturnSumBase = assetNetReturnSumBase.subtract(summary.totalChargesBase)
                 continue
             }
 
@@ -184,7 +282,24 @@ object PortfolioValuationEngine {
             }
             totalRealizedPnL = totalRealizedPnL.add(summary.realizedPnLBase)
             totalIncome = totalIncome.add(summary.totalIncomeBase)
+            totalCashIncome = totalCashIncome.add(summary.cashIncomeBase)
+            totalCapitalizedIncome = totalCapitalizedIncome.add(summary.capitalizedIncomeBase)
+            totalAccruedIncome = totalAccruedIncome.add(summary.accruedIncomeBase)
             totalCharges = totalCharges.add(summary.totalChargesBase)
+            assetNetReturnSumBase = assetNetReturnSumBase.add(summary.netTotalReturnBase)
+
+            summary.reconciliation?.let { rec ->
+                val fx = if (!summary.isFxUnresolved && summary.fxRateToBase > BigDecimal.ZERO) {
+                    summary.fxRateToBase
+                } else {
+                    BigDecimal.ZERO
+                }
+                totalOpeningCostBase = totalOpeningCostBase.add(rec.openingCost.multiply(fx, BigDecimalMath.CALC_CONTEXT))
+                totalPurchasesCostBase = totalPurchasesCostBase.add(rec.purchasesCost.multiply(fx, BigDecimalMath.CALC_CONTEXT))
+                totalDisposalsCostBase = totalDisposalsCostBase.add(rec.disposalsCost.multiply(fx, BigDecimalMath.CALC_CONTEXT))
+                totalAdjustmentsCostBase = totalAdjustmentsCostBase.add(rec.adjustmentsCost.multiply(fx, BigDecimalMath.CALC_CONTEXT))
+                totalClosingCostBase = totalClosingCostBase.add(rec.closingCost.multiply(fx, BigDecimalMath.CALC_CONTEXT))
+            }
 
             summary.unrealizedPnLBase?.let { unrl ->
                 anyUnrealizedPresent = true
@@ -200,30 +315,47 @@ object PortfolioValuationEngine {
 
             // Collect base-currency cashflows for portfolio XIRR
             if (includeAnalytics) {
-                val txns = transactionsByAsset[summary.assetId].orEmpty()
+                val txns = effectiveTxnsByAsset[summary.assetId].orEmpty()
                 for (tx in txns) {
                     if (tx.tradeDate.isAfter(asOfDate)) continue
+                    val isLinkedTransferIn = tx.type == EngineTransactionType.TRANSFER_IN &&
+                        (tx.isSelfTransfer || tx.transferredLots.isNotEmpty() || !tx.transferLinkId.isNullOrBlank())
+                    val isLinkedTransferOut = tx.type == EngineTransactionType.TRANSFER_OUT &&
+                        (tx.isSelfTransfer || !tx.transferLinkId.isNullOrBlank() || tx.netAmount.compareTo(BigDecimal.ZERO) == 0)
+                    if (isLinkedTransferIn || isLinkedTransferOut) continue
+
                     val txFx = if (tx.currency.equals(baseCurrency, ignoreCase = true)) {
                         BigDecimal.ONE
                     } else {
-                        tx.fxRate?.takeIf { it > BigDecimal.ZERO }
-                            ?: fxRatesToBase[tx.currency.uppercase()]
-                            ?: summary.fxRateToBase
+                        StrategySupport.resolveTransactionFxRate(
+                            tx = tx,
+                            baseCurrency = baseCurrency,
+                            historicalFxRates = historicalFxRates,
+                            fallbackCurrentFx = if (!summary.isFxUnresolved && summary.fxRateToBase > BigDecimal.ZERO) summary.fxRateToBase else null,
+                            warnings = mutableListOf(),
+                        )
                     }
-                    val baseAmt = tx.baseCurrencyAmount ?: tx.netAmount.multiply(txFx)
+                    if (txFx == null && tx.baseCurrencyAmount == null) continue
+                    val baseAmt = tx.baseCurrencyAmount ?: tx.netAmount.multiply(txFx!!, BigDecimalMath.CALC_CONTEXT)
+                    val isInternalLedgerCredit = summary.valuationMethod == ValuationMethod.BALANCE_LEDGER && !summary.isLiability
+                    val isCapitalizedInterest = (summary.capitalizedIncomeBase > BigDecimal.ZERO &&
+                        summary.cashIncomeBase.compareTo(BigDecimal.ZERO) == 0) || isInternalLedgerCredit
                     val signed = when (tx.type) {
                         EngineTransactionType.BUY,
                         EngineTransactionType.TRANSFER_IN,
                         -> if (tx.isSelfTransfer) BigDecimal.ZERO else baseAmt.negate()
 
                         EngineTransactionType.SELL,
-                        EngineTransactionType.DIVIDEND,
-                        EngineTransactionType.INTEREST,
                         EngineTransactionType.RETURN_OF_CAPITAL,
                         -> baseAmt
 
-                        EngineTransactionType.TRANSFER_OUT ->
-                            if (tx.isSelfTransfer || tx.netAmount.compareTo(BigDecimal.ZERO) == 0) BigDecimal.ZERO else baseAmt
+                        EngineTransactionType.DIVIDEND ->
+                            if (isInternalLedgerCredit) BigDecimal.ZERO else baseAmt
+
+                        EngineTransactionType.INTEREST ->
+                            if (isCapitalizedInterest) BigDecimal.ZERO else baseAmt
+
+                        EngineTransactionType.TRANSFER_OUT -> baseAmt
 
                         EngineTransactionType.FEE,
                         EngineTransactionType.TAX,
@@ -254,11 +386,25 @@ object PortfolioValuationEngine {
             BigDecimalMath.ratioPercent(finalDayChange, priorDayValue)
         } else null
 
-        val netTotalReturn = (finalUnrealized ?: BigDecimal.ZERO)
+        val netTotalReturnFromComponents = (finalUnrealized ?: BigDecimal.ZERO)
             .add(totalRealizedPnL)
             .add(totalIncome)
             .subtract(totalCharges)
             .setScale(2, RoundingMode.HALF_UP)
+        val assetReturnRounded = assetNetReturnSumBase.setScale(2, RoundingMode.HALF_UP)
+        val discrepancy = assetReturnRounded.subtract(netTotalReturnFromComponents).abs()
+        val reconciliation = PortfolioReconciliation(
+            totalOpeningCostBase = totalOpeningCostBase.setScale(2, RoundingMode.HALF_UP),
+            totalPurchasesCostBase = totalPurchasesCostBase.setScale(2, RoundingMode.HALF_UP),
+            totalDisposalsCostBase = totalDisposalsCostBase.setScale(2, RoundingMode.HALF_UP),
+            totalAdjustmentsCostBase = totalAdjustmentsCostBase.setScale(2, RoundingMode.HALF_UP),
+            totalClosingCostBase = totalClosingCostBase.setScale(2, RoundingMode.HALF_UP),
+            totalAssetCurrentValueBase = totalAssets.setScale(2, RoundingMode.HALF_UP),
+            totalReturnFromSummary = assetReturnRounded,
+            totalReturnFromComponents = netTotalReturnFromComponents,
+            discrepancy = discrepancy,
+            isReconciled = discrepancy <= BigDecimal("0.10"),
+        )
 
         val portfolioXirr = if (includeAnalytics) {
             ReturnAnalyticsCalculator.calculateXirrPercent(portfolioCashflows, asOfDate)
@@ -282,12 +428,20 @@ object PortfolioValuationEngine {
             totalRealizedPnL = totalRealizedPnL.setScale(2, RoundingMode.HALF_UP),
             totalIncome = totalIncome.setScale(2, RoundingMode.HALF_UP),
             totalCharges = totalCharges.setScale(2, RoundingMode.HALF_UP),
-            netTotalReturn = netTotalReturn,
+            netTotalReturn = assetReturnRounded,
             dayChangeAmount = finalDayChange,
             dayChangePercent = finalDayPct,
             portfolioXirrPercent = portfolioXirr,
             allocations = allocations,
             assetSummaries = summaries,
+            totalCashIncome = totalCashIncome.setScale(2, RoundingMode.HALF_UP),
+            totalCapitalizedIncome = totalCapitalizedIncome.setScale(2, RoundingMode.HALF_UP),
+            totalAccruedIncome = totalAccruedIncome.setScale(2, RoundingMode.HALF_UP),
+            hasUnresolvedFx = hasUnresolvedFx,
+            unresolvedFxCurrencies = unresolvedFxCurrencies,
+            hasProvisionalData = hasProvisionalData,
+            warnings = portfolioWarnings.toList(),
+            reconciliation = reconciliation,
         )
     }
 
@@ -496,6 +650,7 @@ object PortfolioValuationEngine {
         baseCurrency: String = "INR",
         asOfDate: LocalDate = LocalDate.now(),
         precomputedCurrentNetWorth: BigDecimal? = null,
+        historicalFxRates: Map<String, NavigableMap<LocalDate, BigDecimal>> = emptyMap(),
     ): PortfolioTrajectory {
         val window = resolveTrajectoryWindow(period, transactionsByAsset, asOfDate)
 
@@ -526,6 +681,7 @@ object PortfolioValuationEngine {
             baseCurrency = baseCurrency,
             asOfDate = asOfDate,
             includeAnalytics = false,
+            historicalFxRates = historicalFxRates,
         ).netWorth
 
         val priceUpdatedDateByAssetId = assets.associate { asset ->
@@ -579,6 +735,7 @@ object PortfolioValuationEngine {
                         baseCurrency = baseCurrency,
                         asOfDate = sampleDate,
                         includeAnalytics = false,
+                        historicalFxRates = historicalFxRates,
                     ).netWorth
                 }
             }
@@ -645,7 +802,7 @@ object PortfolioValuationEngine {
                     val fxRate = if (asset.currency.equals(baseCurrency, ignoreCase = true)) {
                         BigDecimal.ONE
                     } else {
-                        fxRatesToBase[asset.currency.uppercase()] ?: BigDecimal.ONE
+                        fxRatesToBase[asset.currency.uppercase()]
                     }
                     val summary = evaluateAsset(
                         asset = asset,
@@ -653,6 +810,7 @@ object PortfolioValuationEngine {
                         asOfDate = sampleDate,
                         fxRateToBase = fxRate,
                         includeAnalytics = false,
+                        baseCurrency = baseCurrency,
                     )
                     if (!summary.isLiability && summary.totalInvestedBase > BigDecimal.ZERO) {
                         dayInvested = dayInvested.add(summary.totalInvestedBase)
@@ -719,7 +877,7 @@ object PortfolioValuationEngine {
     fun isValidMarketQuote(quote: MarketQuote): Boolean =
         quote.assetId.isNotBlank() &&
             quote.unitPrice > BigDecimal.ZERO &&
-            quote.fxRateToBase > BigDecimal.ZERO &&
+            (quote.fxRateToBase == null || quote.fxRateToBase > BigDecimal.ZERO) &&
             (quote.previousClosePrice == null || quote.previousClosePrice > BigDecimal.ZERO)
 
     fun isQuoteStale(

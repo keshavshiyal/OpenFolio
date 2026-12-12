@@ -107,6 +107,9 @@ data class ManualTransactionInput(
     val currency: String = "INR",
     val fxRate: BigDecimal? = null,
     val detailsJson: String? = null,
+    val splitRatioOrAllocationFactor: BigDecimal? = null,
+    val transferLinkId: String? = null,
+    val originalAcquisitionDate: LocalDate? = null,
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -141,7 +144,7 @@ fun ManualEntryBottomSheet(
     var tenureOrMonthsText by rememberSaveable { mutableStateOf("") }
     var maturityOrStartDateText by rememberSaveable { mutableStateOf("") }
     var fdCompounding by rememberSaveable { mutableStateOf(CompoundingFrequency.QUARTERLY) }
-    var bondInstrumentType by rememberSaveable { mutableStateOf(FixedIncomeInstrumentType.CORPORATE_DEBENTURE) }
+    var bondInstrumentType by rememberSaveable { mutableStateOf(FixedIncomeInstrumentType.UNKNOWN) }
     var faceValuePerUnitText by rememberSaveable { mutableStateOf("") }
     var isBondListed by rememberSaveable { mutableStateOf(false) }
     var vehicleDepMethod by rememberSaveable { mutableStateOf(DepreciationMethod.IDV_SLAB) }
@@ -156,6 +159,9 @@ fun ManualEntryBottomSheet(
     var isNetManuallyEdited by rememberSaveable { mutableStateOf(false) }
     var feesText by rememberSaveable { mutableStateOf("0") }
     var taxesText by rememberSaveable { mutableStateOf("0") }
+    var splitFactorText by rememberSaveable { mutableStateOf("") }
+    var transferLinkIdText by rememberSaveable { mutableStateOf("") }
+    var originalAcqDateText by rememberSaveable { mutableStateOf("") }
     var notesText by rememberSaveable { mutableStateOf("") }
 
     var isSaving by remember { mutableStateOf(false) }
@@ -171,12 +177,17 @@ fun ManualEntryBottomSheet(
     val amountBd = netAmountText.replace(",", "").trim().toBigDecimalOrNull()
     val feesBd = feesText.replace(",", "").trim().ifBlank { "0" }.toBigDecimalOrNull()
     val taxesBd = taxesText.replace(",", "").trim().ifBlank { "0" }.toBigDecimalOrNull()
+    val splitFactorBd = splitFactorText.replace(",", "").trim().takeIf(String::isNotBlank)?.toBigDecimalOrNull()
+    val parsedOrigAcqDate = remember(originalAcqDateText) {
+        originalAcqDateText.trim().takeIf(String::isNotBlank)?.let { DateParser.parseToLocalDate(it) }
+    }
     val fxRateBd = fxRateText.replace(",", "").trim().takeIf(String::isNotBlank)?.toBigDecimalOrNull()
 
     val effectiveClass = selectedExistingAsset?.assetClass ?: selectedClass
     val isUnitizedClass = effectiveClass !in NON_UNITIZED_MANUAL_CLASSES
     val supportsIdentifierLookup = effectiveClass in TRADED_IDENTIFIER_CLASSES ||
         (effectiveClass == AssetClass.BOND && (isBondListed || bondInstrumentType == FixedIncomeInstrumentType.SOVEREIGN_BOND))
+    val isCorpActionType = selectedType in setOf(TransactionType.SPLIT, TransactionType.BONUS, TransactionType.MERGER)
 
     val isQuantityRequired = isUnitizedClass && selectedType in setOf(
         TransactionType.BUY,
@@ -186,6 +197,7 @@ fun ManualEntryBottomSheet(
         TransactionType.TRANSFER_OUT,
         TransactionType.BONUS,
         TransactionType.SPLIT,
+        TransactionType.MERGER,
         TransactionType.UNIT_DEDUCTION,
     )
     val isPriceRequired = isUnitizedClass &&
@@ -252,7 +264,9 @@ fun ManualEntryBottomSheet(
     }
 
     val isAssetNameValid = cleanName.length >= 2 && cleanName.any { it.isLetterOrDigit() }
-    val isQtyValid = if (isQuantityRequired) {
+    val isQtyValid = if (isCorpActionType) {
+        (qtyBd != null && qtyBd > BigDecimal.ZERO) || (splitFactorBd != null && splitFactorBd > BigDecimal.ZERO)
+    } else if (isQuantityRequired) {
         qtyBd != null && qtyBd > BigDecimal.ZERO
     } else {
         qtyBd == null || qtyBd >= BigDecimal.ZERO
@@ -718,6 +732,52 @@ fun ManualEntryBottomSheet(
                     colors = fieldColors,
                 )
 
+                if (isCorpActionType) {
+                    OutlinedTextField(
+                        value = splitFactorText,
+                        onValueChange = { splitFactorText = it },
+                        label = {
+                            Text(
+                                when (selectedType) {
+                                    TransactionType.SPLIT -> "Split Multiplier (e.g. 2 for 2:1)"
+                                    TransactionType.BONUS -> "Bonus Ratio per Share (e.g. 1 for 1:1 bonus)"
+                                    else -> "Merger Allocation Factor (e.g. 0.5)"
+                                },
+                            )
+                        },
+                        isError = splitFactorText.isNotBlank() && (splitFactorBd == null || splitFactorBd <= BigDecimal.ZERO),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = fieldColors,
+                    )
+                }
+
+                if (selectedType == TransactionType.TRANSFER_IN || selectedType == TransactionType.TRANSFER_OUT) {
+                    OutlinedTextField(
+                        value = transferLinkIdText,
+                        onValueChange = { transferLinkIdText = it },
+                        label = { Text("Transfer Link ID (optional, pairs Out -> In lots)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = fieldColors,
+                    )
+                    if (selectedType == TransactionType.TRANSFER_IN) {
+                        OutlinedTextField(
+                            value = originalAcqDateText,
+                            onValueChange = { originalAcqDateText = it },
+                            label = { Text("Original Acquisition Date (YYYY-MM-DD, optional)") },
+                            isError = originalAcqDateText.isNotBlank() && parsedOrigAcqDate == null,
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = fieldColors,
+                        )
+                    }
+                }
+
                 // Quantity & Unit Price
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                     val stack = maxWidth < 340.dp
@@ -790,7 +850,16 @@ fun ManualEntryBottomSheet(
                         val amt = newAmount.replace(",", "").trim().toBigDecimalOrNull()
                         val qty = qtyBd
                         if (amt != null && qty != null && qty > BigDecimal.ZERO && unitPriceText.isBlank()) {
-                            unitPriceText = amt.divide(qty, 4, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+                            val f = feesBd ?: BigDecimal.ZERO
+                            val t = taxesBd ?: BigDecimal.ZERO
+                            val grossAmt = when (selectedType) {
+                                TransactionType.BUY, TransactionType.REINVESTMENT, TransactionType.TRANSFER_IN ->
+                                    amt.subtract(f).subtract(t).max(BigDecimal.ZERO)
+                                TransactionType.SELL, TransactionType.TRANSFER_OUT ->
+                                    amt.add(f).add(t)
+                                else -> amt
+                            }
+                            unitPriceText = grossAmt.divide(qty, 4, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
                         }
                     },
                     label = { Text("Total / Net Amount ($currencySymbol) *") },
@@ -935,6 +1004,7 @@ fun ManualEntryBottomSheet(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 listOf(
+                                    FixedIncomeInstrumentType.UNKNOWN to "Unspecified / Provisional",
                                     FixedIncomeInstrumentType.SOVEREIGN_BOND to "Sovereign / Govt Bond",
                                     FixedIncomeInstrumentType.CORPORATE_DEBENTURE to "Corporate Debenture / NCD",
                                 ).forEach { (instType, label) ->
@@ -1198,6 +1268,9 @@ fun ManualEntryBottomSheet(
                             currency = selectedCurrency,
                             fxRate = if (selectedCurrency.equals("INR", ignoreCase = true)) null else fxRateBd,
                             detailsJson = encodedDetails,
+                            splitRatioOrAllocationFactor = splitFactorBd?.takeIf { it > BigDecimal.ZERO },
+                            transferLinkId = transferLinkIdText.trim().takeIf(String::isNotBlank),
+                            originalAcquisitionDate = parsedOrigAcqDate,
                         )
                         isSaving = true
                         submitError = null

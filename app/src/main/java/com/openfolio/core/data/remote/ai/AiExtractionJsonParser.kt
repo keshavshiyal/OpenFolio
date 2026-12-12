@@ -7,6 +7,7 @@ import com.openfolio.core.utils.DateParser
 import com.openfolio.core.utils.FinancialNumberParser
 import com.openfolio.core.utils.PiiRedactor
 import java.io.IOException
+import java.math.BigDecimal
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
@@ -373,12 +374,69 @@ internal object AiExtractionCodec {
             val (normalizedType, recognizedType) = TransactionType.normalizeOrOther(
                 obj.optString("transactionType", "BUY"),
             )
-            val (quantity, qtyValid) = extractJsonNumber(obj, "quantity", "1")
+            val (feesStr, feesValid) = extractJsonNumber(obj, "fees", "0")
+            val (taxesStr, taxesValid) = extractJsonNumber(obj, "taxes", "0")
+            val feesBd = FinancialNumberParser.parseOrNull(feesStr)?.abs() ?: BigDecimal.ZERO
+            val taxesBd = FinancialNumberParser.parseOrNull(taxesStr)?.abs() ?: BigDecimal.ZERO
+
             val (price, priceValid) = extractJsonNumber(obj, "price", "0")
             val (netAmount, netValid) = extractJsonNumber(obj, "netAmount", "0")
+            val priceBd = FinancialNumberParser.parseOrNull(price)?.abs() ?: BigDecimal.ZERO
+            val netBd = FinancialNumberParser.parseOrNull(netAmount)?.abs() ?: BigDecimal.ZERO
+
+            val isUnitizedType = normalizedType in setOf(
+                TransactionType.BUY,
+                TransactionType.SELL,
+                TransactionType.TRANSFER_IN,
+                TransactionType.TRANSFER_OUT,
+                TransactionType.REINVESTMENT,
+            )
+            val isCorpActionType = normalizedType in setOf(
+                TransactionType.SPLIT,
+                TransactionType.BONUS,
+                TransactionType.MERGER,
+            )
+
+            val rawQtyText = obj.optClean("quantity")
+            val (quantity, qtyValid) = if (rawQtyText != null) {
+                extractJsonNumber(obj, "quantity", "0")
+            } else if (isUnitizedType) {
+                if (priceBd > BigDecimal.ZERO && netBd > BigDecimal.ZERO) {
+                    val gross = when (normalizedType) {
+                        TransactionType.BUY,
+                        TransactionType.REINVESTMENT,
+                        TransactionType.TRANSFER_IN,
+                        -> netBd.subtract(feesBd).subtract(taxesBd).max(BigDecimal.ZERO)
+                        TransactionType.SELL,
+                        TransactionType.TRANSFER_OUT,
+                        -> netBd.add(feesBd).add(taxesBd)
+                        else -> netBd
+                    }
+                    val derivedQty = if (gross > BigDecimal.ZERO) {
+                        gross.divide(priceBd, 8, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+                    } else {
+                        "0"
+                    }
+                    derivedQty to (derivedQty != "0")
+                } else {
+                    "0" to false
+                }
+            } else {
+                "0" to true
+            }
+
+            val rawFactor = obj.optClean("splitRatioOrAllocationFactor")
+                ?: obj.optClean("splitRatio")
+                ?: obj.optClean("allocationFactor")
+                ?: obj.optClean("factor")
+            val parsedFactor = rawFactor?.let { FinancialNumberParser.parseOrNull(it) }?.takeIf { it > BigDecimal.ZERO }
+            val factorStr = parsedFactor?.stripTrailingZeros()?.toPlainString()
+            val qtyParsed = FinancialNumberParser.parseOrNull(quantity) ?: BigDecimal.ZERO
+            val corpActionValid = !isCorpActionType || parsedFactor != null || qtyParsed > BigDecimal.ZERO
+
             val tradeDateStr = obj.optString("tradeDate", "").trim()
             val rawConfidence = obj.optInt("confidence", 85).coerceIn(0, 100)
-            val confidence = if (recognizedType && qtyValid && priceValid && netValid) {
+            val confidence = if (recognizedType && qtyValid && priceValid && netValid && feesValid && taxesValid && corpActionValid) {
                 rawConfidence
             } else {
                 minOf(rawConfidence, 65)
@@ -413,6 +471,9 @@ internal object AiExtractionCodec {
                     ticker = ticker,
                     sourcePage = sourcePage,
                     currency = currency,
+                    splitRatioOrAllocationFactor = factorStr,
+                    fees = feesBd.takeIf { it > BigDecimal.ZERO }?.toPlainString(),
+                    taxes = taxesBd.takeIf { it > BigDecimal.ZERO }?.toPlainString(),
                 ),
             )
         }
@@ -469,10 +530,13 @@ internal object AiExtractionCodec {
         Each transaction object inside "transactions" MUST include:
         - assetName (string): Full name or trading symbol of the asset/security.
         - assetClass (string): Category of asset. Allowed values: STOCK, MUTUAL_FUND, BOND, SGB, FD, HOUSE, LAND, VEHICLE, GOLD, CRYPTO, CASH, OTHER. Default to STOCK if uncertain.
-        - transactionType (string): BUY, SELL, DIVIDEND, INTEREST, FEE, TAX, CHARGE, TRANSFER_IN, TRANSFER_OUT, SPLIT, or BONUS. For holdings statements, use BUY.
+        - transactionType (string): BUY, SELL, DIVIDEND, INTEREST, FEE, TAX, CHARGE, TRANSFER_IN, TRANSFER_OUT, SPLIT, BONUS, or MERGER. For holdings statements, use BUY.
         - quantity (string): Numeric quantity of shares/units as a string (e.g., "10", "144.8"). Never output floating point approximations or scientific notation.
         - price (string): Price per share/unit or average cost basis as a string.
-        - netAmount (string): Total transaction amount or current/invested value as a string.
+        - fees (string, optional): Brokerage, commission, or transaction charges separate from gross value.
+        - taxes (string, optional): STT, GST, stamp duty, or tax separate from gross value.
+        - netAmount (string): Total settlement/net amount or current/invested value as a string.
+        - splitRatioOrAllocationFactor (string, optional): Multiplier factor for SPLIT/BONUS/MERGER (e.g., "2" for a 2-for-1 split or 1:1 bonus, or demerger cost-allocation fraction).
         - tradeDate (string): Transaction date in YYYY-MM-DD format. The tradeDate field is mandatory in the JSON schema. You MUST gracefully strip any time component (e.g., "12-03-2025 14:30:00" -> "2025-03-12"). If you are processing a Holdings Statement (which lacks transaction dates), you must use the current date ($today) in YYYY-MM-DD format.
         - isin (string, optional): 12-character International Securities Identification Number starting with two letters (e.g., "INE002A01018", "INF209K01157"). Extract aggressively wherever present in the text, scheme name, or security details.
         - ticker (string, optional): Trading symbol or ticker (e.g., "RELIANCE", "INFY", "HDFCBANK"). Extract aggressively wherever present.

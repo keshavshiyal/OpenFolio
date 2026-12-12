@@ -389,4 +389,62 @@ class AssetRepositoryImplTest {
         verify(assetDao).insert(insertedAssetCaptor.capture())
         assertEquals("""{"annualRatePct":"7.25"}""", insertedAssetCaptor.firstValue.detailsJson)
     }
+
+    @Test
+    fun recordManualTransactionWithDetailsPersistsCorporateActionFactorAndHistoricalFx() = runTest {
+        val fxDao = mock<com.openfolio.core.data.local.dao.FxRateDao>()
+        whenever(fxDao.getAllOnce()).thenReturn(
+            listOf(
+                com.openfolio.core.data.local.entity.FxRateEntity(
+                    fromCurrency = "USD",
+                    toCurrency = "INR",
+                    rateDate = LocalDate.of(2023, 5, 1),
+                    rate = BigDecimal("82.00"),
+                ),
+                com.openfolio.core.data.local.entity.FxRateEntity(
+                    fromCurrency = "USD",
+                    toCurrency = "INR",
+                    rateDate = LocalDate.of(2024, 6, 1),
+                    rate = BigDecimal("84.00"),
+                ),
+            ),
+        )
+        val repoWithFx = AssetRepositoryImpl(
+            database = database,
+            assetDao = assetDao,
+            transactionDao = transactionDao,
+            lotDao = lotDao,
+            runTransaction = { block -> block() },
+            fxRateDao = fxDao,
+        )
+        whenever(assetDao.getAllOnce()).thenReturn(listOf(sampleAsset))
+        whenever(database.documentDao()).thenReturn(mock())
+        whenever(transactionDao.getByAssetIdOnce("asset_rel")).thenReturn(emptyList())
+
+        val usdBuy = repoWithFx.recordManualTransactionWithDetails(
+            assetName = "Reliance Industries",
+            assetClass = AssetClass.STOCK,
+            type = TransactionType.BUY,
+            tradeDate = LocalDate.of(2023, 5, 15),
+            quantity = BigDecimal("10"),
+            unitPrice = BigDecimal("100"),
+            netAmount = BigDecimal("1000"),
+            currency = "USD",
+            fxRate = null,
+        )
+        assertEquals(0, BigDecimal("82.00").compareTo(usdBuy.fxRate!!))
+        assertEquals(0, BigDecimal("82000.00").compareTo(usdBuy.baseCurrencyAmount!!))
+
+        val splitTxn = repoWithFx.recordManualTransactionWithDetails(
+            assetName = "Reliance Industries",
+            assetClass = AssetClass.STOCK,
+            type = TransactionType.SPLIT,
+            tradeDate = LocalDate.of(2024, 2, 1),
+            quantity = BigDecimal.ZERO,
+            unitPrice = BigDecimal.ZERO,
+            netAmount = BigDecimal.ZERO,
+            splitRatioOrAllocationFactor = BigDecimal("5"),
+        )
+        assertEquals(0, BigDecimal("5").compareTo(splitTxn.splitRatioOrAllocationFactor!!))
+    }
 }

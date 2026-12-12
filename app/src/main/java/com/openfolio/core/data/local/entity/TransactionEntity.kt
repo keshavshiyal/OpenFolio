@@ -1,5 +1,6 @@
 package com.openfolio.core.data.local.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -64,4 +65,8 @@ data class TransactionEntity(
     val broker: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "NULL") val splitRatioOrAllocationFactor: BigDecimal? = null,
+    @ColumnInfo(defaultValue = "NULL") val transferLinkId: String? = null,
+    @ColumnInfo(defaultValue = "NULL") val originalAcquisitionDate: LocalDate? = null,
+    @ColumnInfo(defaultValue = "0") val isIncomplete: Boolean = false,
 )

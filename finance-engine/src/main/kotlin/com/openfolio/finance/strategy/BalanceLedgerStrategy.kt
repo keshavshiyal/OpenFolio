@@ -28,7 +28,59 @@ class BalanceLedgerStrategy : AssetCalculationStrategy {
         marketQuote: MarketQuote?,
         asOfDate: LocalDate,
         fxRateToBase: BigDecimal,
+    ): AssetValuationSummary = calculate(
+        asset = asset,
+        transactions = transactions,
+        valuations = valuations,
+        marketQuote = marketQuote,
+        asOfDate = asOfDate,
+        context = EvaluationContext(
+            baseCurrency = "INR",
+            fxRateToBase = fxRateToBase,
+            includeAnalytics = true,
+        ),
+    )
+
+    override fun calculate(
+        asset: EngineAsset,
+        transactions: List<EngineTransaction>,
+        valuations: List<EngineValuationPoint>,
+        marketQuote: MarketQuote?,
+        asOfDate: LocalDate,
+        fxRateToBase: BigDecimal,
+        includeAnalytics: Boolean,
+    ): AssetValuationSummary = calculate(
+        asset = asset,
+        transactions = transactions,
+        valuations = valuations,
+        marketQuote = marketQuote,
+        asOfDate = asOfDate,
+        context = EvaluationContext(
+            baseCurrency = "INR",
+            fxRateToBase = fxRateToBase,
+            includeAnalytics = includeAnalytics,
+        ),
+    )
+
+    override fun calculate(
+        asset: EngineAsset,
+        transactions: List<EngineTransaction>,
+        valuations: List<EngineValuationPoint>,
+        marketQuote: MarketQuote?,
+        asOfDate: LocalDate,
+        context: EvaluationContext,
     ): AssetValuationSummary {
+        val warnings = mutableListOf<String>()
+        val fxResolution = StrategySupport.resolveFxAndValidateQuote(
+            asset = asset,
+            marketQuote = marketQuote,
+            asOfDate = asOfDate,
+            context = context,
+            warnings = warnings,
+        )
+        val isFxUnresolved = fxResolution.isFxUnresolved
+        val effectiveFx = fxResolution.effectiveFx ?: BigDecimal.ZERO
+
         val isCreditCard = asset.assetClass == EngineAssetClass.CREDIT_CARD
         val relevantTxns = transactions
             .filter { !it.tradeDate.isAfter(asOfDate) }
@@ -102,19 +154,45 @@ class BalanceLedgerStrategy : AssetCalculationStrategy {
             balance = latestVal.totalValue
         }
 
-        val effectiveBalance = balance.max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP)
-        val effectiveFx = marketQuote?.fxRateToBase ?: fxRateToBase
-        val historicalFx = StrategySupport.computeWeightedHistoricalFxRate(relevantTxns, effectiveFx)
-        val investedBase = effectiveBalance.multiply(historicalFx).setScale(2, RoundingMode.HALF_UP)
-        val currentBase = effectiveBalance.multiply(effectiveFx).setScale(2, RoundingMode.HALF_UP)
-        val fxDecomp = StrategySupport.decomposeFxReturn(effectiveBalance, effectiveBalance, historicalFx, effectiveFx)
-        val unrealizedBase = fxDecomp?.fxGainBase ?: BigDecimal.ZERO
+        val effectiveBalanceRaw = balance.max(BigDecimal.ZERO)
+        val effectiveBalance = effectiveBalanceRaw.setScale(2, RoundingMode.HALF_UP)
+
+        val historicalFx = if (isFxUnresolved) {
+            null
+        } else {
+            StrategySupport.computeWeightedHistoricalFxRate(
+                transactions = relevantTxns,
+                baseCurrency = context.baseCurrency,
+                historicalFxRates = context.historicalFxRates,
+                fallbackRate = effectiveFx,
+                warnings = warnings,
+            )
+        }
+        val investedBase = if (isFxUnresolved) {
+            BigDecimal.ZERO
+        } else {
+            effectiveBalanceRaw.multiply(historicalFx ?: effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP)
+        }
+        val currentBase = if (isFxUnresolved) {
+            BigDecimal.ZERO
+        } else {
+            effectiveBalanceRaw.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP)
+        }
+        val fxDecomp = if (isFxUnresolved) {
+            null
+        } else {
+            StrategySupport.decomposeFxReturn(effectiveBalanceRaw, effectiveBalanceRaw, historicalFx, effectiveFx)
+        }
+        val unrealizedBase = if (isFxUnresolved) null else (fxDecomp?.fxGainBase ?: BigDecimal.ZERO)
 
         val status = when {
             effectiveBalance > BigDecimal.ZERO -> EngineAssetStatus.ACTIVE
             relevantTxns.isNotEmpty() -> EngineAssetStatus.CLOSED
             else -> EngineAssetStatus.CLOSED
         }
+
+        val cashIncomeScaled = totalInterestOrIncome.setScale(2, RoundingMode.HALF_UP)
+        val netReturnRaw = totalInterestOrIncome.subtract(totalCharges, BigDecimalMath.CALC_CONTEXT)
 
         return AssetValuationSummary(
             assetId = asset.id,
@@ -133,18 +211,22 @@ class BalanceLedgerStrategy : AssetCalculationStrategy {
             hasMarketOrAppraisedValue = true,
             unrealizedPnL = BigDecimal.ZERO,
             unrealizedPnLBase = unrealizedBase,
-            unrealizedPnLPercent = if (fxDecomp != null) BigDecimalMath.ratioPercent(unrealizedBase, investedBase) else BigDecimal.ZERO,
+            unrealizedPnLPercent = if (!isFxUnresolved && fxDecomp != null) BigDecimalMath.ratioPercent(unrealizedBase!!, investedBase) else BigDecimal.ZERO,
             dayChangeAmount = null,
             dayChangeAmountBase = null,
             dayChangePercent = null,
             realizedPnL = BigDecimal.ZERO,
             realizedPnLBase = BigDecimal.ZERO,
-            totalIncome = totalInterestOrIncome.setScale(2, RoundingMode.HALF_UP),
-            totalIncomeBase = totalInterestOrIncome.multiply(effectiveFx).setScale(2, RoundingMode.HALF_UP),
+            totalIncome = cashIncomeScaled,
+            totalIncomeBase = if (isFxUnresolved) BigDecimal.ZERO else totalInterestOrIncome.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP),
             totalCharges = totalCharges.setScale(2, RoundingMode.HALF_UP),
-            totalChargesBase = totalCharges.multiply(fxRateToBase).setScale(2, RoundingMode.HALF_UP),
-            netTotalReturn = totalInterestOrIncome.subtract(totalCharges).setScale(2, RoundingMode.HALF_UP),
-            netTotalReturnBase = totalInterestOrIncome.subtract(totalCharges).multiply(effectiveFx).add(unrealizedBase).setScale(2, RoundingMode.HALF_UP),
+            totalChargesBase = if (isFxUnresolved) BigDecimal.ZERO else totalCharges.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP),
+            netTotalReturn = netReturnRaw.setScale(2, RoundingMode.HALF_UP),
+            netTotalReturnBase = if (isFxUnresolved) {
+                BigDecimal.ZERO
+            } else {
+                netReturnRaw.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).add(unrealizedBase ?: BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP)
+            },
             netTotalReturnPercent = null,
             xirrPercent = null,
             cagrPercent = null,
@@ -155,6 +237,10 @@ class BalanceLedgerStrategy : AssetCalculationStrategy {
             fxDecomposition = fxDecomp,
             priceSource = "BALANCE_LEDGER",
             status = status,
+            warnings = warnings.distinct(),
+            isFxUnresolved = isFxUnresolved,
+            cashIncome = cashIncomeScaled,
+            cashIncomeBase = if (isFxUnresolved) BigDecimal.ZERO else totalInterestOrIncome.multiply(effectiveFx, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP),
         )
     }
 }

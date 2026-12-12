@@ -33,10 +33,12 @@ class AppBackupManagerTest {
 
     @Test
     fun databaseSchemaVersionAndMigrationAreRegistered() {
-        assertEquals(2, OpenFolioDatabase.SCHEMA_VERSION)
-        assertEquals(1, OpenFolioDatabase.MIGRATIONS.size)
+        assertEquals(3, OpenFolioDatabase.SCHEMA_VERSION)
+        assertEquals(2, OpenFolioDatabase.MIGRATIONS.size)
         assertEquals(1, OpenFolioDatabase.MIGRATIONS[0].startVersion)
         assertEquals(2, OpenFolioDatabase.MIGRATIONS[0].endVersion)
+        assertEquals(2, OpenFolioDatabase.MIGRATIONS[1].startVersion)
+        assertEquals(3, OpenFolioDatabase.MIGRATIONS[1].endVersion)
     }
 
     @Test

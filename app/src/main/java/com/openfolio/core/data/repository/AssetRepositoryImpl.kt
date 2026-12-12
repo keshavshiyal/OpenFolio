@@ -24,6 +24,7 @@ import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.domain.calculator.AssetLedgerSynchronizer
 import com.openfolio.core.domain.calculator.FifoCostBasisCalculator
 import com.openfolio.core.domain.calculator.RecalculationResult
+import com.openfolio.core.domain.calculator.buildHistoricalFxRateMap
 import com.openfolio.core.domain.repository.AssetRepository
 import com.openfolio.core.domain.repository.DuplicateTransactionException
 import com.openfolio.core.utils.AssetNameNormalizer
@@ -393,6 +394,9 @@ class AssetRepositoryImpl(
         currency: String,
         fxRate: BigDecimal?,
         detailsJson: String?,
+        splitRatioOrAllocationFactor: BigDecimal?,
+        transferLinkId: String?,
+        originalAcquisitionDate: LocalDate?,
     ): TransactionEntity = withContext(Dispatchers.IO) {
         val cleanName = assetName.trim().replace(Regex("\\s+"), " ")
         require(cleanName.length >= 2 && cleanName.any { it.isLetterOrDigit() }) {
@@ -458,12 +462,14 @@ class AssetRepositoryImpl(
 
             val resolvedAssetClass = matched?.assetClass ?: assetClass
             val isUnitized = resolvedAssetClass in UNITIZED_ASSET_CLASSES
+            val validCorpActionFactor = splitRatioOrAllocationFactor?.takeIf { it > BigDecimal.ZERO }
 
             if (isUnitized && type in QUANTITY_REQUIRED_TYPES) {
-                require(quantity > BigDecimal.ZERO) {
+                val hasValidCorpFactor = type in CORP_ACTION_TYPES && validCorpActionFactor != null
+                require(quantity > BigDecimal.ZERO || hasValidCorpFactor) {
                     "Quantity must be greater than zero for ${type.name}."
                 }
-            } else if (!isUnitized && type in QUANTITY_REQUIRED_TYPES && type != TransactionType.BONUS && type != TransactionType.SPLIT) {
+            } else if (!isUnitized && type in QUANTITY_REQUIRED_TYPES && type !in CORP_ACTION_TYPES) {
                 require(netAmount > BigDecimal.ZERO || quantity > BigDecimal.ZERO) {
                     "Amount must be greater than zero for ${type.name}."
                 }
@@ -482,7 +488,14 @@ class AssetRepositoryImpl(
             val resolvedNetAmount = if (netAmount > BigDecimal.ZERO) {
                 netAmount
             } else if (quantity > BigDecimal.ZERO && unitPrice > BigDecimal.ZERO) {
-                quantity.multiply(unitPrice).setScale(2, RoundingMode.HALF_UP)
+                val baseGross = quantity.multiply(unitPrice)
+                when (type) {
+                    TransactionType.BUY, TransactionType.REINVESTMENT, TransactionType.TRANSFER_IN ->
+                        baseGross.add(fees).add(taxes)
+                    TransactionType.SELL, TransactionType.TRANSFER_OUT ->
+                        baseGross.subtract(fees).subtract(taxes).max(BigDecimal.ZERO)
+                    else -> baseGross
+                }.setScale(2, RoundingMode.HALF_UP)
             } else {
                 netAmount
             }
@@ -634,10 +647,25 @@ class AssetRepositoryImpl(
             val grossAmount = if (quantity > BigDecimal.ZERO && unitPrice > BigDecimal.ZERO) {
                 quantity.multiply(unitPrice)
             } else {
-                resolvedNetAmount
+                when (type) {
+                    TransactionType.BUY, TransactionType.REINVESTMENT, TransactionType.TRANSFER_IN ->
+                        resolvedNetAmount.subtract(fees).subtract(taxes).max(BigDecimal.ZERO)
+                    TransactionType.SELL, TransactionType.TRANSFER_OUT ->
+                        resolvedNetAmount.add(fees).add(taxes)
+                    else -> resolvedNetAmount
+                }
             }
 
-            val baseCurrencyAmount = fxRate?.takeIf { it > BigDecimal.ZERO }?.let {
+            val resolvedHistoricalFx = if (fxRate != null && fxRate > BigDecimal.ZERO) {
+                fxRate
+            } else if (!resolvedCurrency.equals("INR", ignoreCase = true)) {
+                val allFx = fxRateDao?.let { runCatching { it.getAllOnce() }.getOrNull() }.orEmpty()
+                allFx.buildHistoricalFxRateMap("INR")[resolvedCurrency]?.floorEntry(tradeDate)?.value
+            } else {
+                null
+            }
+
+            val baseCurrencyAmount = resolvedHistoricalFx?.takeIf { it > BigDecimal.ZERO }?.let {
                 resolvedNetAmount.multiply(it).setScale(2, RoundingMode.HALF_UP)
             }
 
@@ -654,7 +682,7 @@ class AssetRepositoryImpl(
                 taxes = taxes,
                 netAmount = resolvedNetAmount,
                 currency = resolvedCurrency,
-                fxRate = fxRate?.takeIf { it > BigDecimal.ZERO },
+                fxRate = resolvedHistoricalFx?.takeIf { it > BigDecimal.ZERO },
                 baseCurrencyAmount = baseCurrencyAmount,
                 notes = cleanNotes,
                 broker = cleanBroker,
@@ -662,6 +690,9 @@ class AssetRepositoryImpl(
                 status = TransactionStatus.CONFIRMED,
                 documentId = manualDocId,
                 confidence = 1.0,
+                splitRatioOrAllocationFactor = validCorpActionFactor,
+                transferLinkId = transferLinkId?.trim()?.takeIf(String::isNotBlank),
+                originalAcquisitionDate = originalAcquisitionDate,
             )
 
             transactionDao.insert(transaction)
@@ -732,7 +763,13 @@ class AssetRepositoryImpl(
             TransactionType.TRANSFER_OUT,
             TransactionType.BONUS,
             TransactionType.SPLIT,
+            TransactionType.MERGER,
             TransactionType.UNIT_DEDUCTION,
+        )
+        val CORP_ACTION_TYPES = setOf(
+            TransactionType.BONUS,
+            TransactionType.SPLIT,
+            TransactionType.MERGER,
         )
         val CASH_AMOUNT_REQUIRED_TYPES = setOf(
             TransactionType.DIVIDEND,

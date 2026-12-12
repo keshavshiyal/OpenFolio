@@ -6,6 +6,7 @@ import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.DocumentEntity
 import com.openfolio.core.domain.calculator.buildFxRateMap
+import com.openfolio.core.domain.calculator.buildHistoricalFxRateMap
 import com.openfolio.core.domain.calculator.toEngineAsset
 import com.openfolio.core.domain.calculator.toEngineTransaction
 import com.openfolio.core.domain.calculator.toEngineValuationPoint
@@ -47,6 +48,7 @@ class LegalDossierGenerator @Inject constructor(
             valuationsByAsset = valuations.map { it.toEngineValuationPoint() }.groupBy { it.assetId },
             fxRatesToBase = fxRates.buildFxRateMap("INR"),
             baseCurrency = "INR",
+            historicalFxRates = fxRates.buildHistoricalFxRateMap("INR"),
         )
         val timestamp = dateFormatter.format(Instant.now())
 

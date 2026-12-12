@@ -27,17 +27,17 @@ internal object MarketCurrencyConverter {
         if (fromToBase == null || toToBase == null || fromToBase <= BigDecimal.ZERO || toToBase <= BigDecimal.ZERO) {
             return null
         }
-        return fromToBase.divide(toToBase, 8, RoundingMode.HALF_UP)
+        return fromToBase.divide(toToBase, 12, RoundingMode.HALF_UP)
     }
 
     fun fxToBase(
         currency: String,
         baseCurrency: String,
         fxRatesToBase: Map<String, BigDecimal>,
-    ): BigDecimal {
+    ): BigDecimal? {
         val clean = currency.trim().uppercase()
         val cleanBase = baseCurrency.trim().uppercase()
         if (clean == cleanBase) return BigDecimal.ONE
-        return fxRatesToBase[clean]?.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+        return fxRatesToBase[clean]?.takeIf { it > BigDecimal.ZERO }
     }
 }

@@ -7,6 +7,8 @@ import com.openfolio.core.data.local.dao.TransactionDao
 import com.openfolio.core.data.local.entity.AssetClass
 import com.openfolio.core.data.local.entity.AssetEntity
 import com.openfolio.core.data.local.entity.AssetStatus
+import com.openfolio.core.data.local.entity.TransactionStatus
+import com.openfolio.finance.engine.PortfolioValuationEngine
 
 /**
  * Shared ledger recalculation helper used by both [AssetRepositoryImpl] and [DocumentRepositoryImpl]
@@ -29,17 +31,55 @@ internal object AssetLedgerSynchronizer {
             status = AssetStatus.CLOSED,
         )
         val txns = transactionDao.getByAssetIdOnce(assetId)
-            .filter { it.status != com.openfolio.core.data.local.entity.TransactionStatus.DRAFT }
+            .filter { it.status != TransactionStatus.DRAFT }
         val valuations = assetValuationDao?.let {
             runCatching { it.getByAssetIdOnce(assetId) }.getOrDefault(emptyList())
         }.orEmpty()
 
-        val result = FifoCostBasisCalculator.calculate(
-            asset = asset,
-            transactions = txns,
-            valuations = valuations,
-            allowSnapshotFallback = false,
-        )
+        val hasTransferLinks = txns.any { !it.transferLinkId.isNullOrBlank() }
+        val result = if (hasTransferLinks) {
+            val allAssets = assetDao.getAllOnce().let { list ->
+                if (list.any { it.id == assetId }) list else list + asset
+            }
+            val allTxnsByAsset = transactionDao.getAllOnce()
+                .filter { it.status != TransactionStatus.DRAFT }
+                .groupBy { it.assetId }
+            val portfolio = PortfolioValuationEngine.evaluatePortfolio(
+                assets = allAssets.map { it.toEngineAsset() },
+                transactionsByAsset = allTxnsByAsset.mapValues { (_, list) -> list.map { it.toEngineTransaction() } },
+                valuationsByAsset = mapOf(assetId to valuations.map { it.toEngineValuationPoint() }),
+                includeAnalytics = false,
+            )
+            val summary = portfolio.assetSummaries[assetId]
+            if (summary != null) {
+                RecalculationResult(
+                    assetId = asset.id,
+                    totalQuantity = summary.totalQuantity,
+                    totalInvested = summary.totalInvested,
+                    averageCost = summary.averageCost,
+                    realizedPnL = summary.realizedPnL,
+                    status = summary.status.toAppStatus(),
+                    lots = summary.lots.map { it.toLotEntity() },
+                    unmatchedSellQuantity = summary.unmatchedSellQuantity,
+                    hasUnknownCostBasis = summary.hasUnknownCostBasis,
+                    summary = summary,
+                )
+            } else {
+                FifoCostBasisCalculator.calculate(
+                    asset = asset,
+                    transactions = txns,
+                    valuations = valuations,
+                    allowSnapshotFallback = false,
+                )
+            }
+        } else {
+            FifoCostBasisCalculator.calculate(
+                asset = asset,
+                transactions = txns,
+                valuations = valuations,
+                allowSnapshotFallback = false,
+            )
+        }
 
         lotDao?.deleteByAssetId(assetId)
         if (result.lots.isNotEmpty()) {

@@ -295,11 +295,6 @@ class CryptoPriceProvider(
 
         val now = nowMillisProvider()
         val today = Instant.ofEpochMilli(now).atZone(ZoneOffset.UTC).toLocalDate()
-        val usdToBase = if (baseCurrency.equals("USD", ignoreCase = true)) {
-            BigDecimal.ONE
-        } else {
-            fxRatesToBase["USD"] ?: BigDecimal.ONE
-        }
 
         assetsWithId.mapNotNull { (asset, id) ->
             val (priceUsd, change) = byId[id] ?: return@mapNotNull null

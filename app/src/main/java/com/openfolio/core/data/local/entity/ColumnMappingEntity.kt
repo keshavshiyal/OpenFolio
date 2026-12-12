@@ -20,6 +20,7 @@ data class ColumnMappingEntity(
     val amountColumn: String,
     val dateColumn: String,
     @ColumnInfo(defaultValue = "1") val headerRowNumber: Int = 1,
+    @ColumnInfo(defaultValue = "''") val corporateActionFactorColumn: String = "",
 ) {
     init {
         require(headerRowNumber >= 1) { "Header row number must be at least 1." }

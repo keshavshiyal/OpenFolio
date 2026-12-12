@@ -14,10 +14,20 @@ import com.openfolio.finance.model.EngineValuationPoint
 import com.openfolio.finance.model.FixedIncomeInstrumentType
 import com.openfolio.finance.model.FxDecomposition
 import com.openfolio.finance.model.MarketQuote
+import com.openfolio.finance.model.XirrStatus
+import com.openfolio.finance.tax.IndianTaxRuleEngine
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
+import java.util.NavigableMap
+
+data class EvaluationContext(
+    val baseCurrency: String = "INR",
+    val fxRateToBase: BigDecimal? = null,
+    val historicalFxRates: Map<String, NavigableMap<LocalDate, BigDecimal>> = emptyMap(),
+    val includeAnalytics: Boolean = true,
+)
 
 interface AssetCalculationStrategy {
     fun calculate(
@@ -38,6 +48,23 @@ interface AssetCalculationStrategy {
         fxRateToBase: BigDecimal,
         includeAnalytics: Boolean,
     ): AssetValuationSummary = calculate(asset, transactions, valuations, marketQuote, asOfDate, fxRateToBase)
+
+    fun calculate(
+        asset: EngineAsset,
+        transactions: List<EngineTransaction>,
+        valuations: List<EngineValuationPoint>,
+        marketQuote: MarketQuote?,
+        asOfDate: LocalDate,
+        context: EvaluationContext,
+    ): AssetValuationSummary = calculate(
+        asset = asset,
+        transactions = transactions,
+        valuations = valuations,
+        marketQuote = marketQuote,
+        asOfDate = asOfDate,
+        fxRateToBase = context.fxRateToBase ?: BigDecimal.ONE,
+        includeAnalytics = context.includeAnalytics,
+    )
 }
 
 internal object StrategySupport {
@@ -49,6 +76,112 @@ internal object StrategySupport {
         val isStale: Boolean,
         val ageHours: Long?,
     )
+
+    data class ResolvedFxAndQuote(
+        val effectiveFx: BigDecimal?,
+        val isFxUnresolved: Boolean,
+        val validatedQuote: MarketQuote?,
+    )
+
+    data class AnalyticsOutcome(
+        val xirrPercent: BigDecimal?,
+        val cagrPercent: BigDecimal?,
+        val xirrStatus: XirrStatus?,
+    )
+
+    fun resolveFxAndValidateQuote(
+        asset: EngineAsset,
+        marketQuote: MarketQuote?,
+        asOfDate: LocalDate,
+        context: EvaluationContext,
+        warnings: MutableList<String>,
+    ): ResolvedFxAndQuote {
+        val assetCurrency = asset.currency.trim().uppercase().ifBlank { context.baseCurrency }
+        val baseCurrency = context.baseCurrency.trim().uppercase().ifBlank { "INR" }
+
+        // Validate quote currency against asset currency
+        val validatedQuote = if (marketQuote != null) {
+            val quoteCurrency = marketQuote.currency.trim().uppercase().ifBlank { assetCurrency }
+            if (quoteCurrency == assetCurrency) {
+                marketQuote
+            } else {
+                // Attempt explicit conversion only if both currencies exist in historicalFxRates
+                val qToBase = if (quoteCurrency == baseCurrency) BigDecimal.ONE
+                else context.historicalFxRates[quoteCurrency]?.floorEntry(asOfDate)?.value?.takeIf { it > BigDecimal.ZERO }
+                val aToBase = if (assetCurrency == baseCurrency) BigDecimal.ONE
+                else context.fxRateToBase?.takeIf { it > BigDecimal.ZERO }
+                    ?: context.historicalFxRates[assetCurrency]?.floorEntry(asOfDate)?.value?.takeIf { it > BigDecimal.ZERO }
+
+                if (qToBase != null && aToBase != null) {
+                    val conv = qToBase.divide(aToBase, BigDecimalMath.CALC_CONTEXT)
+                    marketQuote.copy(
+                        unitPrice = marketQuote.unitPrice.multiply(conv, BigDecimalMath.CALC_CONTEXT),
+                        previousClosePrice = marketQuote.previousClosePrice?.multiply(conv, BigDecimalMath.CALC_CONTEXT),
+                        currency = assetCurrency,
+                        fxRateToBase = aToBase,
+                    )
+                } else {
+                    warnings.add(
+                        "Quote currency ($quoteCurrency) does not match asset currency ($assetCurrency) and FX conversion is unavailable; quote ignored.",
+                    )
+                    null
+                }
+            }
+        } else {
+            null
+        }
+
+        if (assetCurrency.equals(baseCurrency, ignoreCase = true)) {
+            return ResolvedFxAndQuote(
+                effectiveFx = BigDecimal.ONE,
+                isFxUnresolved = false,
+                validatedQuote = validatedQuote,
+            )
+        }
+
+        // Priority: 1. Explicit context/table FX rate, 2. Historical FX rate <= asOfDate, 3. Validated quote FX
+        val tableOrExplicitFx = context.fxRateToBase?.takeIf { it > BigDecimal.ZERO }
+        val historicalAsOfFx = context.historicalFxRates[assetCurrency]?.floorEntry(asOfDate)?.value?.takeIf { it > BigDecimal.ZERO }
+        val quoteFx = validatedQuote?.fxRateToBase?.takeIf { it > BigDecimal.ZERO }
+
+        val effectiveFx = tableOrExplicitFx ?: historicalAsOfFx ?: quoteFx
+        val unresolved = effectiveFx == null
+        if (unresolved) {
+            warnings.add("Missing FX rate for $assetCurrency -> $baseCurrency; base-currency valuation is unresolved.")
+        }
+
+        return ResolvedFxAndQuote(
+            effectiveFx = effectiveFx,
+            isFxUnresolved = unresolved,
+            validatedQuote = validatedQuote,
+        )
+    }
+
+    fun resolveTransactionFxRate(
+        tx: EngineTransaction,
+        baseCurrency: String,
+        historicalFxRates: Map<String, NavigableMap<LocalDate, BigDecimal>>,
+        fallbackCurrentFx: BigDecimal?,
+        warnings: MutableList<String>,
+    ): BigDecimal? {
+        val txCurrency = tx.currency.trim().uppercase().ifBlank { baseCurrency }
+        if (txCurrency.equals(baseCurrency, ignoreCase = true)) return BigDecimal.ONE
+
+        val baseAmt = tx.baseCurrencyAmount?.takeIf { it > BigDecimal.ZERO }
+        if (baseAmt != null && tx.netAmount > BigDecimal.ZERO) {
+            return baseAmt.divide(tx.netAmount, BigDecimalMath.CALC_CONTEXT)
+        }
+        tx.fxRate?.takeIf { it > BigDecimal.ZERO }?.let { return it }
+
+        val historical = historicalFxRates[txCurrency]?.floorEntry(tx.tradeDate)?.value?.takeIf { it > BigDecimal.ZERO }
+        if (historical != null) return historical
+
+        if (fallbackCurrentFx != null && fallbackCurrentFx > BigDecimal.ZERO) {
+            warnings.add("Missing historical FX rate for $txCurrency on ${tx.tradeDate}; using spot FX for cost basis.")
+            return fallbackCurrentFx
+        }
+        return null
+    }
 
     fun resolveLatestValuation(
         valuations: List<EngineValuationPoint>,
@@ -73,7 +206,6 @@ internal object StrategySupport {
             java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneOffset.UTC).toLocalDate()
         }
 
-        // Non-24/7 markets (stocks, MF, SGB, gold) remain fresh across Sat/Sun from Friday close
         val isWeekendAfterFridayQuote = assetClass != EngineAssetClass.CRYPTO &&
             effectivePriceDate != null &&
             effectivePriceDate.dayOfWeek == java.time.DayOfWeek.FRIDAY &&
@@ -121,8 +253,11 @@ internal object StrategySupport {
 
     fun computeWeightedHistoricalFxRate(
         transactions: List<EngineTransaction>,
-        fallbackRate: BigDecimal,
-    ): BigDecimal {
+        baseCurrency: String,
+        historicalFxRates: Map<String, NavigableMap<LocalDate, BigDecimal>>,
+        fallbackRate: BigDecimal?,
+        warnings: MutableList<String> = mutableListOf(),
+    ): BigDecimal? {
         var nativeSum = BigDecimal.ZERO
         var baseSum = BigDecimal.ZERO
         for (tx in transactions) {
@@ -130,19 +265,15 @@ internal object StrategySupport {
                 tx.type == EngineTransactionType.TRANSFER_IN ||
                 tx.type == EngineTransactionType.REINVESTMENT
             ) {
-                val fx = tx.fxRate?.takeIf { it > BigDecimal.ZERO }
-                val base = tx.baseCurrencyAmount?.takeIf { it > BigDecimal.ZERO }
-                if (base != null) {
+                val txFx = resolveTransactionFxRate(tx, baseCurrency, historicalFxRates, null, warnings)
+                if (txFx != null && tx.netAmount > BigDecimal.ZERO) {
                     nativeSum = nativeSum.add(tx.netAmount)
-                    baseSum = baseSum.add(base)
-                } else if (fx != null) {
-                    nativeSum = nativeSum.add(tx.netAmount)
-                    baseSum = baseSum.add(tx.netAmount.multiply(fx))
+                    baseSum = baseSum.add(tx.netAmount.multiply(txFx, BigDecimalMath.CALC_CONTEXT))
                 }
             }
         }
         return if (nativeSum > BigDecimal.ZERO && baseSum > BigDecimal.ZERO) {
-            baseSum.divide(nativeSum, 8, RoundingMode.HALF_UP)
+            baseSum.divide(nativeSum, BigDecimalMath.CALC_CONTEXT)
         } else {
             fallbackRate
         }
@@ -150,21 +281,26 @@ internal object StrategySupport {
 
     fun computeTotalInvestedBase(
         totalInvestedNative: BigDecimal,
-        historicalFxRate: BigDecimal,
-    ): BigDecimal = totalInvestedNative.multiply(historicalFxRate).setScale(2, RoundingMode.HALF_UP)
+        historicalFxRate: BigDecimal?,
+    ): BigDecimal = if (historicalFxRate != null) {
+        totalInvestedNative.multiply(historicalFxRate, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP)
+    } else {
+        BigDecimal.ZERO
+    }
 
     fun decomposeFxReturn(
         totalInvestedNative: BigDecimal,
         currentValueNative: BigDecimal,
-        historicalFxRate: BigDecimal,
-        currentFxRate: BigDecimal,
+        historicalFxRate: BigDecimal?,
+        currentFxRate: BigDecimal?,
     ): FxDecomposition? {
+        if (historicalFxRate == null || currentFxRate == null) return null
         if (historicalFxRate.compareTo(currentFxRate) == 0) return null
-        val costBase = totalInvestedNative.multiply(historicalFxRate).setScale(2, RoundingMode.HALF_UP)
-        val marketBase = currentValueNative.multiply(currentFxRate).setScale(2, RoundingMode.HALF_UP)
+        val costBase = totalInvestedNative.multiply(historicalFxRate, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP)
+        val marketBase = currentValueNative.multiply(currentFxRate, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP)
         val totalUnrealizedBase = marketBase.subtract(costBase)
         val localPriceGainBase = currentValueNative.subtract(totalInvestedNative)
-            .multiply(historicalFxRate)
+            .multiply(historicalFxRate, BigDecimalMath.CALC_CONTEXT)
             .setScale(2, RoundingMode.HALF_UP)
         val fxGainBase = totalUnrealizedBase.subtract(localPriceGainBase)
         return FxDecomposition(
@@ -179,19 +315,39 @@ internal object StrategySupport {
         terminalValueNative: BigDecimal,
         asOfDate: LocalDate,
         isLiability: Boolean = false,
+        capitalizeInterest: Boolean = false,
     ): List<CashflowPoint> {
         val list = mutableListOf<CashflowPoint>()
+        val hasBuyOrNonTransfer = transactions.any { it.type == EngineTransactionType.BUY }
         for (tx in transactions) {
             if (tx.tradeDate.isAfter(asOfDate)) continue
+            if (tx.type == EngineTransactionType.TRANSFER_IN && tx.isSelfTransfer && tx.transferredLots.isNotEmpty() && !hasBuyOrNonTransfer) {
+                // Cross-asset self-transfer: represent original lot outflows on their original acquisition dates
+                for (lot in tx.transferredLots) {
+                    val cost = lot.quantity.multiply(lot.costPerUnit, BigDecimalMath.CALC_CONTEXT)
+                    if (cost > BigDecimal.ZERO && !lot.acquiredDate.isAfter(asOfDate)) {
+                        list.add(CashflowPoint(lot.acquiredDate, if (isLiability) cost else cost.negate()))
+                    }
+                }
+                continue
+            }
             val signed = when (tx.type) {
-                EngineTransactionType.BUY,
-                EngineTransactionType.TRANSFER_IN,
-                -> if (isLiability) tx.netAmount else tx.netAmount.negate()
+                EngineTransactionType.BUY -> if (isLiability) tx.netAmount else tx.netAmount.negate()
+                EngineTransactionType.TRANSFER_IN ->
+                    if (tx.isSelfTransfer || tx.netAmount.compareTo(BigDecimal.ZERO) <= 0) BigDecimal.ZERO
+                    else if (isLiability) tx.netAmount else tx.netAmount.negate()
 
-                EngineTransactionType.REINVESTMENT -> BigDecimal.ZERO // Internal reinvestment; initial cash already counted
+                EngineTransactionType.TRANSFER_OUT ->
+                    if (tx.isSelfTransfer || tx.netAmount.compareTo(BigDecimal.ZERO) <= 0) BigDecimal.ZERO
+                    else if (isLiability) tx.netAmount.negate() else tx.netAmount
+
+                EngineTransactionType.REINVESTMENT -> BigDecimal.ZERO
+                EngineTransactionType.INTEREST ->
+                    if (capitalizeInterest) BigDecimal.ZERO
+                    else if (isLiability) tx.netAmount.negate() else tx.netAmount
+
                 EngineTransactionType.SELL,
                 EngineTransactionType.DIVIDEND,
-                EngineTransactionType.INTEREST,
                 EngineTransactionType.RETURN_OF_CAPITAL,
                 EngineTransactionType.REPAYMENT,
                 -> if (isLiability) tx.netAmount.negate() else tx.netAmount
@@ -225,15 +381,15 @@ internal object StrategySupport {
         asOfDate: LocalDate,
         isLiability: Boolean = false,
         skipAnalytics: Boolean = false,
-    ): Pair<BigDecimal?, BigDecimal?> {
-        if (skipAnalytics || transactions.isEmpty()) return null to null
-        val cashflows = buildAssetCashflows(transactions, terminalValueNative, asOfDate, isLiability)
-        val xirr = ReturnAnalyticsCalculator.calculateXirrPercent(cashflows, asOfDate)
+        capitalizeInterest: Boolean = false,
+    ): AnalyticsOutcome {
+        if (skipAnalytics || transactions.isEmpty()) return AnalyticsOutcome(null, null, null)
+        val cashflows = buildAssetCashflows(transactions, terminalValueNative, asOfDate, isLiability, capitalizeInterest)
+        val xirrResult = ReturnAnalyticsCalculator.calculateXirrDetailed(cashflows, asOfDate)
 
-        // CAGR is meaningful when there is a clean single initial investment or buy-and-hold horizon
         val buyTxns = transactions.filter {
             !it.tradeDate.isAfter(asOfDate) &&
-                (it.type == EngineTransactionType.BUY || it.type == EngineTransactionType.TRANSFER_IN)
+                (it.type == EngineTransactionType.BUY || (it.type == EngineTransactionType.TRANSFER_IN && !it.isSelfTransfer && it.netAmount > BigDecimal.ZERO))
         }
         val firstBuyDate = buyTxns.minOfOrNull { it.tradeDate }
         val cagr = if (firstBuyDate != null && buyTxns.size == 1 && totalInvestedNative > BigDecimal.ZERO && terminalValueNative > BigDecimal.ZERO) {
@@ -246,145 +402,36 @@ internal object StrategySupport {
         } else {
             null
         }
-        return xirr to cagr
+        return AnalyticsOutcome(
+            xirrPercent = xirrResult.ratePercent,
+            cagrPercent = cagr,
+            xirrStatus = xirrResult.status,
+        )
     }
 
-    private val SOVEREIGN_BOND_KEYWORDS = listOf(
-        "sovereign", "g-sec", "gsec", "govt", "government", "treasury", "t-bill", "tbill", "sdl", "rbi", "state development",
-    )
-    private val CORPORATE_DEBENTURE_KEYWORDS = listOf(
-        "debenture", "ncd", "mld", "corporate", "subordinated", "perpetual", "tier", "ltd", "limited", "finance", "finserv", "capital", "housing",
-    )
-
+    /**
+     * Resolves the fixed income instrument type.
+     * NEVER silently classifies an unknown BOND as SOVEREIGN_BOND; returns UNKNOWN when unspecified.
+     */
     fun resolveFixedIncomeInstrumentType(asset: EngineAsset): FixedIncomeInstrumentType {
         val fiParams = asset.parameters as? AssetParameters.FixedIncome
         fiParams?.instrumentType?.let { return it }
         return when (asset.assetClass) {
             EngineAssetClass.RD -> FixedIncomeInstrumentType.RECURRING_DEPOSIT
             EngineAssetClass.FD -> FixedIncomeInstrumentType.FIXED_DEPOSIT
-            EngineAssetClass.BOND -> {
-                val name = asset.displayName.lowercase()
-                when {
-                    SOVEREIGN_BOND_KEYWORDS.any { name.contains(it) } -> FixedIncomeInstrumentType.SOVEREIGN_BOND
-                    CORPORATE_DEBENTURE_KEYWORDS.any { name.contains(it) } -> FixedIncomeInstrumentType.CORPORATE_DEBENTURE
-                    else -> FixedIncomeInstrumentType.SOVEREIGN_BOND
-                }
-            }
+            EngineAssetClass.BOND -> FixedIncomeInstrumentType.UNKNOWN
             else -> FixedIncomeInstrumentType.FIXED_DEPOSIT
         }
     }
 
-    fun resolveCapitalGainsRule(asset: EngineAsset): CapitalGainsRule {
-        val params = asset.parameters
-        return when (asset.assetClass) {
-            EngineAssetClass.STOCK -> CapitalGainsRule(
-                isEquity = true,
-                categoryLabel = "Equity",
-                longTermThresholdDays = 365L,
-                ruleDescription = "Listed Equity (>12 months / 365d)",
-            )
-            EngineAssetClass.MUTUAL_FUND -> {
-                val mf = params as? AssetParameters.MutualFund
-                val isDebt = mf?.isDebtOrHybrid == true
-                val overrideDays = mf?.longTermHoldingDaysOverride
-                if (overrideDays != null) {
-                    CapitalGainsRule(
-                        isEquity = !isDebt,
-                        categoryLabel = if (isDebt) "Non-Equity" else "Equity",
-                        longTermThresholdDays = overrideDays,
-                        ruleDescription = if (isDebt) "Debt/Hybrid MF (Custom ${overrideDays}d)" else "Equity MF (Custom ${overrideDays}d)",
-                    )
-                } else if (isDebt) {
-                    CapitalGainsRule(
-                        isEquity = false,
-                        categoryLabel = "Non-Equity",
-                        longTermThresholdDays = Long.MAX_VALUE,
-                        ruleDescription = "Debt / Hybrid MF (Always STCG)",
-                    )
-                } else {
-                    CapitalGainsRule(
-                        isEquity = true,
-                        categoryLabel = "Equity",
-                        longTermThresholdDays = 365L,
-                        ruleDescription = "Equity MF (>12 months / 365d)",
-                    )
-                }
-            }
-            EngineAssetClass.SGB -> CapitalGainsRule(
-                isEquity = false,
-                categoryLabel = "Non-Equity",
-                longTermThresholdDays = 365L,
-                ruleDescription = "Sovereign Gold Bond (>12m; Maturity Exempt)",
-            )
-            EngineAssetClass.REIT_INVIT -> CapitalGainsRule(
-                isEquity = false,
-                categoryLabel = "Non-Equity",
-                longTermThresholdDays = 365L,
-                ruleDescription = "Listed REIT / InvIT (>12 months / 365d)",
-            )
-            EngineAssetClass.BOND -> {
-                val fi = params as? AssetParameters.FixedIncome
-                val instType = resolveFixedIncomeInstrumentType(asset)
-                val listed = fi?.isListed ?: (instType == FixedIncomeInstrumentType.SOVEREIGN_BOND ||
-                    asset.currentPrice != null)
-                if (instType == FixedIncomeInstrumentType.SOVEREIGN_BOND || listed) {
-                    CapitalGainsRule(
-                        isEquity = false,
-                        categoryLabel = "Non-Equity",
-                        longTermThresholdDays = 365L,
-                        ruleDescription = if (instType == FixedIncomeInstrumentType.SOVEREIGN_BOND) {
-                            "Sovereign / Govt Bond (>12 months / 365d)"
-                        } else {
-                            "Listed Debenture / Bond (>12 months / 365d)"
-                        },
-                    )
-                } else {
-                    CapitalGainsRule(
-                        isEquity = false,
-                        categoryLabel = "Non-Equity",
-                        longTermThresholdDays = Long.MAX_VALUE,
-                        ruleDescription = "Unlisted Debenture / NCD (Always STCG)",
-                    )
-                }
-            }
-            EngineAssetClass.ESOP_RSU -> CapitalGainsRule(
-                isEquity = false,
-                categoryLabel = "Non-Equity",
-                longTermThresholdDays = 730L,
-                ruleDescription = "ESOP / RSU / Unlisted Equity (>24 months / 730d)",
-            )
-            EngineAssetClass.HOUSE, EngineAssetClass.LAND -> CapitalGainsRule(
-                isEquity = false,
-                categoryLabel = "Non-Equity",
-                longTermThresholdDays = 730L,
-                ruleDescription = "Real Estate (>24 months / 730d)",
-            )
-            EngineAssetClass.GOLD, EngineAssetClass.COMMODITY -> CapitalGainsRule(
-                isEquity = false,
-                categoryLabel = "Non-Equity",
-                longTermThresholdDays = 730L,
-                ruleDescription = "Precious Metals / Commodity (>24 months / 730d)",
-            )
-            EngineAssetClass.CRYPTO -> CapitalGainsRule(
-                isEquity = false,
-                categoryLabel = "Non-Equity",
-                longTermThresholdDays = 1095L,
-                ruleDescription = "Virtual Digital Asset (>36 months / 1095d)",
-            )
-            EngineAssetClass.VEHICLE -> CapitalGainsRule(
-                isEquity = false,
-                categoryLabel = "Non-Equity",
-                longTermThresholdDays = 1095L,
-                ruleDescription = "Depreciating Asset (>36 months / 1095d)",
-            )
-            else -> CapitalGainsRule(
-                isEquity = false,
-                categoryLabel = "Non-Equity",
-                longTermThresholdDays = asset.assetClass.defaultLongTermHoldingDays,
-                ruleDescription = "Non-Equity (>${asset.assetClass.defaultLongTermHoldingDays}d)",
-            )
-        }
-    }
+    fun resolveCapitalGainsRule(
+        asset: EngineAsset,
+        asOfDate: LocalDate = LocalDate.now(),
+    ): CapitalGainsRule = IndianTaxRuleEngine.resolveSummaryRule(
+        asset = asset,
+        asOfDate = asOfDate,
+        resolvedBondType = if (asset.assetClass == EngineAssetClass.BOND) resolveFixedIncomeInstrumentType(asset) else null,
+    )
 
     fun longTermThresholdDays(asset: EngineAsset): Long =
         resolveCapitalGainsRule(asset).longTermThresholdDays
@@ -393,18 +440,22 @@ internal object StrategySupport {
         quantity: BigDecimal,
         effectivePrice: BigDecimal?,
         previousClosePrice: BigDecimal?,
-        fxRateToBase: BigDecimal,
+        fxRateToBase: BigDecimal?,
         previousFxRateToBase: BigDecimal?,
     ): Triple<BigDecimal?, BigDecimal?, BigDecimal?> {
         if (quantity <= BigDecimal.ZERO || effectivePrice == null || previousClosePrice == null || previousClosePrice <= BigDecimal.ZERO) {
             return Triple(null, null, null)
         }
-        val deltaPerUnit = effectivePrice.subtract(previousClosePrice)
-        val dayNative = quantity.multiply(deltaPerUnit).setScale(2, RoundingMode.HALF_UP)
-        val prevFx = previousFxRateToBase ?: fxRateToBase
-        val todayBase = quantity.multiply(effectivePrice).multiply(fxRateToBase)
-        val prevBase = quantity.multiply(previousClosePrice).multiply(prevFx)
-        val dayBase = todayBase.subtract(prevBase).setScale(2, RoundingMode.HALF_UP)
+        val deltaPerUnit = effectivePrice.subtract(previousClosePrice, BigDecimalMath.CALC_CONTEXT)
+        val dayNative = quantity.multiply(deltaPerUnit, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP)
+        val dayBase = if (fxRateToBase != null) {
+            val prevFx = previousFxRateToBase ?: fxRateToBase
+            val todayBase = quantity.multiply(effectivePrice, BigDecimalMath.CALC_CONTEXT).multiply(fxRateToBase, BigDecimalMath.CALC_CONTEXT)
+            val prevBase = quantity.multiply(previousClosePrice, BigDecimalMath.CALC_CONTEXT).multiply(prevFx, BigDecimalMath.CALC_CONTEXT)
+            todayBase.subtract(prevBase, BigDecimalMath.CALC_CONTEXT).setScale(2, RoundingMode.HALF_UP)
+        } else {
+            null
+        }
         val dayPct = BigDecimalMath.percentChange(effectivePrice, previousClosePrice, scale = 2)
         return Triple(dayNative, dayBase, dayPct)
     }
