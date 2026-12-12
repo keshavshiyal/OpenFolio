@@ -30,27 +30,37 @@ Most finance apps ask you to hand over bank logins, upload sensitive statements 
 
 <table>
   <tr>
-    <td align="center" width="50%">
-      <img src="docs/screenshots/home-dashboard.jpg" alt="OpenFolio Home Dashboard" width="100%" /><br/>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/home-dashboard.png" alt="OpenFolio Home Dashboard" width="100%" /><br/>
       <strong>Home Dashboard</strong><br/>
-      <sub>Net worth, daily change, XIRR, and invested amount trend across 1M, 6M, 1Y & ALL</sub>
+      <sub>Net worth, P&amp;L, XIRR &amp; Invested Amount Trend</sub>
     </td>
-    <td align="center" width="50%">
-      <img src="docs/screenshots/assets-portfolio.jpg" alt="OpenFolio Assets Portfolio" width="100%" /><br/>
-      <strong>Holdings by Class & Account</strong><br/>
-      <sub>Organized breakdown across stocks, funds, fixed income, physical assets & loans</sub>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/import-categories.png" alt="OpenFolio Import Statement Categories" width="100%" /><br/>
+      <strong>Import Any Asset Class</strong><br/>
+      <sub>Mutual funds, stocks, crypto, FDs, gold, loans &amp; more</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/column-mapping.png" alt="OpenFolio Spreadsheet Column Mapping" width="100%" /><br/>
+      <strong>Zero-AI Column Mapping</strong><br/>
+      <sub>Map CSV/Excel columns once &amp; save broker templates</sub>
     </td>
   </tr>
   <tr>
-    <td align="center" width="50%">
-      <img src="docs/screenshots/document-review.jpg" alt="OpenFolio Statement Review Split View" width="100%" /><br/>
-      <strong>Side-by-Side Statement Review</strong><br/>
-      <sub>Verify extracted transactions right next to your highlighted statement before saving</sub>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/review-transactions.png" alt="OpenFolio Transaction Review" width="100%" /><br/>
+      <strong>Side-by-Side Review</strong><br/>
+      <sub>Audit extracted rows, edit categories &amp; save confirmed entries</sub>
     </td>
-    <td align="center" width="50%">
-      <img src="docs/screenshots/dark-vault-security.jpg" alt="OpenFolio Dark Mode Privacy & Settings" width="100%" /><br/>
-      <strong>Dark Mode & Vault Controls</strong><br/>
-      <sub>Biometrics/PIN lock, screenshot shield, Local-Only mode & encrypted backups</sub>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/settings-market-ai.png" alt="OpenFolio Market Sync and AI Settings" width="100%" /><br/>
+      <strong>Market Sync &amp; Flexible AI</strong><br/>
+      <sub>Scheduled price updates, Gemini, Grok, OpenAI &amp; local Ollama</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/onboarding-privacy.png" alt="OpenFolio Local-First Privacy" width="100%" /><br/>
+      <strong>Local-First Vault</strong><br/>
+      <sub>On-device encrypted ledger &amp; zero cloud accounts</sub>
     </td>
   </tr>
 </table>
