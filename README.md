@@ -22,7 +22,7 @@ OpenFolio ingests messy financial documents—PDF statements, scanned images, CS
 
 ### 1. Portfolio Dashboard & Wealth Analytics (`Home`)
 - **Net Worth Summary:** Real-time net worth calculation (`Total Assets − Total Liabilities`) normalized into your selected portfolio base currency.
-- **Net Worth Trajectory Chart:** Smooth Compose Canvas trend line across `1M`, `3M`, `6M`, `1Y`, and `ALL` horizons.
+- **Invested Amount Trend Chart:** Smooth Compose Canvas time series of deployed invested capital across `1M`, `6M`, `1Y`, and `ALL` horizons.
 - **Asset Allocation & Breakdown:** Interactive donut ring and top-5 category allocation legend, paired with asset/liability summary cards and recent transactions.
 - **Privacy Mode:** Instant eye toggle on the header to mask all monetary balances across screens.
 
@@ -77,7 +77,7 @@ Syncs prices and exchange rates on demand or in the background via `WorkManager`
   - Database: Room + SQLCipher (`4.17.0`), keyed by a 32-byte random passphrase encrypted via Android Keystore (`AES/GCM/NoPadding`).
   - Files & Extracted Sidecars: Chunked `AES-256-GCM` (`OPENFOLIO_ENC_V1`) keyed via Android Keystore for imported statements, extracted page text, and bounding-box sidecars.
   - Biometric & PIN Gate: Optional **App Lock** using Android `BiometricPrompt` (`BIOMETRIC_STRONG` / `BIOMETRIC_WEAK`) and PBKDF2-HMAC-SHA256 salted Vault PIN, paired with `FLAG_SECURE` screen-capture protection and automatic lock on backgrounding.
-  - Privacy Onboarding & Threat Model: Guided 3-step onboarding flow plus an in-app **Threat Model** reference under **Settings → About**.
+  - Privacy Onboarding & Threat Model: First-run 3-step onboarding flow plus an in-app **Threat Model** reference under **Settings → Help & About**.
   - One-Tap Vault Wipe: Confirmed `WIPE` action in Settings (`VaultWipeManager`) to purge WorkManager jobs, the SQLCipher database, Keystore keys, encrypted `.enc` files, caches, and encrypted settings.
   - Cloud Backups Blocked: `android:allowBackup="false"` and `data_extraction_rules.xml` / `backup_rules.xml` exclude local data from cloud backup and device transfer.
   - Network & Export Hardening: Strict HTTPS enforcement (loopback HTTP allowed only for local `localhost`/`127.0.0.1`/`10.0.2.2` Ollama servers), cross-host redirect header stripping in `MarketHttpClient`, strict currency code validation, and CSV formula neutralization (`CsvReportExporter`).
@@ -144,7 +144,7 @@ openfolio/
 .\gradlew.bat assembleDebug
 ```
 
-Debug APKs are built to `app/build/outputs/apk/debug/app-debug.apk`. Pushing to `main` or tagging `v*` triggers GitHub Actions CI workflows (`.github/workflows/android.yml` and `.github/workflows/build-release-apk.yml`).
+Debug APKs are built to `app/build/outputs/apk/debug/app-debug.apk`. Pushing to `main` or tagging `v[0-9]*.[0-9]*.[0-9]*` triggers GitHub Actions CI workflows (`.github/workflows/android.yml` and `.github/workflows/build-release-apk.yml`).
 
 ---
 
@@ -162,3 +162,10 @@ Debug APKs are built to `app/build/outputs/apk/debug/app-debug.apk`. Pushing to 
 ## Disclaimer
 
 OpenFolio is an open-source personal record-keeping tool and **does not provide financial, investment, tax, or legal advice**. Always verify imported quantities, corporate actions, prices, and capital-gains classifications against your official broker, depository, and tax statements, and keep external encrypted backups of your `.ofbackup` vault.
+
+---
+
+## License & Third-Party Notices
+
+- **Source Code License:** Licensed under the [Apache License 2.0](LICENSE).
+- **Third-Party SDK Notice:** Release builds bundle `com.google.mlkit:text-recognition` for on-device OCR; use of the ML Kit binary SDK is subject to Google's ML Kit Terms of Service.

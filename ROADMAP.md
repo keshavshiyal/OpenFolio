@@ -15,7 +15,7 @@ OpenFolio is a local-first, privacy-respecting, open-source personal wealth trac
 * **Async:** Kotlin Coroutines & StateFlow.
 * **Navigation:** Jetpack Navigation Compose.
 * **Document Processing:** `PdfBox-Android` (text extraction), `ML Kit` (OCR for images).
-* **AI Integration:** OpenAI-compatible API (BYOK), Gemini, Anthropic, or local Ollama.
+* **AI Integration:** OpenAI-compatible API (BYOK), Gemini, Grok, or local Ollama.
 * **CI/CD:** GitHub Actions (Builds APK on push to `main`).
 
 ## 3. Development Workflow (AI Agent & CI)
@@ -42,7 +42,7 @@ The AI must strictly adhere to these rules. No hardcoded colors outside of `core
 * **Money:** Never use `Double`. Use `BigDecimal` for all financial calculations.
 * **Assets:** Generic `Asset` table with an `assetClass` enum (STOCK, MF, FD, HOUSE, LAND, VEHICLE, CRYPTO, CASH, GOLD, BOND) and a JSON `detailsJson` string for class-specific fields.
 * **Transactions:** Generic `Transaction` table. Tracks `tradeDate`, `settlementDate`, `quantity`, `grossAmount`, `fees`, `taxes`, `netAmount`, `currency`.
-* **Provenance:** Every transaction must have a `fingerprint` (for deduplication), `documentId`, `sourcePage`, `confidenceScore`, and `status` (DRAFT, REVIEWED, CONFIRMED).
+* **Provenance:** Every transaction must have a `fingerprint` (for deduplication), `documentId`, `sourcePage`, `confidenceScore`, and `status` (DRAFT, CONFIRMED).
 * **Idempotency:** Document imports must hash the file (SHA-256). If the file was already imported, abort silently. If the file has overlapping transactions, use the transaction fingerprint to skip duplicates.
 * **Multi-Currency:** All foreign transactions must store the `fxRate` at the time of transaction and the `baseCurrencyAmount`.
 * **Corporate Actions:** Must explicitly handle Splits, Bonuses, and Mergers, adjusting historical cost basis and lot quantities automatically.

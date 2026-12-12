@@ -101,16 +101,15 @@ class DocumentRepositoryImpl @Inject constructor(
 
     internal var transactionRunner: (suspend (suspend () -> Any?) -> Any?)? = null
 
-    @Suppress("UNCHECKED_CAST", "USELESS_ELVIS")
+    @Suppress("UNCHECKED_CAST")
     private suspend fun <T> inDbTransaction(block: suspend () -> T): T {
         val runner = transactionRunner
         if (runner != null) {
             return runner(block) as T
         }
-        val hasRealRoomDb = runCatching {
-            database.openHelper != null && database.transactionExecutor != null
-        }.getOrDefault(false)
-        return if (hasRealRoomDb) {
+        val openHelper: Any? = runCatching { database.openHelper }.getOrNull()
+        val txExecutor: Any? = runCatching { database.transactionExecutor }.getOrNull()
+        return if (openHelper != null && txExecutor != null) {
             database.withTransaction { block() }
         } else {
             block()

@@ -92,4 +92,19 @@ class OpenAiCompatibleAiProviderTest {
         assertEquals("VOO", draft.assetName)
         assertEquals("USD", draft.currency)
     }
+
+    @Test
+    fun remoteCleartextHttpEndpointIsRejected() = runBlocking {
+        val provider = OpenAiCompatibleAiProvider(
+            baseUrlProvider = { "http://api.openai.com/v1" },
+            delayFn = {},
+        )
+        val result = provider.extractTransactionsWithContext(
+            rawText = "Bought 1 AAPL",
+            apiKey = "sk-test-token",
+            documentId = "doc-remote-http",
+        )
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+    }
 }

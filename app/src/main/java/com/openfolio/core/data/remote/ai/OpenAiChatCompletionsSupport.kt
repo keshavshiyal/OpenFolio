@@ -164,6 +164,9 @@ internal object OpenAiChatCompletionsSupport {
         require(!uri.host.isNullOrBlank()) {
             "AI endpoint URL must include a valid host."
         }
+        require(scheme == "https" || isLocalOrLoopbackUrl(candidate)) {
+            "Remote AI endpoints must use https:// (plain http:// is allowed only for local/loopback servers)."
+        }
         return if (candidate.endsWith(expectedSuffix, ignoreCase = true)) {
             candidate
         } else {
