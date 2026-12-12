@@ -3,125 +3,248 @@ name: Build Professional Release APK
 on:
   push:
     tags:
-      - 'v*' # Triggers when you push a tag like v1.0.0
-  workflow_dispatch: # Allows manual trigger from the GitHub UI
+      - 'v[0-9]*.[0-9]*.[0-9]*'   # Glob pattern: v1.0.0, v1.2.3-beta.1
+  workflow_dispatch:
+    inputs:
+      build_aab:
+        description: 'Also build signed AAB (Play Store bundle)'
+        type: boolean
+        default: false
 
+# Least privilege by default; jobs elevate only what they need.
 permissions:
-  contents: write # Required to create GitHub Releases
+  contents: read
+
+# One build per ref. Never cancel a tag/release build midway.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  BUILD_TOOLS: '35.0.0'
 
 jobs:
   build:
     name: Build, Test, Lint & Sign
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write       # Build provenance attestation
+      attestations: write
+    outputs:
+      version: ${{ steps.ver.outputs.name }}
 
     steps:
-      # 1. Checkout Code
-      - name: Checkout Repository
+      - name: Checkout
         uses: actions/checkout@v4
-
-      # 2. Setup Environment (with Gradle caching for speed)
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
-          java-version: '17'
-          cache: 'gradle'
+          fetch-depth: 1
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: 'platforms;android-35 build-tools;35.0.0'
-
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      # 3. Security: Decode Keystore
-      - name: Decode Keystore
+      - name: Validate signing secrets (fail fast)
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
-        run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::Keystore secret is missing! Please configure ANDROID_KEYSTORE_BASE64 in GitHub Secrets."
-            exit 1
-          fi
-          echo "$KEYSTORE_BASE64" | base64 --decode > app/release.keystore
-          cp app/release.keystore release.keystore
-          echo "Keystore decoded successfully."
-
-      # 4. Security: Safely Inject Secrets into Gradle Properties
-      - name: Inject Secrets into Gradle Properties
-        env:
-          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          # Appends signing config to gradle.properties temporarily
-          echo "RELEASE_STORE_FILE=release.keystore" >> gradle.properties
-          echo "RELEASE_STORE_PASSWORD=$STORE_PASSWORD" >> gradle.properties
-          echo "RELEASE_KEY_ALIAS=$KEY_ALIAS" >> gradle.properties
-          echo "RELEASE_KEY_PASSWORD=$KEY_PASSWORD" >> gradle.properties
-          echo "KEYSTORE_PASSWORD=$STORE_PASSWORD" >> gradle.properties
-          echo "KEY_ALIAS=$KEY_ALIAS" >> gradle.properties
-          echo "KEY_PASSWORD=$KEY_PASSWORD" >> gradle.properties
-
-      # 5. Quality Gates (Fail fast if code is broken)
-      - name: Run Unit Tests
-        run: ./gradlew testDebugUnitTest --no-daemon
-
-      - name: Run Lint Checks
-        run: ./gradlew lintRelease --no-daemon
-
-      # 6. Build Release APK
-      - name: Build Release APK
-        env:
-          RELEASE_STORE_FILE: release.keystore
-          RELEASE_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --no-daemon
-
-      # 7. Security: Cleanup Sensitive Files (Runs even if build fails)
-      - name: Cleanup Sensitive Files
-        if: always()
         run: |
-          rm -f app/release.keystore release.keystore
-          sed -i '/RELEASE_STORE_FILE/d' gradle.properties 2>/dev/null || true
-          sed -i '/RELEASE_STORE_PASSWORD/d' gradle.properties 2>/dev/null || true
-          sed -i '/RELEASE_KEY_ALIAS/d' gradle.properties 2>/dev/null || true
-          sed -i '/RELEASE_KEY_PASSWORD/d' gradle.properties 2>/dev/null || true
-          sed -i '/KEYSTORE_PASSWORD/d' gradle.properties 2>/dev/null || true
-          sed -i '/KEY_ALIAS/d' gradle.properties 2>/dev/null || true
-          sed -i '/KEY_PASSWORD/d' gradle.properties 2>/dev/null || true
-          echo "Keystore and credentials cleaned up."
+          set -euo pipefail
+          for var in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required signing secret ($var / ANDROID_KEYSTORE_BASE64)."
+              exit 1
+            fi
+          done
 
-      # 8. Upload Artifacts (APK + Mapping File for crash logs)
-      - name: Upload Release APK
-        uses: actions/upload-artifact@v4
+      - name: Resolve version
+        id: ver
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            NAME="${GITHUB_REF_NAME#v}"
+          else
+            NAME="0.0.0-dev.${GITHUB_SHA::7}"
+          fi
+          # Keep versionCode strictly higher than baseline versionCode=2 across fresh runs.
+          CODE=$((GITHUB_RUN_NUMBER + 100))
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "Version: $NAME (code $CODE)"
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
-          name: app-release-apk
-          path: app/build/outputs/apk/release/*.apk
-          if-no-files-found: error
-          retention-days: 14
+          distribution: temurin
+          java-version: '17'
 
-      - name: Upload ProGuard Mapping File
-        uses: actions/upload-artifact@v4
+      - name: Set up Gradle (build & dependency cache)
+        uses: gradle/actions/setup-gradle@v4
         with:
-          name: mapping-txt
-          path: app/build/outputs/mapping/release/mapping.txt
-          if-no-files-found: warn
-          retention-days: 90 # Keep mapping files longer for crash debugging
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
-      # 9. Automated GitHub Release (Only runs on Tag push)
-      - name: Create GitHub Release
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;${{ env.BUILD_TOOLS }}'
+
+      - name: Decode keystore outside workspace
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          chmod 600 "$RUNNER_TEMP/release.keystore"
+
+      # Secrets stay in process env and keystore stays in RUNNER_TEMP (never copied into repo).
+      - name: Test, lint & assemble release
+        env:
+          RELEASE_STORE_FILE: ${{ runner.temp }}/release.keystore
+          RELEASE_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -x gradlew ] || chmod +x gradlew
+          TASKS=":finance-engine:test :app:testDebugUnitTest :app:lintRelease :app:assembleRelease"
+          if [ "${{ inputs.build_aab }}" = "true" ]; then
+            TASKS="$TASKS :app:bundleRelease"
+          fi
+          ./gradlew $TASKS \
+            --build-cache \
+            --max-workers=4 \
+            -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC -Dfile.encoding=UTF-8" \
+            -Dkotlin.daemon.jvm.options="-Xmx2g" \
+            -PVERSION_NAME="${{ steps.ver.outputs.name }}" \
+            -PVERSION_CODE="${{ steps.ver.outputs.code }}" \
+            --stacktrace --warning-mode=summary
+
+      - name: Cleanup sensitive files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore" app/release.keystore release.keystore
+
+      - name: Collect, verify & checksum artifacts
+        id: collect
+        env:
+          EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}   # optional
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.name }}"
+          APP="$(basename "$GITHUB_REPOSITORY")"
+          BT="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          mkdir -p dist proguard-mapping
+
+          shopt -s nullglob
+          APKS=(app/build/outputs/apk/release/*.apk)
+          [ ${#APKS[@]} -gt 0 ] || { echo "::error::No release APK produced"; exit 1; }
+
+          SUBJECT_FILES=()
+          for f in "${APKS[@]}"; do
+            base="$(basename "$f")"
+            if [[ "$base" == *unsigned* ]]; then
+              echo "::error::Unsigned APK produced ($base) - signing config not applied"
+              exit 1
+            fi
+            out="dist/${APP}-${VER}-${base#app-}"
+            cp "$f" "$out"
+            SUBJECT_FILES+=("$out")
+
+            echo "== Verifying $out"
+            "$BT/apksigner" verify --verbose --print-certs "$out" | tee "$RUNNER_TEMP/certs.txt"
+            "$BT/zipalign" -c -P 16 4 "$out" || echo "::warning::$out not 16 KB page-aligned (matters for native libs on Android 15+)"
+
+            if [ -n "${EXPECTED_CERT_SHA256:-}" ]; then
+              ACTUAL="$(grep -m1 'certificate SHA-256 digest' "$RUNNER_TEMP/certs.txt" | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')"
+              WANT="$(echo "$EXPECTED_CERT_SHA256" | tr -d ':' | tr 'A-F' 'a-f')"
+              [ "$ACTUAL" = "$WANT" ] || { echo "::error::Signing cert mismatch (got $ACTUAL)"; exit 1; }
+            fi
+          done
+
+          for aab in app/build/outputs/bundle/release/*.aab; do
+            out="dist/${APP}-${VER}.aab"
+            cp "$aab" "$out"
+            SUBJECT_FILES+=("$out")
+            jarsigner -verify -strict "$out"
+          done
+
+          # Keep R8/ProGuard mapping separate from public dist/ release assets.
+          if [ -f app/build/outputs/mapping/release/mapping.txt ]; then
+            cp app/build/outputs/mapping/release/mapping.txt "proguard-mapping/mapping-${VER}.txt"
+          else
+            echo "::warning::No mapping.txt found (minify disabled?)"
+          fi
+
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+
+          {
+            echo "subjects<<EOF"
+            printf '%s\n' "${SUBJECT_FILES[@]}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Release build $VER (code ${{ steps.ver.outputs.code }})"
+            echo '```'
+            (cd dist && ls -lh && echo && cat SHA256SUMS.txt)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest build provenance
         if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true   # requires public repo or paid plan for private repos
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ steps.collect.outputs.subjects }}
+
+      - name: Upload release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ steps.ver.outputs.name }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload ProGuard mapping
+        uses: actions/upload-artifact@v4
+        with:
+          name: mapping-${{ steps.ver.outputs.name }}
+          path: proguard-mapping/mapping-*.txt
+          if-no-files-found: warn
+          retention-days: 365
+
+      - name: Upload reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports
+          path: |
+            **/build/reports/**
+            **/build/test-results/**
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release files
+        uses: actions/download-artifact@v4
+        with:
+          name: release-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/mapping/release/mapping.txt
+          files: dist/*
           generate_release_notes: true
           draft: false
-          prerelease: false
+          prerelease: ${{ contains(github.ref_name, '-') }}   # v1.0.0-beta.1 => prerelease
+          fail_on_unmatched_files: true
