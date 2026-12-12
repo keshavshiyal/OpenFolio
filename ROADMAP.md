@@ -57,7 +57,7 @@ The AI must strictly adhere to these rules. No hardcoded colors outside of `core
 * [x] Add `OpenFolioTheme.kt` with Teal Anchor tokens (Light/Dark).
 * [x] Build 5-tab `BottomNav` with monochrome icons.
 * [x] Setup `NavHost` with 5 empty screens (Home, Assets, Activity, Inbox, Settings).
-* [x] Ensure GitHub Action builds `app-debug.apk` successfully. *(Configured in `.github/workflows/android.yml` & `.github/workflows/build-release-apk.yml`.)*
+* [x] Configure GitHub Actions release packaging & signing. *(Configured in `.github/workflows/build-release-apk.yml`.)*
 * [x] **Milestone:** APK installs and shows 5 tabs with correct colors.
 
 ### Phase 2: Core Ledger (UI & Local DB)

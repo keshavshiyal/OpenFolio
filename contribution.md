@@ -40,7 +40,7 @@ OpenFolio/
 ├── app/                     # Android app module (Jetpack Compose, ViewModels, Hilt, Room+SQLCipher, Workers, OCR/AI/Market clients)
 ├── finance-engine/          # Pure Kotlin JVM module (Valuation strategies, FIFO cost-basis lots, XIRR/CAGR, trajectory, validation)
 ├── gradle/libs.versions.toml # Centralized dependency & version catalog
-└── .github/workflows/       # CI (android.yml) and signed release automation (build-release-apk.yml)
+└── .github/workflows/       # Signed release automation (build-release-apk.yml)
 ```
 
 | Layer | Technologies |
