@@ -172,19 +172,31 @@ class HomeViewModel @Inject constructor(
                     currentNetWorth = data.netWorth,
                 )
             }
+            val investedTrendResult = if (data.portfolioSummary != null && data.engineAssets.isNotEmpty()) {
+                TrajectoryCalculator.calculateInvestedFromEngine(
+                    period = period,
+                    assets = data.engineAssets,
+                    transactionsByAsset = data.engineTransactionsByAsset,
+                    fxRatesToBase = data.fxRatesToBase,
+                    baseCurrency = data.baseCurrency,
+                    precomputedTotalInvested = data.totalInvested,
+                )
+            } else {
+                trajectoryResult
+            }
             HomeUiState.Success(
                 data = data,
                 showValues = showValues,
                 selectedPeriod = period,
                 allocations = allocations,
-                trajectoryPoints = trajectoryResult.points,
+                trajectoryPoints = investedTrendResult.points,
                 changePercent = trajectoryResult.changePercent,
                 isChangePositive = trajectoryResult.isPositive,
                 asOf = trajectoryResult.asOf,
-                trajectoryMinAmount = trajectoryResult.minAmount,
-                trajectoryMaxAmount = trajectoryResult.maxAmount,
-                trajectoryStartLabel = trajectoryResult.startLabel,
-                trajectoryEndLabel = trajectoryResult.endLabel,
+                trajectoryMinAmount = investedTrendResult.minAmount,
+                trajectoryMaxAmount = investedTrendResult.maxAmount,
+                trajectoryStartLabel = investedTrendResult.startLabel,
+                trajectoryEndLabel = investedTrendResult.endLabel,
                 baseCurrency = data.baseCurrency,
                 totalInvested = data.totalInvested,
                 unrealizedPnL = data.totalUnrealizedPnL,

@@ -349,22 +349,20 @@ object PortfolioValuationEngine {
             .map { AllocationSlice(label = it.label, amountBase = it.amount.setScale(2, RoundingMode.HALF_UP), percentage = it.floorPct) }
     }
 
-    /**
-     * Computes true historical Net Worth trajectory across [DEFAULT_SAMPLE_COUNT] sample dates.
-     * Ensures profitable sales do not subtract proceeds below cost, incorporates accruals & depreciation,
-     * and guarantees the final trajectory value equals today's Net Worth.
-     */
-    fun calculateTrajectory(
+    private data class TrajectoryWindow(
+        val startDate: LocalDate,
+        val asOfLabel: String,
+        val startLabel: String,
+        val endLabel: String,
+        val earliestTxnByAsset: Map<String, LocalDate>,
+        val sampleDates: List<LocalDate>,
+    )
+
+    private fun resolveTrajectoryWindow(
         period: String,
-        assets: List<EngineAsset>,
         transactionsByAsset: Map<String, List<EngineTransaction>>,
-        valuationsByAsset: Map<String, List<EngineValuationPoint>> = emptyMap(),
-        marketQuotesByAsset: Map<String, MarketQuote> = emptyMap(),
-        fxRatesToBase: Map<String, BigDecimal> = emptyMap(),
-        baseCurrency: String = "INR",
-        asOfDate: LocalDate = LocalDate.now(),
-        precomputedCurrentNetWorth: BigDecimal? = null,
-    ): PortfolioTrajectory {
+        asOfDate: LocalDate,
+    ): TrajectoryWindow {
         var earliestTxnDate: LocalDate? = null
         val earliestTxnByAsset = HashMap<String, LocalDate>(transactionsByAsset.size)
         for ((assetId, txns) in transactionsByAsset) {
@@ -408,23 +406,114 @@ object PortfolioValuationEngine {
                 Triple(s, "past month", MONTH_DAY_FORMATTER.format(s))
             }
         }
-        val endLabel = "Today"
+
+        val startEpoch = startDate.toEpochDay()
+        val endEpoch = asOfDate.toEpochDay()
+        val daySpan = (endEpoch - startEpoch).coerceAtLeast(1L)
+        val sampleDates = (0 until DEFAULT_SAMPLE_COUNT).map { i ->
+            val epoch = (startEpoch + (daySpan * i) / (DEFAULT_SAMPLE_COUNT - 1)).coerceIn(startEpoch, endEpoch)
+            LocalDate.ofEpochDay(epoch)
+        }
+
+        return TrajectoryWindow(
+            startDate = startDate,
+            asOfLabel = asOfLabel,
+            startLabel = startLabel,
+            endLabel = "Today",
+            earliestTxnByAsset = earliestTxnByAsset,
+            sampleDates = sampleDates,
+        )
+    }
+
+    private fun buildPortfolioTrajectory(
+        period: String,
+        window: TrajectoryWindow,
+        values: List<BigDecimal>,
+    ): PortfolioTrajectory {
+        val minVal = values.minOrNull() ?: BigDecimal.ZERO
+        val maxVal = values.maxOrNull() ?: BigDecimal.ZERO
+
+        val normalizedPoints = if (maxVal.compareTo(minVal) == 0) {
+            if (maxVal > BigDecimal.ZERO) List(values.size) { 0.5f } else List(values.size) { 0.0f }
+        } else {
+            val range = maxVal.subtract(minVal)
+            val pad = range.multiply(BigDecimal("0.1"))
+            val lo = minVal.subtract(pad)
+            val hi = maxVal.add(pad)
+            val span = hi.subtract(lo)
+            values.map { v ->
+                if (span.compareTo(BigDecimal.ZERO) == 0) 0.5f
+                else v.subtract(lo).divide(span, 6, RoundingMode.HALF_UP).toFloat().coerceIn(0.05f, 0.95f)
+            }
+        }
+
+        val startVal = values.firstOrNull() ?: BigDecimal.ZERO
+        val endVal = values.lastOrNull() ?: BigDecimal.ZERO
+        val diff = endVal.subtract(startVal)
+        val startAbs = startVal.abs()
+        val minThreshold = BigDecimal("0.001")
+        val pct = when {
+            startAbs > minThreshold -> diff.divide(startAbs, 6, RoundingMode.HALF_UP).multiply(BigDecimalMath.HUNDRED)
+            endVal > BigDecimal.ZERO -> BigDecimalMath.HUNDRED
+            endVal < BigDecimal.ZERO -> BigDecimalMath.HUNDRED.negate()
+            else -> BigDecimal.ZERO
+        }
+
+        val detailed = window.sampleDates.indices.map { idx ->
+            TrajectoryPoint(
+                date = window.sampleDates[idx],
+                valueBase = values[idx].setScale(2, RoundingMode.HALF_UP),
+                normalized = normalizedPoints[idx],
+            )
+        }
+
+        return PortfolioTrajectory(
+            period = period,
+            points = normalizedPoints,
+            detailedPoints = detailed,
+            changePercent = "${pct.abs().setScale(1, RoundingMode.HALF_UP).toPlainString()}%",
+            isPositive = diff >= BigDecimal.ZERO,
+            asOf = window.asOfLabel,
+            minAmount = minVal.setScale(2, RoundingMode.HALF_UP),
+            maxAmount = maxVal.setScale(2, RoundingMode.HALF_UP),
+            startLabel = window.startLabel,
+            endLabel = window.endLabel,
+        )
+    }
+
+    /**
+     * Computes true historical Net Worth trajectory across [DEFAULT_SAMPLE_COUNT] sample dates.
+     * Ensures profitable sales do not subtract proceeds below cost, incorporates accruals & depreciation,
+     * and guarantees the final trajectory value equals today's Net Worth.
+     */
+    fun calculateTrajectory(
+        period: String,
+        assets: List<EngineAsset>,
+        transactionsByAsset: Map<String, List<EngineTransaction>>,
+        valuationsByAsset: Map<String, List<EngineValuationPoint>> = emptyMap(),
+        marketQuotesByAsset: Map<String, MarketQuote> = emptyMap(),
+        fxRatesToBase: Map<String, BigDecimal> = emptyMap(),
+        baseCurrency: String = "INR",
+        asOfDate: LocalDate = LocalDate.now(),
+        precomputedCurrentNetWorth: BigDecimal? = null,
+    ): PortfolioTrajectory {
+        val window = resolveTrajectoryWindow(period, transactionsByAsset, asOfDate)
 
         if (assets.isEmpty()) {
             return PortfolioTrajectory(
                 period = period,
                 points = listOf(0f, 0f),
                 detailedPoints = listOf(
-                    TrajectoryPoint(startDate, BigDecimal.ZERO, 0f),
+                    TrajectoryPoint(window.startDate, BigDecimal.ZERO, 0f),
                     TrajectoryPoint(asOfDate, BigDecimal.ZERO, 0f),
                 ),
                 changePercent = "0.0%",
                 isPositive = true,
-                asOf = asOfLabel,
+                asOf = window.asOfLabel,
                 minAmount = BigDecimal.ZERO,
                 maxAmount = BigDecimal.ZERO,
-                startLabel = startLabel,
-                endLabel = endLabel,
+                startLabel = window.startLabel,
+                endLabel = window.endLabel,
             )
         }
 
@@ -439,15 +528,6 @@ object PortfolioValuationEngine {
             includeAnalytics = false,
         ).netWorth
 
-        val startEpoch = startDate.toEpochDay()
-        val endEpoch = asOfDate.toEpochDay()
-        val daySpan = (endEpoch - startEpoch).coerceAtLeast(1L)
-
-        val sampleDates = (0 until DEFAULT_SAMPLE_COUNT).map { i ->
-            val epoch = (startEpoch + (daySpan * i) / (DEFAULT_SAMPLE_COUNT - 1)).coerceIn(startEpoch, endEpoch)
-            LocalDate.ofEpochDay(epoch)
-        }
-
         val priceUpdatedDateByAssetId = assets.associate { asset ->
             val d = asset.currentPriceUpdatedAt?.let {
                 java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneOffset.UTC).toLocalDate()
@@ -455,8 +535,8 @@ object PortfolioValuationEngine {
             asset.id to d
         }
 
-        val values = sampleDates.mapIndexed { idx, sampleDate ->
-            if (idx == sampleDates.lastIndex) {
+        val values = window.sampleDates.mapIndexed { idx, sampleDate ->
+            if (idx == window.sampleDates.lastIndex) {
                 currentNetWorth
             } else {
                 // On historical sample dates < asOfDate, only apply quotes whose priceDate <= sampleDate
@@ -470,7 +550,7 @@ object PortfolioValuationEngine {
                 val scopedAssets = ArrayList<EngineAsset>(assets.size)
                 for (asset in assets) {
                     val txns = transactionsByAsset[asset.id].orEmpty()
-                    val earliest = earliestTxnByAsset[asset.id]
+                    val earliest = window.earliestTxnByAsset[asset.id]
                     if (txns.isNotEmpty() && earliest != null && earliest.isAfter(sampleDate)) {
                         // Asset had no transactions yet on sampleDate -> contributes 0
                         continue
@@ -504,55 +584,85 @@ object PortfolioValuationEngine {
             }
         }
 
-        val minVal = values.minOrNull() ?: BigDecimal.ZERO
-        val maxVal = values.maxOrNull() ?: BigDecimal.ZERO
+        return buildPortfolioTrajectory(period = period, window = window, values = values)
+    }
 
-        val normalizedPoints = if (maxVal.compareTo(minVal) == 0) {
-            if (maxVal > BigDecimal.ZERO) List(DEFAULT_SAMPLE_COUNT) { 0.5f } else List(DEFAULT_SAMPLE_COUNT) { 0.0f }
-        } else {
-            val range = maxVal.subtract(minVal)
-            val pad = range.multiply(BigDecimal("0.1"))
-            val lo = minVal.subtract(pad)
-            val hi = maxVal.add(pad)
-            val span = hi.subtract(lo)
-            values.map { v ->
-                if (span.compareTo(BigDecimal.ZERO) == 0) 0.5f
-                else v.subtract(lo).divide(span, 6, RoundingMode.HALF_UP).toFloat().coerceIn(0.05f, 0.95f)
-            }
-        }
+    /**
+     * Computes actual historical time series of deployed invested capital (FIFO cost basis across
+     * active non-liability holdings) across [DEFAULT_SAMPLE_COUNT] sample dates.
+     */
+    fun calculateInvestedTrajectory(
+        period: String,
+        assets: List<EngineAsset>,
+        transactionsByAsset: Map<String, List<EngineTransaction>>,
+        fxRatesToBase: Map<String, BigDecimal> = emptyMap(),
+        baseCurrency: String = "INR",
+        asOfDate: LocalDate = LocalDate.now(),
+        precomputedTotalInvested: BigDecimal? = null,
+    ): PortfolioTrajectory {
+        val window = resolveTrajectoryWindow(period, transactionsByAsset, asOfDate)
 
-        val startVal = values.first()
-        val endVal = values.last()
-        val diff = endVal.subtract(startVal)
-        val startAbs = startVal.abs()
-        val minThreshold = BigDecimal("0.001")
-        val pct = when {
-            startAbs > minThreshold -> diff.divide(startAbs, 6, RoundingMode.HALF_UP).multiply(BigDecimalMath.HUNDRED)
-            endVal > BigDecimal.ZERO -> BigDecimalMath.HUNDRED
-            endVal < BigDecimal.ZERO -> BigDecimalMath.HUNDRED.negate()
-            else -> BigDecimal.ZERO
-        }
-
-        val detailed = sampleDates.indices.map { idx ->
-            TrajectoryPoint(
-                date = sampleDates[idx],
-                valueBase = values[idx].setScale(2, RoundingMode.HALF_UP),
-                normalized = normalizedPoints[idx],
+        if (assets.isEmpty()) {
+            return PortfolioTrajectory(
+                period = period,
+                points = listOf(0f, 0f),
+                detailedPoints = listOf(
+                    TrajectoryPoint(window.startDate, BigDecimal.ZERO, 0f),
+                    TrajectoryPoint(asOfDate, BigDecimal.ZERO, 0f),
+                ),
+                changePercent = "0.0%",
+                isPositive = true,
+                asOf = window.asOfLabel,
+                minAmount = BigDecimal.ZERO,
+                maxAmount = BigDecimal.ZERO,
+                startLabel = window.startLabel,
+                endLabel = window.endLabel,
             )
         }
 
-        return PortfolioTrajectory(
-            period = period,
-            points = normalizedPoints,
-            detailedPoints = detailed,
-            changePercent = "${pct.abs().setScale(1, RoundingMode.HALF_UP).toPlainString()}%",
-            isPositive = diff >= BigDecimal.ZERO,
-            asOf = asOfLabel,
-            minAmount = minVal.setScale(2, RoundingMode.HALF_UP),
-            maxAmount = maxVal.setScale(2, RoundingMode.HALF_UP),
-            startLabel = startLabel,
-            endLabel = endLabel,
-        )
+        val currentInvested = precomputedTotalInvested ?: evaluatePortfolio(
+            assets = assets,
+            transactionsByAsset = transactionsByAsset,
+            fxRatesToBase = fxRatesToBase,
+            baseCurrency = baseCurrency,
+            asOfDate = asOfDate,
+            includeAnalytics = false,
+        ).totalInvested
+
+        val costBasisAssets = assets.map { it.copy(currentPrice = null, previousClosePrice = null) }
+
+        val values = window.sampleDates.mapIndexed { idx, sampleDate ->
+            if (idx == window.sampleDates.lastIndex) {
+                currentInvested
+            } else {
+                var dayInvested = BigDecimal.ZERO
+                for (asset in costBasisAssets) {
+                    val txns = transactionsByAsset[asset.id].orEmpty()
+                    val earliest = window.earliestTxnByAsset[asset.id]
+                    if (txns.isNotEmpty() && earliest != null && earliest.isAfter(sampleDate)) {
+                        continue
+                    }
+                    val fxRate = if (asset.currency.equals(baseCurrency, ignoreCase = true)) {
+                        BigDecimal.ONE
+                    } else {
+                        fxRatesToBase[asset.currency.uppercase()] ?: BigDecimal.ONE
+                    }
+                    val summary = evaluateAsset(
+                        asset = asset,
+                        transactions = txns,
+                        asOfDate = sampleDate,
+                        fxRateToBase = fxRate,
+                        includeAnalytics = false,
+                    )
+                    if (!summary.isLiability && summary.totalInvestedBase > BigDecimal.ZERO) {
+                        dayInvested = dayInvested.add(summary.totalInvestedBase)
+                    }
+                }
+                dayInvested
+            }
+        }
+
+        return buildPortfolioTrajectory(period = period, window = window, values = values)
     }
 
     /**

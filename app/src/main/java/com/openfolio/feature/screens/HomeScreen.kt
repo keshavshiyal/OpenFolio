@@ -901,7 +901,7 @@ private fun TrajectoryChartCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Net Worth Trend",
+                text = "Invested Amount Trend",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = colors.content,
             )

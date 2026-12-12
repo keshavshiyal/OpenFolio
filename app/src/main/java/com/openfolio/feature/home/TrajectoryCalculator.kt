@@ -184,4 +184,34 @@ object TrajectoryCalculator {
             endLabel = result.endLabel,
         )
     }
+
+    fun calculateInvestedFromEngine(
+        period: String,
+        assets: List<EngineAsset>,
+        transactionsByAsset: Map<String, List<EngineTransaction>>,
+        fxRatesToBase: Map<String, BigDecimal> = emptyMap(),
+        baseCurrency: String = "INR",
+        asOfDate: LocalDate = LocalDate.now(),
+        precomputedTotalInvested: BigDecimal? = null,
+    ): TrajectoryResult {
+        val result = PortfolioValuationEngine.calculateInvestedTrajectory(
+            period = period,
+            assets = assets,
+            transactionsByAsset = transactionsByAsset,
+            fxRatesToBase = fxRatesToBase,
+            baseCurrency = baseCurrency,
+            asOfDate = asOfDate,
+            precomputedTotalInvested = precomputedTotalInvested,
+        )
+        return TrajectoryResult(
+            points = result.points,
+            changePercent = result.changePercent,
+            isPositive = result.isPositive,
+            asOf = result.asOf,
+            minAmount = result.minAmount,
+            maxAmount = result.maxAmount,
+            startLabel = result.startLabel,
+            endLabel = result.endLabel,
+        )
+    }
 }

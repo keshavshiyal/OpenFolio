@@ -193,4 +193,42 @@ class TrajectoryCalculatorTest {
         )
         assertEquals(0, BigDecimal("2000.00").compareTo(result.maxAmount))
     }
+
+    @Test
+    fun calculateInvestedFromEngineReflectsDeployedCostBasisAcrossTime() {
+        val asset = com.openfolio.finance.model.EngineAsset(
+            id = "infy",
+            assetClass = com.openfolio.finance.model.EngineAssetClass.STOCK,
+            displayName = "Infosys",
+            currentPrice = BigDecimal("400"), // Market price double cost basis
+        )
+        val buy1 = com.openfolio.finance.model.EngineTransaction(
+            id = "b1",
+            assetId = "infy",
+            type = com.openfolio.finance.model.EngineTransactionType.BUY,
+            tradeDate = LocalDate.of(2026, 9, 1),
+            quantity = BigDecimal("10"),
+            unitPrice = BigDecimal("100"),
+            grossAmount = BigDecimal("1000"),
+            netAmount = BigDecimal("1000"),
+        )
+        val buy2 = com.openfolio.finance.model.EngineTransaction(
+            id = "b2",
+            assetId = "infy",
+            type = com.openfolio.finance.model.EngineTransactionType.BUY,
+            tradeDate = LocalDate.of(2026, 11, 1),
+            quantity = BigDecimal("5"),
+            unitPrice = BigDecimal("120"),
+            grossAmount = BigDecimal("600"),
+            netAmount = BigDecimal("600"),
+        )
+        val invested = TrajectoryCalculator.calculateInvestedFromEngine(
+            period = "6M",
+            assets = listOf(asset),
+            transactionsByAsset = mapOf("infy" to listOf(buy1, buy2)),
+            asOfDate = LocalDate.of(2026, 11, 17),
+        )
+        assertTrue(invested.points.size >= 2)
+        assertEquals(0, BigDecimal("1600.00").compareTo(invested.maxAmount))
+    }
 }

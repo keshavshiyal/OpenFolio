@@ -700,4 +700,36 @@ class PortfolioValuationEngineTest {
         assertEquals(0, BigDecimal("500000.00").compareTo(flatDetail.stcgGain))
         assertEquals(0, BigDecimal.ZERO.compareTo(flatDetail.ltcgGain))
     }
+
+    @Test
+    fun calculateInvestedTrajectoryTracksCostBasisIndependentOfMarketPrice() {
+        val stock = EngineAsset(
+            id = "tcs",
+            assetClass = EngineAssetClass.STOCK,
+            displayName = "TCS",
+            currency = "INR",
+            currentPrice = BigDecimal("500"), // Huge market surge must not inflate invested capital curve
+        )
+        val loan = asset("home_loan", EngineAssetClass.LOAN)
+        val b1 = txn("b1", "tcs", EngineTransactionType.BUY, LocalDate.of(2026, 8, 1), "10", "100", "1000")
+        val s1 = txn("s1", "tcs", EngineTransactionType.SELL, LocalDate.of(2026, 9, 15), "4", "300", "1200")
+        val b2 = txn("b2", "tcs", EngineTransactionType.BUY, LocalDate.of(2026, 10, 20), "5", "200", "1000")
+        val l1 = txn("l1", "home_loan", EngineTransactionType.BUY, LocalDate.of(2026, 8, 1), net = "500000")
+
+        val invested = PortfolioValuationEngine.calculateInvestedTrajectory(
+            period = "6M",
+            assets = listOf(stock, loan),
+            transactionsByAsset = mapOf(
+                "tcs" to listOf(b1, s1, b2),
+                "home_loan" to listOf(l1),
+            ),
+            asOfDate = LocalDate.of(2026, 11, 17),
+        )
+
+        // Initially 0 -> 1000 after Aug 1 buy -> drops to 600 after Sep 15 partial sell -> ends at 1600 after Oct 20 buy
+        // Loan is excluded and 500 market price surge is excluded.
+        assertEquals(0, BigDecimal.ZERO.compareTo(invested.minAmount))
+        assertEquals(0, BigDecimal("1600.00").compareTo(invested.maxAmount))
+        assertEquals(0, BigDecimal("1600.00").compareTo(invested.detailedPoints.last().valueBase))
+    }
 }

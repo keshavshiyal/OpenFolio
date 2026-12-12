@@ -416,7 +416,7 @@ fun SettingsScreen(
             val showAiSection = matchesQuery("ai", "extraction", "gemini", "grok", "openai", "ollama", "local", "api key", "model")
             val showSecuritySection = matchesQuery("security", "app lock", "biometric", "fingerprint", "pin", "screenshot", "flag_secure", "local-only", "air-gapped", "network")
             val showDataSection = matchesQuery("data", "backup", "ofbackup", "restore", "json", "export", "legal dossier", "succession", "pdf", "csv", "wipe", "delete", "reset")
-            val showHelpSection = matchesQuery("help", "guide", "onboarding", "threat model", "privacy", "version", "sqlcipher", "developer", "github")
+            val showHelpSection = matchesQuery("help", "guide", "threat model", "privacy", "version", "sqlcipher", "developer", "github")
             val showLegalSection = matchesQuery("legal", "license", "disclaimer", "as-is", "apache", "open source")
             val hasAnySearchMatch = showDisplaySection || showMarketSection || showAiSection ||
                 showSecuritySection || showDataSection || showHelpSection || showLegalSection
@@ -960,16 +960,6 @@ fun SettingsScreen(
                                 )
                                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
                                 SettingsNavigationRow(
-                                    icon = Icons.Filled.Info,
-                                    iconTint = colors.infoGlyph,
-                                    iconBg = colors.infoSubtle,
-                                    title = "Privacy Onboarding Guide",
-                                    subtitle = "Re-open local-first intro and default vault setup",
-                                    trailingPill = "View",
-                                    onClick = { viewModel.reopenOnboarding() },
-                                )
-                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
-                                SettingsNavigationRow(
                                     icon = Icons.Filled.Shield,
                                     iconTint = colors.gainGlyph,
                                     iconBg = colors.gainSubtle,
@@ -984,7 +974,7 @@ fun SettingsScreen(
                                     iconTint = colors.brand,
                                     iconBg = colors.brandSubtle,
                                     title = "App Version & Vault",
-                                    value = "v$appVersion • SQLCipher AES-256",
+                                    value = "v$appVersion",
                                 )
                                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.divider)
                                 SettingsKeyValueRow(

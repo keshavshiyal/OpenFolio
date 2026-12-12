@@ -632,12 +632,6 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun reopenOnboarding() {
-        viewModelScope.launch {
-            settingsRepository.setOnboardingCompleted(false)
-        }
-    }
-
     fun wipeAllLocalData() {
         val manager = vaultWipeManager
         if (manager == null) {
