@@ -83,11 +83,11 @@ fun OpenFolioApp() {
             if (currentRoute != destination.route) {
                 navController.navigate(destination.route) {
                     popUpTo(navController.graph.findStartDestination().id) {
-                        inclusive = (destination.route == navController.graph.findStartDestination().route)
-                        saveState = false
+                        inclusive = false
+                        saveState = true
                     }
                     launchSingleTop = true
-                    restoreState = false
+                    restoreState = true
                 }
             } else {
                 navController.popBackStack(destination.route, inclusive = false)
@@ -324,6 +324,7 @@ fun OpenFolioApp() {
                             val activeAiProviderLabel by reviewViewModel.activeAiProviderLabel.collectAsStateWithLifecycle()
                             val focusedPreviewPage by reviewViewModel.focusedPreviewPage.collectAsStateWithLifecycle()
                             val focusedHighlightBox by reviewViewModel.focusedHighlightBox.collectAsStateWithLifecycle()
+                            val savedColumnMappings by reviewViewModel.savedColumnMappings.collectAsStateWithLifecycle()
 
                             LaunchedEffect(documentId, initialPage) {
                                 reviewViewModel.ensureDocumentLoaded(documentId, initialPage = initialPage)
@@ -392,6 +393,12 @@ fun OpenFolioApp() {
                                 onRolledBackConsumed = reviewViewModel::clearRolledBackState,
                                 onPreviewPasswordSubmitted = reviewViewModel::onPreviewPasswordSubmitted,
                                 onPreviewUnlocked = reviewViewModel::onPreviewUnlocked,
+                                savedColumnMappings = savedColumnMappings,
+                                onDeleteColumnMapping = reviewViewModel::deleteColumnMapping,
+                                onReopenColumnMapping = reviewViewModel::reopenColumnMapping,
+                                onDeleteDraft = reviewViewModel::deleteDraft,
+                                onUpdateDraftAssetClass = reviewViewModel::updateDraftAssetClass,
+                                onUpdateDraftTransactionType = reviewViewModel::updateDraftTransactionType,
                             )
                         }
                         composable(AppDestination.Settings.route) {

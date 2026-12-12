@@ -30,10 +30,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class ValuationReminderItem(
@@ -120,9 +122,11 @@ class InboxViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            documentRepository.getAllDocuments().collect { documents ->
-                _documents.value = documents
-            }
+            documentRepository.getAllDocuments()
+                .catch { /* Keep existing documents list on transient DB error */ }
+                .collect { documents ->
+                    _documents.value = documents
+                }
         }
     }
 
@@ -142,7 +146,16 @@ class InboxViewModel @Inject constructor(
             try {
                 val result = useCase(uri, assetClass)
                 _ingestionState.value = result.fold(
-                    onSuccess = { document -> IngestionState.Success(document.fileName) },
+                    onSuccess = { document ->
+                        _documents.update { current ->
+                            if (current.any { it.id == document.id }) {
+                                current.map { if (it.id == document.id) document else it }
+                            } else {
+                                listOf(document) + current
+                            }
+                        }
+                        IngestionState.Success(document.fileName)
+                    },
                     onFailure = { throwable ->
                         IngestionState.Error(DocumentIngestionUseCase.mapFailureMessage(throwable))
                     },
@@ -221,9 +234,15 @@ class InboxViewModel @Inject constructor(
             try {
                 val result = documentRepository.rollbackDocumentImport(documentId, removeDocument = removeFile)
                 if (removeFile) {
+                    _documents.update { current -> current.filterNot { it.id == documentId } }
                     _actionMessage.value =
                         "Undid import and removed file: ${result.deletedTransactionCount} transaction(s) removed and ${result.recalculatedAssetCount} asset(s) updated."
                 } else {
+                    documentRepository.getDocumentById(documentId)?.let { refreshed ->
+                        _documents.update { current ->
+                            current.map { if (it.id == documentId) refreshed else it }
+                        }
+                    }
                     _actionMessage.value =
                         "Undid import: removed ${result.deletedTransactionCount} transaction(s) and recalculated ${result.recalculatedAssetCount} asset(s)."
                 }
@@ -242,6 +261,7 @@ class InboxViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 documentRepository.deleteDocument(documentId)
+                _documents.update { current -> current.filterNot { it.id == documentId } }
                 _actionMessage.value = "Removed document from Inbox."
             } catch (ce: CancellationException) {
                 throw ce

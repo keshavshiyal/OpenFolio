@@ -72,7 +72,7 @@ fun OpenFolioBrandHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = horizontalPadding, vertical = 12.dp),
+                .padding(horizontal = horizontalPadding, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -133,7 +133,7 @@ fun OpenFolioScreenHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = horizontalPadding, vertical = 14.dp),
+                .padding(horizontal = horizontalPadding, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {

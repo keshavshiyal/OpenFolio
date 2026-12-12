@@ -83,13 +83,36 @@ class DatabasePassphraseProvider internal constructor(
         }.getOrDefault(false)
     }
 
+    private fun hasExistingDatabaseFiles(): Boolean {
+        val wal = File("${databaseFile.absolutePath}-wal")
+        val journal = File("${databaseFile.absolutePath}-journal")
+        return (databaseFile.exists() && databaseFile.length() > 0L) ||
+            (wal.exists() && wal.length() > 0L) ||
+            (journal.exists() && journal.length() > 0L)
+    }
+
+    private fun acquireKeyWithRetry(): SecretKey {
+        var lastError: Throwable? = null
+        repeat(KEY_ACQUIRE_ATTEMPTS) { attempt ->
+            try {
+                return keyProvider()
+            } catch (t: Throwable) {
+                lastError = t
+                if (attempt < KEY_ACQUIRE_ATTEMPTS - 1) {
+                    runCatching { Thread.sleep(KEY_RETRY_DELAY_MS) }
+                }
+            }
+        }
+        throw lastError ?: GeneralSecurityException("Keystore unavailable")
+    }
+
     private fun computeKeyState(): DatabaseKeyState {
-        val hasExistingDb = databaseFile.exists() && databaseFile.length() > 0L
+        val hasExistingDb = hasExistingDatabaseFiles()
         val storedIv = preferences.getString(IV_KEY, null)
         val storedCiphertext = preferences.getString(CIPHERTEXT_KEY, null)
 
         val key = try {
-            keyProvider()
+            acquireKeyWithRetry()
         } catch (e: GeneralSecurityException) {
             return DatabaseKeyState.Corrupted(
                 "Android Keystore failed to unlock the database master key (${e::class.java.simpleName}).",
@@ -178,6 +201,8 @@ class DatabasePassphraseProvider internal constructor(
         const val GCM_TAG_LENGTH = 128
         const val IV_KEY = "iv"
         const val KEY_ALIAS = "openfolio_database_key"
+        const val KEY_ACQUIRE_ATTEMPTS = 3
+        const val KEY_RETRY_DELAY_MS = 15L
         const val PASSPHRASE_LENGTH = 32
         const val PREFERENCES_NAME = "openfolio_database_key"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

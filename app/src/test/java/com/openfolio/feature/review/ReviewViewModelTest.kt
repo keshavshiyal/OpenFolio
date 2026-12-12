@@ -1160,4 +1160,35 @@ class ReviewViewModelTest {
         assertTrue(actionState.removedDocument)
         assertTrue(actionState.message.contains("2 transaction(s) removed"))
     }
+
+    @Test
+    fun saveDraftAcceptsCashEventTypesWithoutUnitPriceAndSupportsDraftEdits() = runTest {
+        val vm = ReviewViewModel(repository)
+        vm.loadDocument(document.id)
+        testScheduler.advanceUntilIdle()
+
+        vm.saveDraft(
+            draftId = null,
+            assetName = "ITC Ltd",
+            transactionType = "DIVIDEND",
+            quantity = "0",
+            price = "0",
+            netAmount = "1250.50",
+            assetClass = "STOCK",
+            broker = "Zerodha",
+        )
+        testScheduler.advanceUntilIdle()
+
+        val created = vm.drafts.value.single()
+        assertEquals("DIVIDEND", created.transactionType)
+        assertEquals("1250.50", created.netAmount)
+
+        vm.updateDraftAssetClass(created.id, AssetClass.MUTUAL_FUND)
+        testScheduler.advanceUntilIdle()
+        assertEquals("MUTUAL_FUND", vm.drafts.value.single().assetClass)
+
+        vm.updateDraftTransactionType(created.id, TransactionType.INTEREST)
+        testScheduler.advanceUntilIdle()
+        assertEquals("INTEREST", vm.drafts.value.single().transactionType)
+    }
 }

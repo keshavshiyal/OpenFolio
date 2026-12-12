@@ -88,18 +88,6 @@ class HomeViewModel @Inject constructor(
     val marketSyncState: StateFlow<MarketSyncState> = marketPriceSyncUseCase?.syncState
         ?: MutableStateFlow(MarketSyncState()).asStateFlow()
 
-    init {
-        if (marketPriceSyncUseCase != null && settingsRepository != null) {
-            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                if (settingsRepository.getAutoPriceSyncEnabled()) {
-                    runCatching {
-                        marketPriceSyncUseCase.syncPortfolioPrices(forceRefresh = false)
-                    }
-                }
-            }
-        }
-    }
-
     val documents: StateFlow<List<DocumentEntity>> = documentRepository.getAllDocuments()
         .stateIn(
             scope = viewModelScope,

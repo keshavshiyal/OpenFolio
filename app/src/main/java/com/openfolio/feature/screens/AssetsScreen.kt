@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,6 +68,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -140,6 +142,7 @@ fun AssetsScreen(
     onOpenDocumentPage: (String, Int?) -> Unit = { _, _ -> },
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val viewExistingAssets by viewModel.existingAssets.collectAsStateWithLifecycle()
     val sourceTrailState by viewModel.sourceTrailState.collectAsStateWithLifecycle()
     val resolvedExistingAssets = existingAssets.ifEmpty { viewExistingAssets }
@@ -179,12 +182,12 @@ fun AssetsScreen(
                         icon = Icons.Filled.Search,
                         contentDescription = "Search assets",
                         onClick = {
-                            if (searchVisible && uiState.searchQuery.isNotEmpty()) {
+                            if (searchVisible && searchQuery.isNotEmpty()) {
                                 viewModel.onSearchQueryChange("")
                             }
                             searchVisible = !searchVisible
                         },
-                        isActive = searchVisible || uiState.searchQuery.isNotEmpty(),
+                        isActive = searchVisible || searchQuery.isNotEmpty(),
                     )
                     Box {
                         CircleHeaderIconButton(
@@ -250,7 +253,8 @@ fun AssetsScreen(
             else -> {
                 AssetsContent(
                     uiState = uiState,
-                    searchVisible = searchVisible || uiState.searchQuery.isNotEmpty(),
+                    searchQuery = searchQuery,
+                    searchVisible = searchVisible || searchQuery.isNotEmpty(),
                     compactMode = compactMode,
                     onSearchQueryChange = viewModel::onSearchQueryChange,
                     onSelectAssetClass = viewModel::onSelectAssetClass,
@@ -299,6 +303,7 @@ fun AssetsScreen(
 @Composable
 private fun AssetsContent(
     uiState: AssetsUiState,
+    searchQuery: String,
     searchVisible: Boolean,
     compactMode: Boolean,
     onSearchQueryChange: (String) -> Unit,
@@ -310,12 +315,19 @@ private fun AssetsContent(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalOpenFolioColors.current
+    val listState = rememberLazyListState()
     val expandedGroups = remember { mutableStateMapOf<String, Boolean>() }
+
+    LaunchedEffect(searchQuery) {
+        if (searchQuery.isNotBlank()) {
+            listState.scrollToItem(0)
+        }
+    }
 
     fun isGroupExpanded(groupKey: String): Boolean {
         if (uiState.selectedClass != null ||
             uiState.selectedAccountId != null ||
-            uiState.searchQuery.isNotBlank() ||
+            searchQuery.isNotBlank() ||
             uiState.groupedAssets.size <= 1
         ) {
             return true
@@ -327,14 +339,14 @@ private fun AssetsContent(
         val isWide = maxWidth >= 600.dp
         val columns = if (isWide) 2 else 1
         val horizontalPadding = responsiveHorizontalPadding(maxWidth)
-        val verticalGap = if (compactMode) 12.dp else 16.dp
+        val verticalGap = if (compactMode) 10.dp else 12.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
             AnimatedSearchField(
                 visible = searchVisible,
-                query = uiState.searchQuery,
+                query = searchQuery,
                 onQueryChange = onSearchQueryChange,
-                placeholder = "Search assets by name or class...",
+                placeholder = "Search assets by name, ticker, or class...",
                 contentPadding = PaddingValues(
                     start = horizontalPadding,
                     top = 4.dp,
@@ -345,6 +357,7 @@ private fun AssetsContent(
             )
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -357,16 +370,18 @@ private fun AssetsContent(
                 verticalArrangement = Arrangement.spacedBy(verticalGap),
             ) {
 
-            item(key = "assets_hero_banner") {
-                PortfolioSummaryBanner(uiState = uiState)
-            }
+            if (searchQuery.isBlank()) {
+                item(key = "assets_hero_banner") {
+                    PortfolioSummaryBanner(uiState = uiState)
+                }
 
-            if (uiState.marketSyncState.isSyncing ||
-                uiState.marketSyncState.lastSuccessAtMillis != null ||
-                uiState.marketSyncState.lastErrorMessage != null
-            ) {
-                item(key = "assets_sync_status") {
-                    MarketSyncStatusStrip(syncState = uiState.marketSyncState)
+                if (uiState.marketSyncState.isSyncing ||
+                    uiState.marketSyncState.lastSuccessAtMillis != null ||
+                    uiState.marketSyncState.lastErrorMessage != null
+                ) {
+                    item(key = "assets_sync_status") {
+                        MarketSyncStatusStrip(syncState = uiState.marketSyncState)
+                    }
                 }
             }
 

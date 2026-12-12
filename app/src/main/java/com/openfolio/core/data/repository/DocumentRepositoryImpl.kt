@@ -101,13 +101,25 @@ class DocumentRepositoryImpl @Inject constructor(
 
     internal var transactionRunner: (suspend (suspend () -> Any?) -> Any?)? = null
 
-    @Suppress("UNCHECKED_CAST")
+    @Suppress("UNCHECKED_CAST", "USELESS_ELVIS")
     private suspend fun <T> inDbTransaction(block: suspend () -> T): T {
         val runner = transactionRunner
-        return if (runner != null) {
-            runner(block) as T
-        } else {
+        if (runner != null) {
+            return runner(block) as T
+        }
+        val hasRealRoomDb = runCatching {
+            database.openHelper != null && database.transactionExecutor != null
+        }.getOrDefault(false)
+        return if (hasRealRoomDb) {
             database.withTransaction { block() }
+        } else {
+            block()
+        }
+    }
+
+    private fun refreshInvalidationAsync() {
+        runCatching {
+            database.invalidationTracker?.refreshVersionsAsync()
         }
     }
 
@@ -165,11 +177,19 @@ class DocumentRepositoryImpl @Inject constructor(
                 "Document not found: ${draft.documentId}"
             }
             draftTransactionDao.insert(draft)
+            refreshInvalidationAsync()
         }
 
     override suspend fun updateDraftTransaction(draft: DraftTransactionEntity) =
         withContext(Dispatchers.IO) {
             draftTransactionDao.update(draft)
+            refreshInvalidationAsync()
+        }
+
+    override suspend fun deleteDraftTransaction(draftId: String) =
+        withContext(Dispatchers.IO) {
+            draftTransactionDao.deleteByIds(listOf(draftId))
+            refreshInvalidationAsync()
         }
 
     override suspend fun setDraftAccepted(draftId: String, accepted: Boolean) {
@@ -476,6 +496,7 @@ class DocumentRepositoryImpl @Inject constructor(
 
             draftTransactionDao.deleteByDocumentId(documentId)
             documentDao.updateStatus(documentId, DocumentStatus.COMPLETED.name)
+            refreshInvalidationAsync()
             SaveDraftTransactionsResult(transactionsToInsert.size, duplicateCount)
         }
     }
@@ -650,6 +671,7 @@ class DocumentRepositoryImpl @Inject constructor(
     override suspend fun updateDocumentStatus(documentId: String, status: String) =
         withContext(Dispatchers.IO) {
             documentDao.updateStatus(documentId, status)
+            refreshInvalidationAsync()
         }
 
     override suspend fun updateCarryOverContext(
@@ -660,6 +682,7 @@ class DocumentRepositoryImpl @Inject constructor(
             id = documentId,
             carryOverContextJson = context.toJson().takeUnless { context.isEmpty() },
         )
+        refreshInvalidationAsync()
     }
 
     override suspend fun updateDocumentAssetClass(
@@ -667,6 +690,7 @@ class DocumentRepositoryImpl @Inject constructor(
         assetClass: AssetClass,
     ) = withContext(Dispatchers.IO) {
         documentDao.updateAssetClass(documentId, assetClass.name)
+        refreshInvalidationAsync()
     }
 
     override suspend fun rollbackDocumentImport(
@@ -762,6 +786,7 @@ class DocumentRepositoryImpl @Inject constructor(
         } else if (needsReExtract) {
             retryLocalExtraction(documentId)
         }
+        refreshInvalidationAsync()
         result
     }
 
@@ -1129,8 +1154,8 @@ class DocumentRepositoryImpl @Inject constructor(
             var accumulatedNewDrafts = 0
             var lastFlaggedCount = 0
 
-            val boundsByPage: Map<Int, List<com.openfolio.core.data.local.PageLineBox>> = if (hasSidecarText && store != null) {
-                runCatching { store.readBounds(documentId) }.getOrDefault(emptyMap())
+            val boundsByPage: Map<Int, List<com.openfolio.core.data.local.PageLineBox>> = if (hasSidecarText) {
+                runCatching { activeStore.readBounds(documentId) }.getOrDefault(emptyMap())
             } else {
                 emptyMap()
             }
@@ -1203,26 +1228,28 @@ class DocumentRepositoryImpl @Inject constructor(
                         )
                     }
 
-                    if (stubIdsToDelete.isNotEmpty()) {
-                        draftTransactionDao.deleteByIds(stubIdsToDelete)
-                        totalExistingDraftCount = (totalExistingDraftCount - stubIdsToDelete.size).coerceAtLeast(0)
-                    }
-                    if (newDrafts.isNotEmpty()) {
-                        newDrafts.chunked(INSERT_BATCH_SIZE).forEach { batch ->
-                            draftTransactionDao.insertAll(batch)
-                        }
-                        accumulatedNewDrafts += newDrafts.size
-                        totalExistingDraftCount += newDrafts.size
-                    }
-
                     val contextJson = activeCarryOver.toJson().takeUnless { activeCarryOver.isEmpty() }
-                    documentDao.updateExtractionProgress(
-                        id = documentId,
-                        processedPages = batchEndPage,
-                        pageCount = totalPages,
-                        status = DocumentStatus.PROCESSING.name,
-                    )
-                    documentDao.updateCarryOverContext(documentId, contextJson)
+                    inDbTransaction {
+                        if (stubIdsToDelete.isNotEmpty()) {
+                            draftTransactionDao.deleteByIds(stubIdsToDelete)
+                            totalExistingDraftCount = (totalExistingDraftCount - stubIdsToDelete.size).coerceAtLeast(0)
+                        }
+                        if (newDrafts.isNotEmpty()) {
+                            newDrafts.chunked(INSERT_BATCH_SIZE).forEach { batch ->
+                                draftTransactionDao.insertAll(batch)
+                            }
+                            accumulatedNewDrafts += newDrafts.size
+                            totalExistingDraftCount += newDrafts.size
+                        }
+                        documentDao.updateExtractionProgress(
+                            id = documentId,
+                            processedPages = batchEndPage,
+                            pageCount = totalPages,
+                            status = DocumentStatus.PROCESSING.name,
+                        )
+                        documentDao.updateCarryOverContext(documentId, contextJson)
+                    }
+                    refreshInvalidationAsync()
                     onProgress?.invoke("AI_EXTRACT", batchEndPage, totalPages)
 
                     lastFlaggedCount = newDrafts.count(::isDraftFlaggedForReview)
@@ -1301,6 +1328,7 @@ class DocumentRepositoryImpl @Inject constructor(
             if (document.extractionError != null) {
                 documentDao.updateStatusAndError(documentId, DocumentStatus.AI_COMPLETE.name, null)
             }
+            refreshInvalidationAsync()
             return@withContext AiBatchProcessResult(
                 startPage = lastBatchStart,
                 endPage = totalPages,
@@ -1367,6 +1395,7 @@ class DocumentRepositoryImpl @Inject constructor(
             if (document.extractionError != null) {
                 documentDao.updateStatusAndError(documentId, DocumentStatus.AI_COMPLETE.name, null)
             }
+            refreshInvalidationAsync()
             return@withContext AiBatchProcessResult(
                 startPage = 1,
                 endPage = 1,
@@ -1407,6 +1436,34 @@ class DocumentRepositoryImpl @Inject constructor(
         val drafts = createMappedDrafts(document, table, mapping)
         persistMappedDrafts(document, mapping, drafts)
     }
+
+    override fun observeColumnMappings(): Flow<List<ColumnMappingEntity>> =
+        columnMappingDao.observeAll().flowOn(Dispatchers.IO)
+
+    override suspend fun deleteColumnMapping(mappingId: String) =
+        withContext(Dispatchers.IO) {
+            columnMappingDao.deleteById(mappingId)
+            refreshInvalidationAsync()
+        }
+
+    override suspend fun resetDocumentToMapping(documentId: String) =
+        withContext(Dispatchers.IO) {
+            inDbTransaction {
+                val document = requireNotNull(documentDao.getDocumentById(documentId)) {
+                    "Document not found: $documentId"
+                }
+                val extension = document.fileName.substringAfterLast('.', "").lowercase()
+                require(extension in STRUCTURED_EXTENSIONS) {
+                    "Only CSV or Excel files support column re-mapping."
+                }
+                require(document.status != DocumentStatus.COMPLETED.name) {
+                    "Undo the completed import before re-mapping columns."
+                }
+                draftTransactionDao.deleteByDocumentId(documentId)
+                documentDao.updateStatusAndError(documentId, DocumentStatus.READY_FOR_MAPPING.name, null)
+            }
+            refreshInvalidationAsync()
+        }
 
     override suspend fun ingestFile(
         uri: Uri,
@@ -1507,36 +1564,51 @@ class DocumentRepositoryImpl @Inject constructor(
                     },
                     assetClass = assetClass.name,
                 )
-                documentDao.insert(document)
-                insertedDocument = document
 
                 if (extension in STRUCTURED_EXTENSIONS) {
                     val mappings = columnMappingDao.getAll()
-                    val matchingMapping = mappings.lastOrNull { mapping ->
-                        try {
-                            val table = structuredFileParser.read(destination, mapping.headerRowNumber)
-                            mapping.matchesHeaders(table.headers)
-                        } catch (_: Exception) {
-                            false
+                    val tableCache = HashMap<Int, StructuredTable?>()
+                    var matchedPair: Pair<ColumnMappingEntity, StructuredTable>? = null
+                    for (mapping in mappings.asReversed()) {
+                        val table = tableCache.getOrPut(mapping.headerRowNumber) {
+                            runCatching {
+                                structuredFileParser.read(destination, mapping.headerRowNumber)
+                            }.getOrNull()
+                        } ?: continue
+                        if (mapping.matchesHeaders(table.headers)) {
+                            matchedPair = mapping to table
+                            break
                         }
                     }
-                    if (matchingMapping != null) {
-                        val table = structuredFileParser.read(destination, matchingMapping.headerRowNumber)
-                        val drafts = createMappedDrafts(document, table, matchingMapping)
-                        if (drafts.isNotEmpty()) {
-                            persistMappedDrafts(
-                                document = document,
-                                mapping = matchingMapping,
-                                drafts = drafts,
-                                saveMapping = false,
-                            )
-                            return@withContext document.copy(
-                                status = DocumentStatus.AI_COMPLETE.name,
-                            )
+
+                    val autoDrafts = matchedPair?.let { (matchingMapping, table) ->
+                        runCatching { createMappedDrafts(document, table, matchingMapping) }.getOrNull()
+                    }.orEmpty()
+
+                    val finalDoc = inDbTransaction {
+                        val docToPersist = if (autoDrafts.isNotEmpty()) {
+                            document.copy(status = DocumentStatus.AI_COMPLETE.name)
+                        } else {
+                            document
                         }
+                        documentDao.insert(docToPersist)
+                        insertedDocument = docToPersist
+                        if (autoDrafts.isNotEmpty()) {
+                            autoDrafts.chunked(DRAFT_INSERT_BATCH_SIZE).forEach { batch ->
+                                draftTransactionDao.insertAll(batch)
+                            }
+                        }
+                        docToPersist
                     }
-                    return@withContext document
+                    refreshInvalidationAsync()
+                    return@withContext finalDoc
                 }
+
+                inDbTransaction {
+                    documentDao.insert(document)
+                    insertedDocument = document
+                }
+                refreshInvalidationAsync()
 
                 if (importScheduler != null) {
                     importScheduler.enqueueLocalExtract(document.id, document.fileSize)
@@ -1745,14 +1817,18 @@ class DocumentRepositoryImpl @Inject constructor(
 
     override suspend fun deleteDocument(documentId: String) = withContext(Dispatchers.IO) {
         importScheduler?.cancelImportWork(documentId)
-        val document = documentDao.getDocumentById(documentId)
+        val document = inDbTransaction {
+            val doc = documentDao.getDocumentById(documentId)
+            draftTransactionDao.deleteByDocumentId(documentId)
+            documentDao.deleteById(documentId)
+            doc
+        }
+        refreshInvalidationAsync()
         pdfPasswordStore?.clear(documentId)
         extractedTextStore?.delete(documentId)
         if (document != null && document.localPath.isNotBlank()) {
             runCatching { File(document.localPath).delete() }
         }
-        draftTransactionDao.deleteByDocumentId(documentId)
-        documentDao.deleteById(documentId)
     }
 
     private suspend fun migrateOversizedLegacyTextIfNeeded() {
@@ -1910,6 +1986,7 @@ class DocumentRepositoryImpl @Inject constructor(
                 status = DocumentStatus.OCR_COMPLETE.name,
                 error = warningMsg,
             )
+            refreshInvalidationAsync()
             Result.success(Unit)
         } catch (exception: CancellationException) {
             throw exception
@@ -1952,12 +2029,14 @@ class DocumentRepositoryImpl @Inject constructor(
     ) {
         require(drafts.isNotEmpty()) { "No transaction rows were found in this file." }
         inDbTransaction {
+            draftTransactionDao.deleteByDocumentId(document.id)
             if (saveMapping) columnMappingDao.insert(mapping)
             drafts.chunked(DRAFT_INSERT_BATCH_SIZE).forEach { batch ->
                 draftTransactionDao.insertAll(batch)
             }
             documentDao.updateStatus(document.id, DocumentStatus.AI_COMPLETE.name)
         }
+        refreshInvalidationAsync()
     }
 
     internal fun createMappedDrafts(
@@ -2093,7 +2172,8 @@ class DocumentRepositoryImpl @Inject constructor(
         val headerSet = headers.toSet()
         val mapped = listOf(assetColumn, typeColumn, quantityColumn, priceColumn, amountColumn, dateColumn)
             .filter(String::isNotBlank)
-        return mapped.isNotEmpty() && mapped.all { it in headerSet }
+        val minRequired = minOf(2, headers.count { it.isNotBlank() }).coerceAtLeast(1)
+        return mapped.size >= minRequired && mapped.all { it in headerSet }
     }
 
     private fun normalizeTransactionType(value: String): String {
@@ -2105,8 +2185,7 @@ class DocumentRepositoryImpl @Inject constructor(
     }
 
     private fun normalizeNumber(value: String, field: String): String {
-        val normalized = value.replace(",", "").replace("₹", "").trim()
-        val parsed = runCatching { BigDecimal(normalized.trim()) }.getOrNull()
+        val parsed = FinancialNumberParser.parseOrNull(value)
         require(parsed != null) {
             "A transaction row has an invalid $field value."
         }

@@ -30,11 +30,14 @@ import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 @HiltViewModel
@@ -98,11 +101,21 @@ class ReviewViewModel @Inject constructor(
     private val _activeAiProviderLabel = MutableStateFlow("AI")
     val activeAiProviderLabel: StateFlow<String> = _activeAiProviderLabel.asStateFlow()
 
+    val savedColumnMappings: StateFlow<List<ColumnMappingEntity>> =
+        documentRepository.observeColumnMappings()
+            .catch { emit(emptyList()) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue = emptyList(),
+            )
+
     private var loadJob: Job? = null
     private var draftsJob: Job? = null
     private var committedTxnsJob: Job? = null
     private var documentJob: Job? = null
     private var aiActionJob: Job? = null
+    private var headerLoadJob: Job? = null
     private var currentDocumentId: String? = savedStateHandle.get<String>(KEY_DOCUMENT_ID)
     private val _isStartingAiAction = MutableStateFlow(false)
 
@@ -531,8 +544,8 @@ class ReviewViewModel @Inject constructor(
         val document = (uiState.value as? ReviewUiState.Loaded)?.document ?: return
         if (document.status != DocumentStatus.READY_FOR_MAPPING.name) return
         if (headerRowNumber < 1) return
-        if (!tryEnterActionState(ReviewActionState.LoadingMapping)) return
-        viewModelScope.launch {
+        headerLoadJob?.cancel()
+        headerLoadJob = viewModelScope.launch {
             runAction(ReviewActionState.LoadingMapping) {
                 try {
                     _structuredHeaders.value =
@@ -573,7 +586,36 @@ class ReviewViewModel @Inject constructor(
                         headerRowNumber = headerRowNumber,
                     ),
                 )
+                documentRepository.getDocumentById(document.id)?.let { updated ->
+                    _uiState.value = ReviewUiState.Loaded(updated)
+                }
             }
+        }
+    }
+
+    fun reopenColumnMapping() {
+        val document = (uiState.value as? ReviewUiState.Loaded)?.document ?: return
+        if (!tryEnterActionState(ReviewActionState.LoadingMapping)) return
+        viewModelScope.launch {
+            runAction(ReviewActionState.LoadingMapping) {
+                documentRepository.resetDocumentToMapping(document.id)
+                _selectedDraftIds.value = emptySet()
+                _rejectedDraftIds.value = emptySet()
+                _hasExplicitUserSelection.value = false
+                savedStateHandle[KEY_SELECTED_DRAFT_IDS] = arrayListOf<String>()
+                savedStateHandle[KEY_REJECTED_DRAFT_IDS] = arrayListOf<String>()
+                savedStateHandle[KEY_HAS_EXPLICIT_SELECTION] = false
+                documentRepository.getDocumentById(document.id)?.let { updated ->
+                    _uiState.value = ReviewUiState.Loaded(updated)
+                }
+                _structuredHeaders.value = documentRepository.getStructuredFileHeaders(document.id, 1)
+            }
+        }
+    }
+
+    fun deleteColumnMapping(mappingId: String) {
+        viewModelScope.launch {
+            runSuspendCatching { documentRepository.deleteColumnMapping(mappingId) }
         }
     }
 
@@ -595,16 +637,30 @@ class ReviewViewModel @Inject constructor(
         viewModelScope.launch {
             runAction(ReviewActionState.Saving) {
                 require(assetName.isNotBlank()) { "Asset name is required." }
-                require(transactionType in SUPPORTED_TRANSACTION_TYPES) {
+                val normalizedType = transactionType.trim().uppercase()
+                require(normalizedType in SUPPORTED_TRANSACTION_TYPES) {
                     "Choose a valid transaction type."
                 }
-                require(quantity.toBigDecimalOrNull() != null && quantity.toBigDecimal() > BigDecimal.ZERO) {
-                    "Quantity must be a positive number."
+                val parsedQty = quantity.trim().takeIf(String::isNotBlank)?.toBigDecimalOrNull()
+                    ?: if (normalizedType in CASH_OR_EVENT_TYPES) BigDecimal.ZERO else null
+                val parsedPrice = price.trim().takeIf(String::isNotBlank)?.toBigDecimalOrNull()
+                    ?: BigDecimal.ZERO
+                val parsedAmount = netAmount.trim().takeIf(String::isNotBlank)?.toBigDecimalOrNull()
+                    ?: if (parsedQty != null && parsedPrice > BigDecimal.ZERO) parsedQty.multiply(parsedPrice) else null
+
+                if (normalizedType in CASH_OR_EVENT_TYPES) {
+                    require(parsedQty != null && parsedQty >= BigDecimal.ZERO) {
+                        "Quantity must be zero or positive."
+                    }
+                } else {
+                    require(parsedQty != null && parsedQty > BigDecimal.ZERO) {
+                        "Quantity must be a positive number."
+                    }
                 }
-                require(price.toBigDecimalOrNull() != null && price.toBigDecimal() >= BigDecimal.ZERO) {
+                require(parsedPrice >= BigDecimal.ZERO) {
                     "Price must be a valid non-negative number."
                 }
-                require(netAmount.toBigDecimalOrNull() != null && netAmount.toBigDecimal() >= BigDecimal.ZERO) {
+                require(parsedAmount != null && parsedAmount >= BigDecimal.ZERO) {
                     "Amount must be a valid non-negative number."
                 }
                 val previous = draftId?.let { id ->
@@ -624,10 +680,10 @@ class ReviewViewModel @Inject constructor(
                     id = previous?.id ?: java.util.UUID.randomUUID().toString(),
                     documentId = documentId,
                     assetName = assetName.trim(),
-                    transactionType = transactionType,
-                    quantity = quantity.trim(),
-                    price = price.trim(),
-                    netAmount = netAmount.trim(),
+                    transactionType = normalizedType,
+                    quantity = parsedQty.toPlainString(),
+                    price = parsedPrice.toPlainString(),
+                    netAmount = parsedAmount.toPlainString(),
                     confidence = if (previous == null) 100 else maxOf(previous.confidence, 95),
                     isAccepted = previous?.isAccepted ?: false,
                     isManual = true,
@@ -688,6 +744,38 @@ class ReviewViewModel @Inject constructor(
             runCatching { AssetClass.valueOf(updated.assetClass.trim().uppercase()) }
                 .getOrNull()
                 ?.let { documentRepository.updateDocumentAssetClass(document.id, it) }
+        }
+    }
+
+    fun updateDraftAssetClass(draftId: String, newAssetClass: AssetClass) {
+        val draft = _drafts.value.firstOrNull { it.id == draftId } ?: return
+        if (draft.assetClass == newAssetClass.name) return
+        viewModelScope.launch {
+            runSuspendCatching {
+                documentRepository.updateDraftTransaction(draft.copy(assetClass = newAssetClass.name))
+            }
+        }
+    }
+
+    fun updateDraftTransactionType(draftId: String, newType: TransactionType) {
+        val draft = _drafts.value.firstOrNull { it.id == draftId } ?: return
+        if (draft.transactionType == newType.name) return
+        viewModelScope.launch {
+            runSuspendCatching {
+                documentRepository.updateDraftTransaction(draft.copy(transactionType = newType.name))
+            }
+        }
+    }
+
+    fun deleteDraft(draftId: String) {
+        viewModelScope.launch {
+            runSuspendCatching {
+                documentRepository.deleteDraftTransaction(draftId)
+                _selectedDraftIds.value = _selectedDraftIds.value - draftId
+                _rejectedDraftIds.value = _rejectedDraftIds.value - draftId
+                savedStateHandle[KEY_SELECTED_DRAFT_IDS] = ArrayList(_selectedDraftIds.value)
+                savedStateHandle[KEY_REJECTED_DRAFT_IDS] = ArrayList(_rejectedDraftIds.value)
+            }
         }
     }
 
@@ -967,6 +1055,19 @@ class ReviewViewModel @Inject constructor(
         const val KEY_REJECTED_DRAFT_IDS = "review_rejected_draft_ids"
         const val KEY_HAS_EXPLICIT_SELECTION = "review_has_explicit_selection"
         val SUPPORTED_TRANSACTION_TYPES = TransactionType.entries.map { it.name }.toSet()
+        val CASH_OR_EVENT_TYPES = setOf(
+            TransactionType.DIVIDEND.name,
+            TransactionType.INTEREST.name,
+            TransactionType.FEE.name,
+            TransactionType.TAX.name,
+            TransactionType.CHARGE.name,
+            TransactionType.VALUATION.name,
+            TransactionType.RETURN_OF_CAPITAL.name,
+            TransactionType.REPAYMENT.name,
+            TransactionType.SPLIT.name,
+            TransactionType.BONUS.name,
+            TransactionType.OTHER.name,
+        )
     }
 }
 

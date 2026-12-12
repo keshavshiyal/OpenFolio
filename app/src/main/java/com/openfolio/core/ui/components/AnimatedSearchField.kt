@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
@@ -23,9 +25,16 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.openfolio.core.ui.theme.LocalOpenFolioColors
+import kotlinx.coroutines.delay
 
 /**
  * Calm pill-shaped search input field with optional animated reveal.
@@ -42,6 +51,13 @@ fun AnimatedSearchField(
     showBottomDivider: Boolean = false,
 ) {
     val colors = LocalOpenFolioColors.current
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(visible) {
+        if (visible && query.isEmpty()) {
+            delay(60)
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
     AnimatedVisibility(
         visible = visible,
         enter = expandVertically() + fadeIn(),
@@ -59,7 +75,8 @@ fun AnimatedSearchField(
                 placeholder = placeholder,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(contentPadding),
+                    .padding(contentPadding)
+                    .focusRequester(focusRequester),
             )
             if (showBottomDivider) {
                 HorizontalDivider(thickness = 1.dp, color = colors.divider)
@@ -76,6 +93,7 @@ fun OpenFolioSearchField(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalOpenFolioColors.current
+    val focusManager = LocalFocusManager.current
 
     OutlinedTextField(
         value = query,
@@ -109,6 +127,8 @@ fun OpenFolioSearchField(
             }
         },
         singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
         shape = RoundedCornerShape(14.dp),
         colors = OutlinedTextFieldDefaults.colors(
             focusedContainerColor = colors.surface,

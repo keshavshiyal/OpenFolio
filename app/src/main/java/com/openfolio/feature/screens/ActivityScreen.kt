@@ -40,9 +40,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Paid
@@ -95,6 +97,7 @@ import com.openfolio.core.domain.model.SourceTrailUiState
 import com.openfolio.core.ui.components.AnimatedSearchField
 import com.openfolio.core.ui.components.CircleHeaderIconButton
 import com.openfolio.core.ui.components.DeltaIndicator
+import com.openfolio.core.ui.components.EditTransactionDialog
 import com.openfolio.core.ui.components.GroupedListCard
 import com.openfolio.core.ui.components.MoneyText
 import com.openfolio.core.ui.components.MoneyTextStyle
@@ -132,11 +135,14 @@ fun ActivityScreen(
     onOpenDocumentPage: (String, Int?) -> Unit = { _, _ -> },
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val sourceTrailState by viewModel.sourceTrailState.collectAsStateWithLifecycle()
     val colors = LocalOpenFolioColors.current
     val snackbarHostState = remember { SnackbarHostState() }
     var searchVisible by rememberSaveable { mutableStateOf(false) }
     var filtersExpanded by rememberSaveable { mutableStateOf(false) }
+    var transactionToEdit by remember { mutableStateOf<TransactionEntity?>(null) }
+    var assetClassEditTarget by remember { mutableStateOf<ActivityTransactionItem?>(null) }
 
     LaunchedEffect(uiState.userMessage) {
         uiState.userMessage?.let { message ->
@@ -164,12 +170,12 @@ fun ActivityScreen(
                         icon = Icons.Filled.Search,
                         contentDescription = "Search activity",
                         onClick = {
-                            if (searchVisible && uiState.searchQuery.isNotEmpty()) {
+                            if (searchVisible && searchQuery.isNotEmpty()) {
                                 viewModel.onSearchQueryChange("")
                             }
                             searchVisible = !searchVisible
                         },
-                        isActive = searchVisible || uiState.searchQuery.isNotEmpty(),
+                        isActive = searchVisible || searchQuery.isNotEmpty(),
                     )
                     CircleHeaderIconButton(
                         icon = Icons.Filled.FilterList,
@@ -243,12 +249,17 @@ fun ActivityScreen(
                         .padding(innerPadding),
                 ) {
                     val horizontalPadding = responsiveHorizontalPadding(maxWidth)
+                    LaunchedEffect(searchQuery) {
+                        if (searchQuery.isNotBlank()) {
+                            listState.scrollToItem(0)
+                        }
+                    }
                     Column(modifier = Modifier.fillMaxSize()) {
                         AnimatedSearchField(
-                            visible = searchVisible || uiState.searchQuery.isNotEmpty(),
-                            query = uiState.searchQuery,
+                            visible = searchVisible || searchQuery.isNotEmpty(),
+                            query = searchQuery,
                             onQueryChange = viewModel::onSearchQueryChange,
-                            placeholder = "Search by asset, type, or note...",
+                            placeholder = "Search by asset, type, broker, or note...",
                             contentPadding = PaddingValues(
                                 start = horizontalPadding,
                                 top = 4.dp,
@@ -271,14 +282,16 @@ fun ActivityScreen(
                             ),
                             verticalArrangement = Arrangement.spacedBy(verticalGap),
                         ) {
-                            item(key = "activity_summary_grid") {
-                                ActivityKpiGrid(
-                                    totalBuyVolume = uiState.totalBuyVolume,
-                                    totalSellVolume = uiState.totalSellVolume,
-                                    totalRealizedGain = uiState.totalRealizedGain,
-                                    totalCount = uiState.totalCount,
-                                    showValues = uiState.showValues,
-                                )
+                            if (searchQuery.isBlank()) {
+                                item(key = "activity_summary_grid") {
+                                    ActivityKpiGrid(
+                                        totalBuyVolume = uiState.totalBuyVolume,
+                                        totalSellVolume = uiState.totalSellVolume,
+                                        totalRealizedGain = uiState.totalRealizedGain,
+                                        totalCount = uiState.totalCount,
+                                        showValues = uiState.showValues,
+                                    )
+                                }
                             }
 
                             item(key = "activity_filters") {
@@ -406,11 +419,40 @@ fun ActivityScreen(
                 viewModel.onDismissDetails()
                 viewModel.openTransactionSourceTrail(selectedItem.transaction)
             },
+            onEditTransaction = {
+                transactionToEdit = selectedItem.transaction
+            },
+            onChangeAssetClass = {
+                assetClassEditTarget = selectedItem
+            },
             onConfirmDraft = if (selectedItem.transaction.status == TransactionStatus.DRAFT) {
                 { viewModel.confirmDraftTransaction(selectedItem.transaction.id) }
             } else null,
             onDelete = {
                 viewModel.onDeleteTransactionRequested(selectedItem.transaction)
+            },
+        )
+    }
+
+    transactionToEdit?.let { editingTxn ->
+        EditTransactionDialog(
+            transaction = editingTxn,
+            onDismiss = { transactionToEdit = null },
+            onSave = { updated ->
+                viewModel.updateTransaction(updated)
+                transactionToEdit = null
+            },
+        )
+    }
+
+    assetClassEditTarget?.let { targetItem ->
+        ChangeActivityAssetClassDialog(
+            assetDisplayName = targetItem.assetDisplayName,
+            currentAssetClass = targetItem.assetClass,
+            onDismiss = { assetClassEditTarget = null },
+            onSelectClass = { selectedClass ->
+                viewModel.updateAssetClass(targetItem.transaction.assetId, selectedClass)
+                assetClassEditTarget = null
             },
         )
     }
@@ -980,6 +1022,8 @@ private fun TransactionDetailsSheet(
     onDismiss: () -> Unit,
     onViewAsset: () -> Unit,
     onOpenSourceTrail: () -> Unit,
+    onEditTransaction: () -> Unit,
+    onChangeAssetClass: () -> Unit,
     onConfirmDraft: (() -> Unit)? = null,
     onDelete: () -> Unit,
 ) {
@@ -1137,6 +1181,47 @@ private fun TransactionDetailsSheet(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Confirm Draft & Include in Portfolio")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onEditTransaction,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, colors.border),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.content),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Edit Entry")
+                }
+
+                OutlinedButton(
+                    onClick = onChangeAssetClass,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, colors.border),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.content),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Category,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Asset Type")
                 }
             }
 
@@ -1405,4 +1490,98 @@ private fun ActivityPaginationBanner(
             )
         }
     }
+}
+
+@Composable
+private fun ChangeActivityAssetClassDialog(
+    assetDisplayName: String,
+    currentAssetClass: AssetClass,
+    onDismiss: () -> Unit,
+    onSelectClass: (AssetClass) -> Unit,
+) {
+    val colors = LocalOpenFolioColors.current
+    var selected by remember(currentAssetClass) { mutableStateOf(currentAssetClass) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(20.dp),
+        containerColor = colors.surface,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Change Asset Type",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.content,
+                )
+                Text(
+                    text = assetDisplayName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                AssetClass.entries.forEach { assetClass ->
+                    val isSelected = selected == assetClass
+                    Surface(
+                        onClick = { selected = assetClass },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSelected) colors.brandSubtle else colors.surfaceSubtle,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) colors.brand else colors.border,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = assetClass.toDisplayTitle(),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = if (isSelected) colors.brand else colors.content,
+                            )
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = colors.brand,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSelectClass(selected) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brand,
+                    contentColor = colors.onAccent,
+                ),
+            ) {
+                Text("Update Type")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = colors.muted)
+            }
+        },
+    )
 }

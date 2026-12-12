@@ -42,4 +42,23 @@ class AppLockSessionGuardTest {
         now += AppLockSessionGuard.EXTERNAL_FLOW_TIMEOUT_MS + 1L
         assertFalse(guard.shouldSuppressLock())
     }
+
+    @Test
+    fun vaultSessionStaysUnlockedAcrossRotationAndLocksOnlyAfterBackgrounding() {
+        val guard = AppLockSessionGuard()
+        assertFalse(guard.vaultSessionState.value.isVaultUnlocked)
+
+        guard.markUnlocked()
+        assertTrue(guard.vaultSessionState.value.isVaultUnlocked)
+        assertTrue(guard.vaultSessionState.value.hasUnlockedOnce)
+
+        // Configuration change restarts activity WITHOUT markBackgrounded() -> stays unlocked
+        guard.onActivityStarted(appLockEnabled = true)
+        assertTrue(guard.vaultSessionState.value.isVaultUnlocked)
+
+        // Real backgrounding triggers markBackgrounded() -> next ON_START locks vault
+        guard.markBackgrounded()
+        guard.onActivityStarted(appLockEnabled = true)
+        assertFalse(guard.vaultSessionState.value.isVaultUnlocked)
+    }
 }

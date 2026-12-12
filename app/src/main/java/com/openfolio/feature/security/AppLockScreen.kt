@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -126,9 +128,11 @@ fun AppLockScreen(
     var pinInput by rememberSaveable { mutableStateOf("") }
     var pinError by rememberSaveable { mutableStateOf<String?>(null) }
     var showPinEntry by rememberSaveable { mutableStateOf(!biometricsAvailable && hasVaultPin) }
+    var autoPromptTriggered by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(biometricsAvailable) {
-        if (biometricsAvailable) {
+        if (biometricsAvailable && !autoPromptTriggered) {
+            autoPromptTriggered = true
             onRequestBiometricUnlock()
         }
     }
@@ -137,11 +141,14 @@ fun AppLockScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
+            .imePadding()
             .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
             color = colors.surface,
             border = BorderStroke(1.dp, colors.border),

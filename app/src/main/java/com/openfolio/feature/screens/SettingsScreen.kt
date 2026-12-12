@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -148,6 +149,7 @@ import com.openfolio.core.data.repository.ThemeMode
 import com.openfolio.core.domain.market.AssetIdentifierSuggestion
 import com.openfolio.core.domain.market.GoldPriceBasis
 import com.openfolio.core.domain.market.IdentifierLookupMode
+import com.openfolio.core.ui.components.AnimatedSearchField
 import com.openfolio.core.ui.components.CircleHeaderIconButton
 import com.openfolio.core.ui.components.GroupedListCard
 import com.openfolio.core.ui.components.OpenFolioScreenHeader
@@ -228,6 +230,8 @@ fun SettingsScreen(
     var editingManualCandidateId by rememberSaveable { mutableStateOf<String?>(null) }
     var showPinDialog by rememberSaveable { mutableStateOf(false) }
     var showWipeDialog by rememberSaveable { mutableStateOf(false) }
+    var searchVisible by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -350,6 +354,17 @@ fun SettingsScreen(
                 subtitle = "Preferences, security, AI & exports",
             ) {
                 CircleHeaderIconButton(
+                    icon = Icons.Filled.Search,
+                    contentDescription = "Search settings",
+                    onClick = {
+                        if (searchVisible && searchQuery.isNotEmpty()) {
+                            searchQuery = ""
+                        }
+                        searchVisible = !searchVisible
+                    },
+                    isActive = searchVisible || searchQuery.isNotEmpty(),
+                )
+                CircleHeaderIconButton(
                     icon = Icons.AutoMirrored.Filled.HelpOutline,
                     contentDescription = "Help & Guide",
                     onClick = onOpenHelp,
@@ -391,51 +406,81 @@ fun SettingsScreen(
                 .padding(paddingValues),
         ) {
             val horizontalPadding = responsiveHorizontalPadding(maxWidth)
+            val normalizedQuery = remember(searchQuery) { searchQuery.trim().lowercase() }
+            fun matchesQuery(vararg keywords: String): Boolean {
+                if (normalizedQuery.isEmpty()) return true
+                return keywords.any { it.contains(normalizedQuery, ignoreCase = true) }
+            }
+            val showDisplaySection = matchesQuery("appearance", "theme", "dark", "light", "hide monetary", "privacy", "compact", "density", "base currency", "inr", "usd")
+            val showMarketSection = matchesQuery("market", "price sync", "benchmarks", "interval", "identifiers", "isin", "ticker", "amfi", "coingecko")
+            val showAiSection = matchesQuery("ai", "extraction", "gemini", "grok", "openai", "ollama", "local", "api key", "model")
+            val showSecuritySection = matchesQuery("security", "app lock", "biometric", "fingerprint", "pin", "screenshot", "flag_secure", "local-only", "air-gapped", "network")
+            val showDataSection = matchesQuery("data", "backup", "ofbackup", "restore", "json", "export", "legal dossier", "succession", "pdf", "csv", "wipe", "delete", "reset")
+            val showHelpSection = matchesQuery("help", "guide", "onboarding", "threat model", "privacy", "version", "sqlcipher", "developer", "github")
+            val showLegalSection = matchesQuery("legal", "license", "disclaimer", "as-is", "apache", "open source")
+            val hasAnySearchMatch = showDisplaySection || showMarketSection || showAiSection ||
+                showSecuritySection || showDataSection || showHelpSection || showLegalSection
+
             Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.background)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = horizontalPadding, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    SettingsQuickSection.entries.forEach { section ->
-                        val selected = activeQuickSection == section
-                        val pillContainer by animateColorAsState(
-                            targetValue = if (selected) colors.brand else colors.surface,
-                            animationSpec = tween(durationMillis = 180),
-                            label = "settings_nav_pill_bg",
-                        )
-                        val pillText by animateColorAsState(
-                            targetValue = if (selected) colors.onAccent else colors.content,
-                            animationSpec = tween(durationMillis = 180),
-                            label = "settings_nav_pill_fg",
-                        )
-                        Surface(
-                            onClick = {
-                                coroutineScope.launch {
-                                    listState.animateScrollToItem(section.itemIndex)
-                                }
-                            },
-                            shape = CircleShape,
-                            color = pillContainer,
-                            border = if (selected) null else BorderStroke(1.dp, colors.border),
-                        ) {
-                            Text(
-                                text = section.label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
-                                color = pillText,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                                maxLines = 1,
+                AnimatedSearchField(
+                    visible = searchVisible || searchQuery.isNotEmpty(),
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    placeholder = "Search settings (currency, backup, AI, lock...)",
+                    contentPadding = PaddingValues(
+                        start = horizontalPadding,
+                        top = 4.dp,
+                        end = horizontalPadding,
+                        bottom = 8.dp,
+                    ),
+                    showBottomDivider = true,
+                )
+                if (normalizedQuery.isEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.background)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = horizontalPadding, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SettingsQuickSection.entries.forEach { section ->
+                            val selected = activeQuickSection == section
+                            val pillContainer by animateColorAsState(
+                                targetValue = if (selected) colors.brand else colors.surface,
+                                animationSpec = tween(durationMillis = 180),
+                                label = "settings_nav_pill_bg",
                             )
+                            val pillText by animateColorAsState(
+                                targetValue = if (selected) colors.onAccent else colors.content,
+                                animationSpec = tween(durationMillis = 180),
+                                label = "settings_nav_pill_fg",
+                            )
+                            Surface(
+                                onClick = {
+                                    coroutineScope.launch {
+                                        listState.animateScrollToItem(section.itemIndex)
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = pillContainer,
+                                border = if (selected) null else BorderStroke(1.dp, colors.border),
+                            ) {
+                                Text(
+                                    text = section.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = pillText,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
+                    HorizontalDivider(thickness = 1.dp, color = colors.divider)
                 }
-                HorizontalDivider(thickness = 1.dp, color = colors.divider)
 
                 LazyColumn(
                     state = listState,
@@ -444,14 +489,43 @@ fun SettingsScreen(
                         .fillMaxWidth(),
                     contentPadding = PaddingValues(
                         start = horizontalPadding,
-                        top = 12.dp,
+                        top = 10.dp,
                         end = horizontalPadding,
-                        bottom = 104.dp,
+                        bottom = 100.dp,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    if (!hasAnySearchMatch) {
+                        item(key = "settings_no_matches") {
+                            SectionSurfaceCard(
+                                contentPadding = PaddingValues(vertical = 24.dp, horizontal = 18.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "No matching settings",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.content,
+                                    )
+                                    Text(
+                                        text = "Try searching for theme, currency, Gemini, Ollama, backup, PDF, or PIN.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.muted,
+                                    )
+                                    TextButton(onClick = { searchQuery = "" }) {
+                                        Text("Clear Search", color = colors.brand)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Section 0: Appearance & Display
-                    item(key = "section_display") {
+                    if (showDisplaySection) {
+                        item(key = "section_display") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             SettingsSectionLabel(
                                 icon = Icons.Filled.Palette,
@@ -532,9 +606,11 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    }
 
                     // Section 1: Market Data & Identifiers
-                    item(key = "section_market") {
+                    if (showMarketSection) {
+                        item(key = "section_market") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             SettingsSectionLabel(
                                 icon = Icons.Filled.Sync,
@@ -596,9 +672,11 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    }
 
                     // Section 2: AI Extraction (BYOK & Local)
-                    item(key = "section_ai") {
+                    if (showAiSection) {
+                        item(key = "section_ai") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             SettingsSectionLabel(
                                 icon = Icons.Filled.AutoAwesome,
@@ -702,9 +780,11 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    }
 
                     // Section 3: Security & Privacy
-                    item(key = "section_security") {
+                    if (showSecuritySection) {
+                        item(key = "section_security") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             SettingsSectionLabel(
                                 icon = Icons.Filled.Lock,
@@ -769,9 +849,11 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    }
 
                     // Section 4: Data, Backups & Reports
-                    item(key = "section_data") {
+                    if (showDataSection) {
+                        item(key = "section_data") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             SettingsSectionLabel(
                                 icon = Icons.Filled.Storage,
@@ -853,9 +935,11 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    }
 
                     // Section 5: Help & About
-                    item(key = "section_help_about") {
+                    if (showHelpSection) {
+                        item(key = "section_help_about") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             SettingsSectionLabel(
                                 icon = Icons.AutoMirrored.Filled.HelpOutline,
@@ -956,9 +1040,11 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    }
 
                     // Section 6: Legal & License
-                    item(key = "section_legal") {
+                    if (showLegalSection) {
+                        item(key = "section_legal") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             SettingsSectionLabel(
                                 icon = Icons.Filled.Shield,
@@ -1020,6 +1106,7 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    }
                 }
             }
         }
@@ -1036,6 +1123,7 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .imePadding()
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 24.dp),
@@ -1904,7 +1992,7 @@ private fun SettingsNavigationRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1951,7 +2039,7 @@ private fun SettingsKeyValueRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

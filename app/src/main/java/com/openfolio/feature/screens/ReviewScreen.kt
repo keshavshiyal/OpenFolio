@@ -39,10 +39,13 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
@@ -96,11 +99,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.openfolio.core.data.local.NormalizedBoundingBox
 import com.openfolio.core.data.local.entity.AssetClass
+import com.openfolio.core.data.local.entity.ColumnMappingEntity
 import com.openfolio.core.data.local.entity.DocumentStatus
 import com.openfolio.core.data.local.entity.TransactionEntity
 import com.openfolio.core.data.local.entity.TransactionStatus
+import com.openfolio.core.data.local.entity.TransactionType
 import com.openfolio.core.data.repository.DocumentRepositoryImpl
 import com.openfolio.core.data.repository.SettingsRepository
+import com.openfolio.core.ui.components.AnimatedSearchField
 import com.openfolio.core.ui.components.currencySymbolFor
 import com.openfolio.core.ui.components.formatCurrency
 import com.openfolio.feature.assets.toDisplayTitle
@@ -117,7 +123,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReviewScreen(
     uiState: ReviewUiState,
@@ -168,6 +174,12 @@ fun ReviewScreen(
     onRolledBackConsumed: () -> Unit = {},
     onPreviewPasswordSubmitted: ((String) -> Unit)? = null,
     onPreviewUnlocked: ((String) -> Unit)? = null,
+    savedColumnMappings: List<ColumnMappingEntity> = emptyList(),
+    onDeleteColumnMapping: ((String) -> Unit)? = null,
+    onReopenColumnMapping: (() -> Unit)? = null,
+    onDeleteDraft: ((String) -> Unit)? = null,
+    onUpdateDraftAssetClass: ((String, AssetClass) -> Unit)? = null,
+    onUpdateDraftTransactionType: ((String, TransactionType) -> Unit)? = null,
 ) {
     val colors = LocalOpenFolioColors.current
     val document = (uiState as? ReviewUiState.Loaded)?.document
@@ -181,8 +193,14 @@ fun ReviewScreen(
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
     var showUndoConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var removeFileOnUndo by rememberSaveable { mutableStateOf(false) }
+    var reviewSearchVisible by rememberSaveable { mutableStateOf(false) }
+    var reviewSearchQuery by rememberSaveable { mutableStateOf("") }
 
     val isCompletedDoc = document?.status == DocumentStatus.COMPLETED.name
+    val isStructuredFile = remember(document?.fileName) {
+        val ext = document?.fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        ext in DocumentRepositoryImpl.STRUCTURED_EXTENSIONS
+    }
     val isAiRunning = actionState == ReviewActionState.ProcessingAi ||
         document?.status == DocumentStatus.PROCESSING.name
 
@@ -392,6 +410,22 @@ fun ReviewScreen(
                     }
                 },
                 actions = {
+                    if (!isCompletedDoc && drafts.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                if (reviewSearchVisible && reviewSearchQuery.isNotEmpty()) {
+                                    reviewSearchQuery = ""
+                                }
+                                reviewSearchVisible = !reviewSearchVisible
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = "Search drafts",
+                                tint = if (reviewSearchVisible || reviewSearchQuery.isNotEmpty()) colors.brand else colors.content,
+                            )
+                        }
+                    }
                     if (isCompletedDoc && onUndoCompletedImport != null) {
                         TextButton(
                             onClick = {
@@ -526,6 +560,8 @@ fun ReviewScreen(
                             headers = structuredHeaders,
                             headerRowText = headerRowText,
                             onHeaderRowChange = { headerRowText = it },
+                            savedMappings = savedColumnMappings,
+                            onDeleteSavedMapping = onDeleteColumnMapping,
                             isProcessing = actionState == ReviewActionState.ProcessingMapping ||
                                 actionState == ReviewActionState.LoadingMapping,
                             onReloadHeaders = onReloadHeaders,
@@ -975,16 +1011,23 @@ fun ReviewScreen(
                         }
 
                         var batchClassExpanded by rememberSaveable { mutableStateOf(false) }
-                        Row(
+                        AnimatedSearchField(
+                            visible = reviewSearchVisible || reviewSearchQuery.isNotEmpty(),
+                            query = reviewSearchQuery,
+                            onQueryChange = { reviewSearchQuery = it },
+                            placeholder = "Filter transactions by asset, type, or broker...",
+                            contentPadding = PaddingValues(bottom = 4.dp),
+                        )
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Box {
                                 OutlinedButton(
                                     onClick = { batchClassExpanded = true },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.defaultMinSize(minHeight = 32.dp),
+                                    modifier = Modifier.defaultMinSize(minHeight = 34.dp),
                                     shape = RoundedCornerShape(8.dp),
                                     border = BorderStroke(1.dp, colors.border),
                                 ) {
@@ -1018,13 +1061,35 @@ fun ReviewScreen(
                                     }
                                 }
                             }
+                            if (isStructuredFile && onReopenColumnMapping != null) {
+                                OutlinedButton(
+                                    onClick = onReopenColumnMapping,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.defaultMinSize(minHeight = 34.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, colors.border),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.TableChart,
+                                        contentDescription = null,
+                                        tint = colors.brand,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Remap Columns",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.content,
+                                    )
+                                }
+                            }
                             OutlinedButton(
                                 onClick = {
                                     editingDraftId = null
                                     showManualForm = true
                                 },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.defaultMinSize(minHeight = 32.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 34.dp),
                                 shape = RoundedCornerShape(8.dp),
                                 border = BorderStroke(1.dp, colors.brand.copy(alpha = 0.45f)),
                             ) {
@@ -1042,12 +1107,28 @@ fun ReviewScreen(
                                 )
                             }
                         }
+                        val filteredReviewItems = remember(itemsToDisplay, reviewSearchQuery) {
+                            val q = reviewSearchQuery.trim()
+                            if (q.isEmpty()) {
+                                itemsToDisplay
+                            } else {
+                                itemsToDisplay.filter { item ->
+                                    val d = item.draft
+                                    d.assetName.contains(q, ignoreCase = true) ||
+                                        d.transactionType.contains(q, ignoreCase = true) ||
+                                        d.assetClass.contains(q, ignoreCase = true) ||
+                                        (d.broker?.contains(q, ignoreCase = true) == true) ||
+                                        (d.isin?.contains(q, ignoreCase = true) == true) ||
+                                        (d.ticker?.contains(q, ignoreCase = true) == true)
+                                }
+                            }
+                        }
                         LazyColumn(
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(vertical = 2.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            items(itemsToDisplay, key = { it.draft.id }) { item ->
+                            items(filteredReviewItems, key = { it.draft.id }) { item ->
                                 DraftTransactionRow(
                                     item = item,
                                     documentImportDate = document?.importDate,
@@ -1057,6 +1138,15 @@ fun ReviewScreen(
                                     },
                                     onLocateOnPreview = {
                                         onFocusDraftOnPreview?.invoke(item.draft)
+                                    },
+                                    onAssetClassChange = onUpdateDraftAssetClass?.let { fn ->
+                                        { cls -> fn(item.draft.id, cls) }
+                                    },
+                                    onTransactionTypeChange = onUpdateDraftTransactionType?.let { fn ->
+                                        { txType -> fn(item.draft.id, txType) }
+                                    },
+                                    onDelete = onDeleteDraft?.let { fn ->
+                                        { fn(item.draft.id) }
                                     },
                                     onInlineQuickSave = { assetName, qty, price, amt ->
                                         val d = item.draft
@@ -1084,6 +1174,8 @@ fun ReviewScreen(
                                                 d.assetClass,
                                                 d.broker,
                                             )
+                                        } else {
+                                            onSaveDraft(d.id, assetName, d.transactionType, qty, price, amt)
                                         }
                                     },
                                     onEdit = {
@@ -1188,7 +1280,7 @@ fun ReviewScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ColumnMappingForm(
     headers: List<String>,
@@ -1198,6 +1290,8 @@ private fun ColumnMappingForm(
     onReloadHeaders: (Int) -> Unit,
     onProcess: (String, String, String, String, String, String, String, Int) -> Unit,
     modifier: Modifier = Modifier,
+    savedMappings: List<ColumnMappingEntity> = emptyList(),
+    onDeleteSavedMapping: ((String) -> Unit)? = null,
 ) {
     val colors = LocalOpenFolioColors.current
     var brokerName by rememberSaveable { mutableStateOf("") }
@@ -1259,11 +1353,12 @@ private fun ColumnMappingForm(
     val mappedColumns = listOf(assetColumn, typeColumn, quantityColumn, priceColumn, amountColumn, dateColumn)
         .filter(String::isNotBlank)
     val isAssetMapped = assetColumn.isNotBlank()
+    val hasDuplicateMapping = mappedColumns.toSet().size != mappedColumns.size
     val canProcess = !isProcessing &&
         isValidHeaderRow &&
         headers.isNotEmpty() &&
         isAssetMapped &&
-        mappedColumns.toSet().size == mappedColumns.size
+        !hasDuplicateMapping
 
     Column(
         modifier = modifier.fillMaxSize(),
@@ -1280,6 +1375,63 @@ private fun ColumnMappingForm(
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.muted,
                 )
+            }
+            if (savedMappings.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Saved Broker Templates (tap to apply)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.content,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            savedMappings.forEach { saved ->
+                                FilterChip(
+                                    selected = brokerName.equals(saved.brokerName, ignoreCase = true),
+                                    onClick = {
+                                        brokerName = saved.brokerName
+                                        val rowText = saved.headerRowNumber.coerceAtLeast(1).toString()
+                                        if (headerRowText != rowText) {
+                                            onHeaderRowChange(rowText)
+                                            onReloadHeaders(saved.headerRowNumber.coerceAtLeast(1))
+                                        }
+                                        assetColumn = saved.assetColumn
+                                        typeColumn = saved.typeColumn
+                                        quantityColumn = saved.quantityColumn
+                                        priceColumn = saved.priceColumn
+                                        amountColumn = saved.amountColumn
+                                        dateColumn = saved.dateColumn
+                                        assetManuallyModified = true
+                                        typeManuallyModified = true
+                                        quantityManuallyModified = true
+                                        priceManuallyModified = true
+                                        amountManuallyModified = true
+                                        dateManuallyModified = true
+                                    },
+                                    label = { Text(saved.brokerName) },
+                                    trailingIcon = if (onDeleteSavedMapping != null) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "Delete template ${saved.brokerName}",
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clickable { onDeleteSavedMapping(saved.id) },
+                                            )
+                                        }
+                                    } else null,
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.brandSubtle,
+                                        selectedLabelColor = colors.brand,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
             }
             item {
                 OutlinedTextField(
@@ -1384,6 +1536,12 @@ private fun ColumnMappingForm(
                 if (!isAssetMapped) {
                     Text(
                         text = "Please map the Asset column to continue.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.loss,
+                    )
+                } else if (hasDuplicateMapping) {
+                    Text(
+                        text = "Each file column can only be mapped to one field.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.loss,
                     )
@@ -1511,7 +1669,7 @@ private fun matchesKeyword(header: String, keywords: List<String>): Boolean {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun DraftTransactionRow(
     item: DraftReviewItem,
@@ -1519,12 +1677,17 @@ private fun DraftTransactionRow(
     onToggleSelection: () -> Unit,
     onToggleRejectAsDraft: (() -> Unit)? = null,
     onLocateOnPreview: () -> Unit = {},
+    onAssetClassChange: ((AssetClass) -> Unit)? = null,
+    onTransactionTypeChange: ((TransactionType) -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
     onInlineQuickSave: (String, String, String, String) -> Unit = { _, _, _, _ -> },
     onEdit: () -> Unit,
 ) {
     val draft = item.draft
     val colors = LocalOpenFolioColors.current
     var isInlineExpanded by rememberSaveable(draft.id) { mutableStateOf(false) }
+    var assetClassMenuExpanded by rememberSaveable(draft.id) { mutableStateOf(false) }
+    var txTypeMenuExpanded by rememberSaveable(draft.id) { mutableStateOf(false) }
     var inlineAsset by rememberSaveable(draft.id, draft.assetName) { mutableStateOf(draft.assetName) }
     var inlineQty by rememberSaveable(draft.id, draft.quantity) { mutableStateOf(draft.quantity) }
     var inlinePrice by rememberSaveable(draft.id, draft.price) { mutableStateOf(draft.price) }
@@ -1638,11 +1801,63 @@ private fun DraftTransactionRow(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    CompactDraftBadge(
-                        text = draft.assetClass,
-                        foreground = colors.brand,
-                        background = colors.brand.copy(alpha = 0.12f),
-                    )
+                    Box {
+                        val resolvedClassTitle = runCatching {
+                            AssetClass.valueOf(draft.assetClass.trim().uppercase()).toDisplayTitle()
+                        }.getOrDefault(draft.assetClass)
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = colors.brand.copy(alpha = 0.12f),
+                            modifier = if (onAssetClassChange != null) {
+                                Modifier.clickable { assetClassMenuExpanded = true }
+                            } else {
+                                Modifier
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = resolvedClassTitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.brand,
+                                )
+                                if (onAssetClassChange != null) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ExpandMore,
+                                        contentDescription = "Change asset type",
+                                        tint = colors.brand,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (onAssetClassChange != null) {
+                            DropdownMenu(
+                                expanded = assetClassMenuExpanded,
+                                onDismissRequest = { assetClassMenuExpanded = false },
+                                modifier = Modifier.background(colors.surface),
+                            ) {
+                                AssetClass.entries.forEach { cls ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = cls.toDisplayTitle(),
+                                                color = if (cls.name == draft.assetClass) colors.brand else colors.content,
+                                                fontWeight = if (cls.name == draft.assetClass) FontWeight.Bold else FontWeight.Normal,
+                                            )
+                                        },
+                                        onClick = {
+                                            assetClassMenuExpanded = false
+                                            onAssetClassChange(cls)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (!draft.broker.isNullOrBlank()) {
                         CompactDraftBadge(
                             text = draft.broker!!,
@@ -1734,6 +1949,38 @@ private fun DraftTransactionRow(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (onTransactionTypeChange != null) {
+                        ExposedDropdownMenuBox(
+                            expanded = txTypeMenuExpanded,
+                            onExpandedChange = { txTypeMenuExpanded = it },
+                        ) {
+                            OutlinedTextField(
+                                value = draft.transactionType,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("Transaction Type") },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = txTypeMenuExpanded) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                            )
+                            ExposedDropdownMenu(
+                                expanded = txTypeMenuExpanded,
+                                onDismissRequest = { txTypeMenuExpanded = false },
+                                modifier = Modifier.background(colors.surface),
+                            ) {
+                                TransactionType.entries.forEach { txType ->
+                                    DropdownMenuItem(
+                                        text = { Text(txType.name, color = colors.content) },
+                                        onClick = {
+                                            txTypeMenuExpanded = false
+                                            onTransactionTypeChange(txType)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1743,6 +1990,7 @@ private fun DraftTransactionRow(
                             onValueChange = { inlineQty = it },
                             label = { Text("Qty") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedTextField(
@@ -1750,6 +1998,7 @@ private fun DraftTransactionRow(
                             onValueChange = { inlinePrice = it },
                             label = { Text("Price") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedTextField(
@@ -1757,32 +2006,53 @@ private fun DraftTransactionRow(
                             onValueChange = { inlineAmount = it },
                             label = { Text("Net") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f),
                         )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TextButton(onClick = { isInlineExpanded = false }) {
-                            Text("Cancel", color = colors.muted)
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Button(
-                            onClick = {
-                                onInlineQuickSave(inlineAsset, inlineQty, inlinePrice, inlineAmount)
+                        if (onDelete != null) {
+                            TextButton(onClick = {
                                 isInlineExpanded = false
-                            },
-                            enabled = inlineAsset.isNotBlank() &&
-                                (inlineQty.toBigDecimalOrNull()?.signum() ?: 0) > 0 &&
-                                (inlinePrice.toBigDecimalOrNull()?.signum() ?: -1) >= 0 &&
-                                (inlineAmount.toBigDecimalOrNull()?.signum() ?: -1) >= 0,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.brand,
-                                contentColor = colors.onAccent,
-                            ),
-                        ) {
-                            Text("Apply")
+                                onDelete()
+                            }) {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = colors.lossGlyph,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Remove", color = colors.lossGlyph)
+                            }
+                        } else {
+                            Spacer(Modifier.width(1.dp))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { isInlineExpanded = false }) {
+                                Text("Cancel", color = colors.muted)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Button(
+                                onClick = {
+                                    onInlineQuickSave(inlineAsset, inlineQty, inlinePrice, inlineAmount)
+                                    isInlineExpanded = false
+                                },
+                                enabled = inlineAsset.isNotBlank() &&
+                                    (inlineQty.toBigDecimalOrNull()?.signum() ?: -1) >= 0 &&
+                                    (inlinePrice.toBigDecimalOrNull()?.signum() ?: -1) >= 0 &&
+                                    (inlineAmount.toBigDecimalOrNull()?.signum() ?: -1) >= 0,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.brand,
+                                    contentColor = colors.onAccent,
+                                ),
+                            ) {
+                                Text("Apply")
+                            }
                         }
                     }
                 }
@@ -2059,24 +2329,64 @@ private fun ManualDraftForm(
                 }
             }
         }
-        OutlinedTextField(
-            value = type,
-            onValueChange = { type = it.uppercase() },
-            label = { Text("Type (BUY, SELL, DIVIDEND)") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-        )
+        var typeDropdownExpanded by rememberSaveable(draft?.id) { mutableStateOf(false) }
+        ExposedDropdownMenuBox(
+            expanded = typeDropdownExpanded,
+            onExpandedChange = { typeDropdownExpanded = it },
+        ) {
+            OutlinedTextField(
+                value = type,
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Transaction Type") },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = typeDropdownExpanded) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .menuAnchor(MenuAnchorType.PrimaryNotEditable),
+            )
+            ExposedDropdownMenu(
+                expanded = typeDropdownExpanded,
+                onDismissRequest = { typeDropdownExpanded = false },
+                modifier = Modifier.background(colors.surface),
+            ) {
+                TransactionType.entries.forEach { txType ->
+                    DropdownMenuItem(
+                        text = { Text(txType.name, color = colors.content) },
+                        onClick = {
+                            type = txType.name
+                            typeDropdownExpanded = false
+                        },
+                    )
+                }
+            }
+        }
         OutlinedTextField(
             value = quantity,
-            onValueChange = { quantity = it },
+            onValueChange = { nextQty ->
+                quantity = nextQty
+                val q = nextQty.toBigDecimalOrNull()
+                val p = price.toBigDecimalOrNull()
+                if (q != null && p != null && q > java.math.BigDecimal.ZERO && p > java.math.BigDecimal.ZERO) {
+                    amount = q.multiply(p).stripTrailingZeros().toPlainString()
+                }
+            },
             label = { Text("Quantity") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
         OutlinedTextField(
             value = price,
-            onValueChange = { price = it },
+            onValueChange = { nextPrice ->
+                price = nextPrice
+                val q = quantity.toBigDecimalOrNull()
+                val p = nextPrice.toBigDecimalOrNull()
+                if (q != null && p != null && q > java.math.BigDecimal.ZERO && p > java.math.BigDecimal.ZERO) {
+                    amount = q.multiply(p).stripTrailingZeros().toPlainString()
+                }
+            },
             label = { Text("Price") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
@@ -2084,6 +2394,7 @@ private fun ManualDraftForm(
             value = amount,
             onValueChange = { amount = it },
             label = { Text("Amount") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )

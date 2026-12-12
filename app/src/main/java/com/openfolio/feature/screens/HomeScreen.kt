@@ -325,7 +325,7 @@ fun HomeScreen(
                 }
             }
             is HomeUiState.Success -> {
-                val sectionSpacing = if (compactMode) 14.dp else 18.dp
+                val sectionSpacing = if (compactMode) 10.dp else 14.dp
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
@@ -336,9 +336,9 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
                             start = horizontalPadding,
-                            top = 6.dp,
+                            top = 4.dp,
                             end = horizontalPadding,
-                            bottom = 120.dp,
+                            bottom = 104.dp,
                         ),
                         verticalArrangement = Arrangement.spacedBy(sectionSpacing),
                     ) {

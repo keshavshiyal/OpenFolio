@@ -56,7 +56,14 @@ class ActivityViewModelTest {
         override fun getTransactionsForAsset(assetId: String): Flow<List<TransactionEntity>> = flowOf(emptyList())
         override suspend fun getTransactionsForAssetOnce(assetId: String): List<TransactionEntity> = emptyList()
         override suspend fun saveTransaction(transaction: TransactionEntity) {}
-        override suspend fun updateTransaction(transaction: TransactionEntity) {}
+        override suspend fun updateTransaction(transaction: TransactionEntity) {
+            updatedTransactions.add(transaction)
+        }
+        val updatedTransactions = mutableListOf<TransactionEntity>()
+        val updatedAssetClasses = mutableListOf<Pair<String, AssetClass>>()
+        override suspend fun updateAssetClass(assetId: String, newAssetClass: AssetClass) {
+            updatedAssetClasses.add(assetId to newAssetClass)
+        }
         var confirmedDraftIds = mutableListOf<String>()
         override suspend fun confirmDraftTransaction(transactionId: String) {
             confirmedDraftIds.add(transactionId)
@@ -653,5 +660,45 @@ class ActivityViewModelTest {
         assertEquals(0, atTop.visibleStartIndex)
         assertFalse(atTop.hasMoreAbove)
         assertEquals("tx-up-0", atTop.visibleTransactions.first().transaction.id)
+    }
+
+    @Test
+    fun updateTransactionAndUpdateAssetClassDelegateToRepository() = runTest {
+        val vm = createViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect {}
+        }
+        advanceUntilIdle()
+
+        val edited = buyNmdc.copy(netAmount = BigDecimal("1234.00"), broker = "Zerodha")
+        vm.updateTransaction(edited)
+        vm.updateAssetClass("nmdc", AssetClass.MUTUAL_FUND)
+        advanceUntilIdle()
+
+        assertEquals(listOf(edited), fakeAssetRepository.updatedTransactions)
+        assertEquals(listOf("nmdc" to AssetClass.MUTUAL_FUND), fakeAssetRepository.updatedAssetClasses)
+    }
+
+    @Test
+    fun searchQueryMatchesBrokerAndAmount() = runTest {
+        val customTxn = buyNmdc.copy(
+            id = "tx-broker",
+            broker = "Kuvera",
+            netAmount = BigDecimal("4321.50"),
+        )
+        transactionsFlow.value = listOf(customTxn, buyNmdc.copy(id = "tx-other", assetId = "ppfas_flexi"))
+        val vm = createViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect {}
+        }
+        advanceUntilIdle()
+
+        vm.onSearchQueryChange("kuvera")
+        advanceUntilIdle()
+        assertEquals(listOf("tx-broker"), vm.uiState.value.filteredTransactions.map { it.transaction.id })
+
+        vm.onSearchQueryChange("4321.50")
+        advanceUntilIdle()
+        assertEquals(listOf("tx-broker"), vm.uiState.value.filteredTransactions.map { it.transaction.id })
     }
 }

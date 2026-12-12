@@ -24,7 +24,7 @@ class OpenFolioApplication : Application(), Configuration.Provider {
     lateinit var workerFactory: HiltWorkerFactory
 
     @Inject
-    lateinit var documentRepository: DocumentRepository
+    lateinit var documentRepository: dagger.Lazy<DocumentRepository>
 
     @Inject
     lateinit var databasePassphraseProvider: DatabasePassphraseProvider
@@ -33,7 +33,7 @@ class OpenFolioApplication : Application(), Configuration.Provider {
     lateinit var settingsRepository: SettingsRepository
 
     @Inject
-    lateinit var marketPriceSyncScheduler: MarketPriceSyncScheduler
+    lateinit var marketPriceSyncScheduler: dagger.Lazy<MarketPriceSyncScheduler>
 
     @Inject
     @ApplicationScope
@@ -51,17 +51,18 @@ class OpenFolioApplication : Application(), Configuration.Provider {
             cleanupSensitiveCacheArtifacts()
             if (databasePassphraseProvider.isDatabaseReady()) {
                 runCatching {
-                    documentRepository.recoverInterruptedImports()
+                    documentRepository.get().recoverInterruptedImports()
                 }
             }
             runCatching {
+                val scheduler = marketPriceSyncScheduler.get()
                 if (settingsRepository.getAutoPriceSyncEnabled()) {
-                    marketPriceSyncScheduler.schedulePeriodicSync(
+                    scheduler.schedulePeriodicSync(
                         intervalHours = settingsRepository.getPriceSyncIntervalHours(),
                         wifiOnly = settingsRepository.getPriceSyncWifiOnly(),
                     )
                 } else {
-                    marketPriceSyncScheduler.cancelPeriodicSync()
+                    scheduler.cancelPeriodicSync()
                 }
             }
         }

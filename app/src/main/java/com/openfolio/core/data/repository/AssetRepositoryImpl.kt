@@ -146,6 +146,20 @@ class AssetRepositoryImpl(
         }
     }
 
+    override suspend fun updateAssetClass(assetId: String, newAssetClass: AssetClass): Unit = withContext(Dispatchers.IO) {
+        runTransaction {
+            val existing = assetDao.getById(assetId) ?: return@runTransaction
+            if (existing.assetClass == newAssetClass) return@runTransaction
+            assetDao.update(
+                existing.copy(
+                    assetClass = newAssetClass,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+            recalculateInternal(assetId)
+        }
+    }
+
     override suspend fun updateAssetDisplayName(assetId: String, newDisplayName: String): Unit = withContext(Dispatchers.IO) {
         val trimmed = newDisplayName.trim()
         require(trimmed.isNotBlank()) { "Display name must not be blank" }

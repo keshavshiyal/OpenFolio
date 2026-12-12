@@ -38,6 +38,8 @@ interface DocumentRepository {
 
     suspend fun updateDraftTransaction(draft: DraftTransactionEntity)
 
+    suspend fun deleteDraftTransaction(draftId: String) {}
+
     suspend fun setDraftAccepted(draftId: String, accepted: Boolean)
 
     suspend fun acceptHighConfidenceDrafts(documentId: String, minimumConfidence: Int)
@@ -177,6 +179,12 @@ interface DocumentRepository {
         documentId: String,
         mapping: ColumnMappingEntity,
     )
+
+    fun observeColumnMappings(): Flow<List<ColumnMappingEntity>> = flowOf(emptyList())
+
+    suspend fun deleteColumnMapping(mappingId: String) {}
+
+    suspend fun resetDocumentToMapping(documentId: String) {}
 }
 
 data class SaveDraftTransactionsResult(

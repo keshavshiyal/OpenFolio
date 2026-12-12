@@ -107,6 +107,42 @@ class DatabasePassphraseProviderTest {
         assertTrue(provider.isDatabaseReady())
     }
 
+    @Test
+    fun retriesTransientKeystoreFailureAndRecoversWithoutMarkingCorrupted() {
+        val prefs = InMemorySharedPreferences()
+        val dbFile = File(tempFolder.root, "openfolio.db")
+        var attempts = 0
+        val provider = DatabasePassphraseProvider(
+            preferences = prefs,
+            databaseFile = dbFile,
+            keyProvider = {
+                attempts++
+                if (attempts < 3) {
+                    throw GeneralSecurityException("Transient keystore warmup")
+                }
+                testKey(0x33)
+            },
+        )
+
+        val state = provider.resolveDatabaseKeyState()
+        assertTrue(state is DatabasePassphraseProvider.DatabaseKeyState.Ready)
+        assertEquals(3, attempts)
+    }
+
+    @Test
+    fun treatsExistingWalFileAsExistingDatabaseWhenKeyMetadataCorrupted() {
+        val prefs = InMemorySharedPreferences()
+        prefs.edit().putString("iv", "bad_base64!!").putString("ciphertext", "bad_base64!!").commit()
+        val dbFile = File(tempFolder.root, "openfolio.db")
+        val walFile = File("${dbFile.absolutePath}-wal").apply { writeBytes("WAL_DATA".toByteArray()) }
+
+        val provider = DatabasePassphraseProvider(prefs, dbFile, { testKey(0x11) })
+        val state = provider.resolveDatabaseKeyState()
+
+        assertTrue(state is DatabasePassphraseProvider.DatabaseKeyState.Corrupted)
+        assertTrue(walFile.exists())
+    }
+
     internal class InMemorySharedPreferences : SharedPreferences {
         private val map = linkedMapOf<String, Any?>()
         private val listeners = mutableSetOf<SharedPreferences.OnSharedPreferenceChangeListener>()

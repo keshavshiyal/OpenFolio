@@ -17,8 +17,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -138,16 +141,11 @@ class MainActivity : FragmentActivity() {
                         mutableStateOf(databasePassphraseProvider.resolveDatabaseKeyState())
                     }
 
-                    var isVaultUnlocked by remember { mutableStateOf(false) }
-                    var hasUnlockedOnce by remember { mutableStateOf(false) }
-                    var wasBackgrounded by remember { mutableStateOf(false) }
-                    var biometricPromptActive by remember { mutableStateOf(false) }
-                    var biometricError by remember { mutableStateOf<String?>(null) }
+                    val vaultSession by appLockSessionGuard.vaultSessionState.collectAsStateWithLifecycle()
 
                     LaunchedEffect(storageInitialized, appLockEnabled) {
                         if (storageInitialized && !appLockEnabled) {
-                            isVaultUnlocked = true
-                            hasUnlockedOnce = true
+                            appLockSessionGuard.markUnlocked()
                         }
                     }
 
@@ -157,24 +155,15 @@ class MainActivity : FragmentActivity() {
                             when (event) {
                                 Lifecycle.Event.ON_STOP -> {
                                     if (appLockEnabled &&
-                                        !biometricPromptActive &&
+                                        !appLockSessionGuard.vaultSessionState.value.biometricPromptActive &&
                                         !isChangingConfigurations &&
                                         !appLockSessionGuard.shouldSuppressLock()
                                     ) {
-                                        wasBackgrounded = true
+                                        appLockSessionGuard.markBackgrounded()
                                     }
                                 }
                                 Lifecycle.Event.ON_START -> {
-                                    if (appLockEnabled &&
-                                        wasBackgrounded &&
-                                        !biometricPromptActive &&
-                                        !appLockSessionGuard.shouldSuppressLock()
-                                    ) {
-                                        wasBackgrounded = false
-                                        isVaultUnlocked = false
-                                    } else {
-                                        wasBackgrounded = false
-                                    }
+                                    appLockSessionGuard.onActivityStarted(appLockEnabled)
                                 }
                                 Lifecycle.Event.ON_RESUME -> {
                                     appLockSessionGuard.onActivityResumed()
@@ -222,7 +211,7 @@ class MainActivity : FragmentActivity() {
                                                 CircularProgressIndicator(color = colors.brand)
                                             }
                                         }
-                                        !onboardingCompleted && (!appLockEnabled || isVaultUnlocked) -> {
+                                        !onboardingCompleted && (!appLockEnabled || vaultSession.isVaultUnlocked) -> {
                                             OnboardingScreen(
                                                 baseCurrency = baseCurrency,
                                                 themeMode = themeMode,
@@ -238,8 +227,7 @@ class MainActivity : FragmentActivity() {
                                                     coroutineScope.launch {
                                                         settingsRepository.setAppLockEnabled(enabled)
                                                         if (!enabled) {
-                                                            isVaultUnlocked = true
-                                                            hasUnlockedOnce = true
+                                                            appLockSessionGuard.markUnlocked()
                                                         }
                                                     }
                                                 },
@@ -248,21 +236,20 @@ class MainActivity : FragmentActivity() {
                                                 },
                                                 onCompleteOnboarding = {
                                                     coroutineScope.launch {
-                                                        isVaultUnlocked = true
-                                                        hasUnlockedOnce = true
+                                                        appLockSessionGuard.markUnlocked()
                                                         settingsRepository.setOnboardingCompleted(true)
                                                     }
                                                 },
                                             )
                                         }
-                                        isVaultUnlocked || hasUnlockedOnce -> {
+                                        vaultSession.isVaultUnlocked || vaultSession.hasUnlockedOnce -> {
                                             OpenFolioApp()
                                         }
                                     }
 
                                     // Keep OpenFolioApp() mounted once unlocked so system pickers/navigation state
                                     // survive temporary backgrounding, while shielding content when locked.
-                                    if (storageInitialized && appLockEnabled && !isVaultUnlocked) {
+                                    if (storageInitialized && appLockEnabled && !vaultSession.isVaultUnlocked) {
                                         val bioAvailable = remember {
                                             BiometricAuthHelper.isDeviceUnlockAvailable(this@MainActivity)
                                         }
@@ -273,29 +260,23 @@ class MainActivity : FragmentActivity() {
                                             AppLockScreen(
                                                 hasVaultPin = hasVaultPin,
                                                 biometricsAvailable = bioAvailable,
-                                                externalErrorMessage = biometricError,
+                                                externalErrorMessage = vaultSession.biometricError,
                                                 onRequestBiometricUnlock = {
                                                     BiometricAuthHelper.authenticate(
                                                         activity = this@MainActivity,
-                                                        onPromptStarted = { biometricPromptActive = true },
-                                                        onPromptEnded = { biometricPromptActive = false },
+                                                        onPromptStarted = { appLockSessionGuard.setBiometricPromptActive(true) },
+                                                        onPromptEnded = { appLockSessionGuard.setBiometricPromptActive(false) },
                                                         onSuccess = {
-                                                            biometricError = null
-                                                            wasBackgrounded = false
-                                                            isVaultUnlocked = true
-                                                            hasUnlockedOnce = true
+                                                            appLockSessionGuard.markUnlocked()
                                                         },
                                                         onError = { msg ->
-                                                            biometricError = msg
+                                                            appLockSessionGuard.setBiometricError(msg)
                                                         },
                                                     )
                                                 },
                                                 onVerifyPin = { pin -> settingsRepository.verifyVaultPin(pin) },
                                                 onUnlocked = {
-                                                    biometricError = null
-                                                    wasBackgrounded = false
-                                                    isVaultUnlocked = true
-                                                    hasUnlockedOnce = true
+                                                    appLockSessionGuard.markUnlocked()
                                                 },
                                             )
                                         }
@@ -398,13 +379,17 @@ private fun DatabaseRecoveryScreen(
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .widthIn(max = 480.dp)
+                .fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
             color = colors.surface,
             border = BorderStroke(1.dp, colors.border),
         ) {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(

@@ -37,6 +37,12 @@ interface AssetRepository {
     suspend fun deleteAsset(assetId: String)
     suspend fun saveAsset(asset: AssetEntity) {}
     suspend fun updateAsset(asset: AssetEntity) {}
+    suspend fun updateAssetClass(assetId: String, newAssetClass: AssetClass) {
+        val existing = getAssetByIdOnce(assetId) ?: return
+        if (existing.assetClass == newAssetClass) return
+        updateAsset(existing.copy(assetClass = newAssetClass, updatedAt = System.currentTimeMillis()))
+        recalculateAsset(assetId)
+    }
     suspend fun updateAssetDisplayName(assetId: String, newDisplayName: String) {}
     suspend fun updateAssetNotes(assetId: String, notes: String?) {}
     suspend fun updateAssetParameters(assetId: String, parameters: AssetParameters, currency: String? = null) {}

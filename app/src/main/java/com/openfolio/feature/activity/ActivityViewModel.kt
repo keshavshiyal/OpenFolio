@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
@@ -179,6 +180,17 @@ class ActivityViewModel @Inject constructor(
             totalRealizedGain = totalRealizedGain,
             draftCount = draftCount,
             hasUnknownCostBasisWarning = allItems.any { it.hasUnknownCostBasis },
+        )
+    }.catch {
+        emit(
+            MappedActivityData(
+                allItems = emptyList(),
+                totalBuyVolume = BigDecimal.ZERO,
+                totalSellVolume = BigDecimal.ZERO,
+                totalRealizedGain = BigDecimal.ZERO,
+                draftCount = 0,
+                hasUnknownCostBasisWarning = false,
+            ),
         )
     }.flowOn(defaultDispatcher)
 
@@ -424,6 +436,34 @@ class ActivityViewModel @Inject constructor(
         }
     }
 
+    fun updateTransaction(updatedTransaction: TransactionEntity) {
+        viewModelScope.launch {
+            try {
+                assetRepository.updateTransaction(updatedTransaction)
+                _selectedTransactionForDetails.value = null
+                _userMessage.value = "Transaction updated and asset recalculated."
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _userMessage.value = e.message ?: "Failed to update transaction."
+            }
+        }
+    }
+
+    fun updateAssetClass(assetId: String, newAssetClass: AssetClass) {
+        viewModelScope.launch {
+            try {
+                assetRepository.updateAssetClass(assetId, newAssetClass)
+                _selectedTransactionForDetails.value = null
+                _userMessage.value = "Asset category updated to ${newAssetClass.name.replace('_', ' ')}."
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _userMessage.value = e.message ?: "Failed to update asset category."
+            }
+        }
+    }
+
     fun openTransactionSourceTrail(transaction: TransactionEntity) {
         sourceTrailHolder.openForTransaction(
             transaction = transaction,
@@ -438,11 +478,17 @@ class ActivityViewModel @Inject constructor(
     private fun matchesQuery(item: ActivityTransactionItem, query: String): Boolean {
         if (query.isBlank()) return true
         val trimmed = query.trim()
+        val tx = item.transaction
         return item.assetDisplayName.contains(trimmed, ignoreCase = true) ||
-            item.transaction.type.name.contains(trimmed, ignoreCase = true) ||
+            tx.type.name.contains(trimmed, ignoreCase = true) ||
+            tx.type.name.replace("_", " ").contains(trimmed, ignoreCase = true) ||
             item.assetClass.name.contains(trimmed, ignoreCase = true) ||
-            item.transaction.notes?.contains(trimmed, ignoreCase = true) == true ||
-            item.transaction.description?.contains(trimmed, ignoreCase = true) == true
+            item.assetClass.name.replace("_", " ").contains(trimmed, ignoreCase = true) ||
+            tx.broker?.contains(trimmed, ignoreCase = true) == true ||
+            tx.tradeDate.toString().contains(trimmed, ignoreCase = true) ||
+            tx.netAmount.toPlainString().contains(trimmed, ignoreCase = true) ||
+            tx.notes?.contains(trimmed, ignoreCase = true) == true ||
+            tx.description?.contains(trimmed, ignoreCase = true) == true
     }
 
     private fun matchesType(item: ActivityTransactionItem, type: TransactionType?): Boolean {

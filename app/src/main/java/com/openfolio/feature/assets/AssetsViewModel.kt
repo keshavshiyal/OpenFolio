@@ -31,6 +31,7 @@ import com.openfolio.core.utils.runSuspendCatching
 import com.openfolio.feature.home.IngestionState
 import com.openfolio.finance.engine.PortfolioValuationEngine
 import com.openfolio.finance.model.AssetParameters
+import com.openfolio.finance.model.PortfolioSummary
 import com.openfolio.finance.model.ValuationMethod
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.math.BigDecimal
@@ -174,6 +175,7 @@ class AssetsViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val _searchQuery = savedStateHandle.getStateFlow(KEY_SEARCH_QUERY, "")
+    val searchQuery: StateFlow<String> = _searchQuery
     private val _selectedClass = MutableStateFlow(
         savedStateHandle.get<String?>(KEY_SELECTED_CLASS)?.let {
             runCatching { AssetClass.valueOf(it) }.getOrNull()
@@ -231,7 +233,18 @@ class AssetsViewModel @Inject constructor(
         val showValues: Boolean,
     )
 
-    private val engineBundleFlow = combine(
+    private data class EvaluatedBundle(
+        val engine: EngineBundle,
+        val availableClasses: List<AssetClass>,
+        val accountsById: Map<String, AccountEntity>,
+        val primaryAccountByAssetId: Map<String, String?>,
+        val portfolio: PortfolioSummary,
+        val totalInvested: BigDecimal,
+        val totalRealized: BigDecimal,
+        val holdingsCount: Int,
+    )
+
+    private val evaluatedBundleFlow = combine(
         combine(
             assetRepository.getAllAssets(),
             assetRepository.getAllTransactions(),
@@ -243,8 +256,44 @@ class AssetsViewModel @Inject constructor(
         },
         assetRepository.getAllAccounts(),
     ) { bundle, accounts ->
-        bundle.copy(accounts = accounts)
-    }
+        val engine = bundle.copy(accounts = accounts)
+        val allAssets = engine.assets
+        val availableClasses = allAssets.map { it.assetClass }.distinct().sortedBy { it.name }
+        val confirmedTxns = engine.transactions.filter { it.status != TransactionStatus.DRAFT }
+        val accountsById = engine.accounts.associateBy { it.id }
+
+        val primaryAccountByAssetId = confirmedTxns
+            .sortedWith(compareByDescending<TransactionEntity> { it.tradeDate }.thenByDescending { it.createdAt })
+            .groupBy { it.assetId }
+            .mapValues { (_, txns) -> txns.firstOrNull()?.accountId }
+
+        val portfolio = PortfolioValuationEngine.evaluatePortfolio(
+            assets = allAssets.map { it.toEngineAsset() },
+            transactionsByAsset = confirmedTxns.map { it.toEngineTransaction() }.groupBy { it.assetId },
+            valuationsByAsset = engine.valuations.map { it.toEngineValuationPoint() }.groupBy { it.assetId },
+            fxRatesToBase = engine.fxRates.buildFxRateMap(engine.baseCurrency),
+            baseCurrency = engine.baseCurrency,
+        )
+
+        val totalInvested = allAssets.fold(BigDecimal.ZERO) { acc, a ->
+            acc.add(portfolio.assetSummaries[a.id]?.totalInvested ?: a.totalInvested)
+        }
+        val totalRealized = allAssets.fold(BigDecimal.ZERO) { acc, a ->
+            acc.add(portfolio.assetSummaries[a.id]?.realizedPnL ?: a.realizedPnL)
+        }
+        val holdingsCount = allAssets.count { it.totalQuantity > BigDecimal.ZERO || it.status == AssetStatus.ACTIVE }
+
+        EvaluatedBundle(
+            engine = engine,
+            availableClasses = availableClasses,
+            accountsById = accountsById,
+            primaryAccountByAssetId = primaryAccountByAssetId,
+            portfolio = portfolio,
+            totalInvested = totalInvested,
+            totalRealized = totalRealized,
+            holdingsCount = holdingsCount,
+        )
+    }.flowOn(defaultDispatcher)
 
     private val filterBundleFlow = combine(
         combine(
@@ -264,11 +313,11 @@ class AssetsViewModel @Inject constructor(
     private val marketSyncStateFlow = marketPriceSyncUseCase?.syncState ?: kotlinx.coroutines.flow.flowOf(MarketSyncState())
 
     val uiState: StateFlow<AssetsUiState> = combine(
-        engineBundleFlow,
+        evaluatedBundleFlow,
         filterBundleFlow,
         marketSyncStateFlow,
-    ) { engine, filter, syncState ->
-        mapToUiState(engine, filter, syncState)
+    ) { evaluated, filter, syncState ->
+        mapToUiState(evaluated, filter, syncState)
     }.flowOn(defaultDispatcher)
         .stateIn(
             scope = viewModelScope,
@@ -423,10 +472,11 @@ class AssetsViewModel @Inject constructor(
     }
 
     private fun mapToUiState(
-        engine: EngineBundle,
+        evaluated: EvaluatedBundle,
         filter: FilterBundle,
         syncState: MarketSyncState = MarketSyncState(),
     ): AssetsUiState {
+        val engine = evaluated.engine
         val allAssets = engine.assets
         val query = filter.query
         val selectedClass = filter.selectedClass
@@ -434,33 +484,23 @@ class AssetsViewModel @Inject constructor(
         val groupingMode = filter.groupingMode
         val sortOption = filter.sortOption
         val showValues = filter.showValues
-        val availableClasses = allAssets.map { it.assetClass }.distinct().sortedBy { it.name }
-        val confirmedTxns = engine.transactions.filter { it.status != TransactionStatus.DRAFT }
-        val accountsById = engine.accounts.associateBy { it.id }
-
-        val primaryAccountByAssetId = confirmedTxns
-            .sortedWith(compareByDescending<TransactionEntity> { it.tradeDate }.thenByDescending { it.createdAt })
-            .groupBy { it.assetId }
-            .mapValues { (_, txns) -> txns.firstOrNull()?.accountId }
-
-        val portfolio = PortfolioValuationEngine.evaluatePortfolio(
-            assets = allAssets.map { it.toEngineAsset() },
-            transactionsByAsset = confirmedTxns.map { it.toEngineTransaction() }.groupBy { it.assetId },
-            valuationsByAsset = engine.valuations.map { it.toEngineValuationPoint() }.groupBy { it.assetId },
-            fxRatesToBase = engine.fxRates.buildFxRateMap(engine.baseCurrency),
-            baseCurrency = engine.baseCurrency,
-        )
+        val availableClasses = evaluated.availableClasses
+        val accountsById = evaluated.accountsById
+        val primaryAccountByAssetId = evaluated.primaryAccountByAssetId
+        val portfolio = evaluated.portfolio
 
         // Filter by search query
         val trimmedQuery = query.trim()
         val queryFiltered = if (trimmedQuery.isEmpty()) {
             allAssets
         } else {
-            allAssets.filter {
-                val accountName = primaryAccountByAssetId[it.id]?.let { acctId -> accountsById[acctId]?.name }
-                it.displayName.contains(trimmedQuery, ignoreCase = true) ||
-                    it.assetClass.name.contains(trimmedQuery, ignoreCase = true) ||
-                    it.assetClass.toDisplayTitle().contains(trimmedQuery, ignoreCase = true) ||
+            allAssets.filter { asset ->
+                val accountName = primaryAccountByAssetId[asset.id]?.let { acctId -> accountsById[acctId]?.name }
+                asset.displayName.contains(trimmedQuery, ignoreCase = true) ||
+                    asset.assetClass.name.contains(trimmedQuery, ignoreCase = true) ||
+                    asset.assetClass.toDisplayTitle().contains(trimmedQuery, ignoreCase = true) ||
+                    asset.identifiersJson.contains(trimmedQuery, ignoreCase = true) ||
+                    asset.notes?.contains(trimmedQuery, ignoreCase = true) == true ||
                     accountName?.contains(trimmedQuery, ignoreCase = true) == true
             }
         }
@@ -629,13 +669,9 @@ class AssetsViewModel @Inject constructor(
                 .sortedBy { it.title }
         }
 
-        val totalInvested = allAssets.fold(BigDecimal.ZERO) { acc, a ->
-            acc.add(portfolio.assetSummaries[a.id]?.totalInvested ?: a.totalInvested)
-        }
-        val totalRealized = allAssets.fold(BigDecimal.ZERO) { acc, a ->
-            acc.add(portfolio.assetSummaries[a.id]?.realizedPnL ?: a.realizedPnL)
-        }
-        val holdingsCount = allAssets.count { it.totalQuantity > BigDecimal.ZERO || it.status == AssetStatus.ACTIVE }
+        val totalInvested = evaluated.totalInvested
+        val totalRealized = evaluated.totalRealized
+        val holdingsCount = evaluated.holdingsCount
 
         return AssetsUiState(
             isLoading = false,

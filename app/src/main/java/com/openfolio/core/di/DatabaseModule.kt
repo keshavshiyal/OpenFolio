@@ -2,6 +2,7 @@ package com.openfolio.core.di
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import com.openfolio.core.data.local.DatabasePassphraseProvider
 import com.openfolio.core.data.local.LocalFileCrypto
 import com.openfolio.core.data.local.OpenFolioDatabase
@@ -44,12 +45,14 @@ object DatabaseModule {
         passphraseProvider: DatabasePassphraseProvider,
     ): OpenFolioDatabase {
         System.loadLibrary("sqlcipher")
+        passphraseProvider.resolveDatabaseKeyState(forceRefresh = true)
         val passphrase = passphraseProvider.getPassphraseOrPlaceholder()
         return Room.databaseBuilder(
             context,
             OpenFolioDatabase::class.java,
             OpenFolioDatabase.DATABASE_NAME,
         )
+            .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
             .addMigrations(*OpenFolioDatabase.MIGRATIONS)
             .openHelperFactory(SupportOpenHelperFactory(passphrase))
             .build()

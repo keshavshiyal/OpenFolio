@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -249,6 +250,7 @@ fun InboxScreen(
         documents.firstOrNull { it.id == targetId }
     }
     val snackbarHostState = remember { SnackbarHostState() }
+    val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
     val filteredDocuments = remember(documents, activeFilter, searchQuery) {
@@ -269,8 +271,18 @@ fun InboxScreen(
             val matchesSearch = q.isEmpty() ||
                 doc.fileName.contains(q, ignoreCase = true) ||
                 doc.fileHash.contains(q, ignoreCase = true) ||
-                doc.getAssetClassEnum().toDisplayTitle().contains(q, ignoreCase = true)
+                doc.assetClass.contains(q, ignoreCase = true) ||
+                doc.getAssetClassEnum().toDisplayTitle().contains(q, ignoreCase = true) ||
+                doc.status.contains(q, ignoreCase = true) ||
+                doc.extractionError?.contains(q, ignoreCase = true) == true ||
+                doc.extractedText?.contains(q, ignoreCase = true) == true
             matchesFilter && matchesSearch
+        }
+    }
+
+    LaunchedEffect(searchQuery, activeFilter) {
+        if (searchQuery.isNotBlank() || activeFilter != InboxFilter.ALL) {
+            listState.scrollToItem(0)
         }
     }
 
@@ -288,6 +300,10 @@ fun InboxScreen(
                 onIngestionHandled()
             }
             is IngestionState.Success -> {
+                // Ensure the newly imported document is visible at the top regardless of prior filter/search
+                activeFilter = InboxFilter.ALL
+                searchQuery = ""
+                listState.animateScrollToItem(0)
                 snackbarHostState.showSnackbar("Imported ${state.fileName}")
                 onIngestionHandled()
             }
@@ -400,7 +416,7 @@ fun InboxScreen(
                     visible = searchVisible || searchQuery.isNotEmpty(),
                     query = searchQuery,
                     onQueryChange = { searchQuery = it },
-                    placeholder = "Search documents by file name or asset class...",
+                    placeholder = "Search documents by file name, status, or class...",
                     contentPadding = PaddingValues(
                         start = horizontalPadding,
                         top = 4.dp,
@@ -409,7 +425,28 @@ fun InboxScreen(
                     ),
                     showBottomDivider = true,
                 )
+                if (ingestionState == IngestionState.Loading) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.brandSubtle)
+                            .padding(horizontal = horizontalPadding, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "Securing & importing document into your vault...",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.brand,
+                        )
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.brand,
+                            trackColor = colors.brand.copy(alpha = 0.2f),
+                        )
+                    }
+                }
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
@@ -419,10 +456,10 @@ fun InboxScreen(
                         end = horizontalPadding,
                         bottom = 104.dp,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(if (compactMode) 10.dp else 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (compactMode) 8.dp else 12.dp),
                 ) {
 
-            if (valuationReminders.isNotEmpty()) {
+            if (valuationReminders.isNotEmpty() && searchQuery.isBlank()) {
                 item(key = "inbox_valuation_reminders") {
                     ValuationRemindersBanner(
                         reminders = valuationReminders,
@@ -432,17 +469,19 @@ fun InboxScreen(
             }
 
             if (documents.isNotEmpty()) {
-                item(key = "inbox_status_strip") {
-                    InboxPipelineSummaryStrip(
-                        total = documents.size,
-                        processed = processedCount,
-                        pending = pendingCount,
-                        failed = failedCount,
-                        activeFilter = activeFilter,
-                        onSelectFilter = { selected ->
-                            activeFilter = if (activeFilter == selected) InboxFilter.ALL else selected
-                        },
-                    )
+                if (searchQuery.isBlank()) {
+                    item(key = "inbox_status_strip") {
+                        InboxPipelineSummaryStrip(
+                            total = documents.size,
+                            processed = processedCount,
+                            pending = pendingCount,
+                            failed = failedCount,
+                            activeFilter = activeFilter,
+                            onSelectFilter = { selected ->
+                                activeFilter = if (activeFilter == selected) InboxFilter.ALL else selected
+                            },
+                        )
+                    }
                 }
 
                 item(key = "inbox_filter_chips") {

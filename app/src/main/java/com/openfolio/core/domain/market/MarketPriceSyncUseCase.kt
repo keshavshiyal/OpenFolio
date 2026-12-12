@@ -135,6 +135,31 @@ class MarketPriceSyncUseCase(
                     }
                 }
 
+                // Skip network calls altogether on non-forced syncs when every eligible asset is still within interval.
+                val lastGlobalSuccess = _syncState.value.lastSuccessAtMillis
+                val globalWithinCooldown = !forceRefresh &&
+                    targetAssetIds == null &&
+                    lastGlobalSuccess != null &&
+                    startMillis - lastGlobalSuccess < intervalHours * 3_600_000L &&
+                    activeAssets.none { asset ->
+                        MarketSchedulePolicy.shouldFetchAsset(
+                            asset = asset,
+                            forceRefresh = false,
+                            syncIntervalHours = intervalHours,
+                            nowMillis = startMillis,
+                        )
+                    }
+                if (globalWithinCooldown) {
+                    val msg = "Market prices are up to date"
+                    _syncState.update { it.copy(isSyncing = false, lastSummaryMessage = msg) }
+                    return MarketSyncSummary(
+                        unchangedCount = activeAssets.size,
+                        wasOfflineOrSkipped = true,
+                        syncedAtMillis = startMillis,
+                        statusMessage = msg,
+                    )
+                }
+
                 // Step 1: Refresh FX rates for any foreign currency held (plus USD for cross-rate fallbacks)
                 val neededCurrencies = buildSet {
                     add("USD")

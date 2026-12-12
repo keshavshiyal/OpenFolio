@@ -601,4 +601,45 @@ class HomeViewModelTest {
         assertEquals(0, BigDecimal("14.25").compareTo(state.portfolioXirrPercent!!))
         assertEquals(0, BigDecimal("20000.00").compareTo(state.realizedAndIncome))
     }
+
+    @Test
+    fun initDoesNotAutomaticallyTriggerMarketSyncAndManualRefreshDoes() = runTest {
+        val syncUseCase = mock<com.openfolio.core.domain.market.MarketPriceSyncUseCase>()
+        whenever(syncUseCase.syncState).thenReturn(
+            kotlinx.coroutines.flow.MutableStateFlow(com.openfolio.core.domain.market.MarketSyncState()),
+        )
+        whenever(syncUseCase.syncPortfolioPrices(forceRefresh = true, targetAssetIds = null)).thenReturn(
+            com.openfolio.core.domain.market.MarketSyncSummary(statusMessage = "Synced"),
+        )
+        val settingsRepo = mock<com.openfolio.core.data.repository.SettingsRepository>()
+        whenever(settingsRepo.showValuesFlow).thenReturn(kotlinx.coroutines.flow.MutableStateFlow(true))
+        whenever(settingsRepo.getAutoPriceSyncEnabled()).thenReturn(true)
+
+        val vm = HomeViewModel(
+            context = mock(),
+            documentRepository = FakeDocumentRepository(),
+            getDashboardDataUseCase = GetDashboardDataUseCase(
+                FakeTransactionDao(BigDecimal("1000.0"), BigDecimal.ZERO, emptyList()),
+            ),
+            settingsRepository = settingsRepo,
+            marketPriceSyncUseCase = syncUseCase,
+            defaultDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        collectUiState(vm)
+        advanceUntilIdle()
+
+        org.mockito.kotlin.verify(syncUseCase, org.mockito.kotlin.never()).syncPortfolioPrices(
+            forceRefresh = anyOrNull(),
+            targetAssetIds = anyOrNull(),
+        )
+
+        var completedMessage: String? = null
+        vm.refreshMarketPrices(forceRefresh = true) { summary ->
+            completedMessage = summary.statusMessage
+        }
+        advanceUntilIdle()
+
+        org.mockito.kotlin.verify(syncUseCase).syncPortfolioPrices(forceRefresh = true, targetAssetIds = null)
+        assertEquals("Synced", completedMessage)
+    }
 }
